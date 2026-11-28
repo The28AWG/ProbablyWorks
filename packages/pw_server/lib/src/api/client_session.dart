@@ -397,12 +397,62 @@ final class ClientSessionRegistry {
   /// другое устройство.
   Set<String> _lastPresentSessionIds = const {};
 
+  /// Ручной выбор основного устройства. Null — автоматический режим.
+  String? _controlDeviceKey;
+
   /// Монотонная ревизия снимка присутствия.
   ///
   /// Растёт при каждом реальном изменении состава или присутствия. Клиент
   /// сравнивает её у события и у ответа `GET /client/sessions`: поздний, но
   /// более старый снимок не должен перезаписать свежий.
   int get revision => _revision;
+
+  /// Устройство, которое пользователь вручную выбрал основным.
+  ///
+  /// Это не вычисленное внимание, а явное намерение: «уведомления и решение
+  /// продолжать здесь». Пока устройство живо, его экран получает признак
+  /// `attention` раньше остальных, даже если пользователь давно не трогал
+  /// его. Ручной выбор не даёт прав на действия и не заменяет проверку
+  /// доверия: это маршрутизация внимания, а не авторизация.
+  String? get controlDeviceKey => _controlDeviceKey;
+
+  /// Выбрано ли [deviceKey] основным устройством вручную.
+  bool isControlDevice(String deviceKey) => _controlDeviceKey == deviceKey;
+
+  /// Есть ли у устройства хотя бы одна живая сессия.
+  ///
+  /// Нужно перед ручным выбором: выбрать устройство без экрана нельзя, иначе
+  /// уведомления уходили бы в никуда до следующего heartbeat.
+  bool hasLiveDevice(String deviceKey) {
+    final at = now;
+    return _sessions.values.any(
+      (session) =>
+          deviceKeyOf(session) == deviceKey && !session.isExpiredAt(at),
+    );
+  }
+
+  /// Делает [deviceKey] основным устройством.
+  ///
+  /// Возвращает false, если у устройства нет живых экранов. Повторный выбор
+  /// того же устройства не рассылает событие: снимок не изменился.
+  bool setControlDevice(String deviceKey) {
+    if (deviceKey.isEmpty || !hasLiveDevice(deviceKey)) return false;
+    if (_controlDeviceKey == deviceKey) return true;
+    _controlDeviceKey = deviceKey;
+    _notify();
+    return true;
+  }
+
+  /// Снимает ручной выбор, если основным было [deviceKey].
+  ///
+  /// Возвращает false, если устройство не было основным. Отпускание с другого
+  /// устройства не трогает чужой выбор: это защита от случайного нажатия.
+  bool clearControlDevice(String deviceKey) {
+    if (_controlDeviceKey != deviceKey) return false;
+    _controlDeviceKey = null;
+    _notify();
+    return true;
+  }
 
   /// События изменения состава сессий или присутствия. Сами данные читаются
   /// через [list], чтобы подписчик не держал устаревший снимок.
@@ -619,7 +669,21 @@ final class ClientSessionRegistry {
     if (session == null) return null;
     _close(session);
     onSessionRemoved?.call(session);
+    // Основное устройство ушло: ручной выбор больше некуда направить.
+    // Автоматический режим вернётся сам, без отдельного действия.
+    _clearControlIfGone();
     return session;
+  }
+
+  /// Сбрасывает ручной выбор, если у устройства не осталось живых экранов.
+  ///
+  /// Вызывается после удаления сессии и при sweep. Не рассылает событие сам:
+  /// вызывающий код уже решает, изменился ли снимок, и не должен получать
+  /// второй такой же.
+  void _clearControlIfGone() {
+    final key = _controlDeviceKey;
+    if (key == null) return;
+    if (!hasLiveDevice(key)) _controlDeviceKey = null;
   }
 
   /// Связывает SSE-ответ с сессией, чтобы `DELETE` мог его закрыть.
@@ -666,7 +730,10 @@ final class ClientSessionRegistry {
       presentIds,
       _lastPresentSessionIds,
     );
-    if (expired.isNotEmpty || presenceChanged) _notify();
+    final controlBefore = _controlDeviceKey;
+    _clearControlIfGone();
+    final controlChanged = controlBefore != _controlDeviceKey;
+    if (expired.isNotEmpty || presenceChanged || controlChanged) _notify();
   }
 
   /// Ключ устройства для группировки окон и адресации.
@@ -717,18 +784,37 @@ final class ClientSessionRegistry {
 
   /// Сессия, на которую сейчас направлено внимание пользователя.
   ///
-  /// Сначала выбираются действительно активные экраны, затем — самое свежее
-  /// живое. Второй шаг нужен, когда пользователь свернул всё: push всё равно
-  /// должен прийти на одно устройство, а не на все сразу. Заблокированные
-  /// экраны уступают место остальным, если такие есть.
+  /// Если пользователь вручную выбрал основное устройство, внимание остаётся
+  /// на нём, пока у него есть живой экран. Иначе сначала выбираются
+  /// действительно активные экраны, затем — самое свежее живое. Второй шаг нужен, когда
+  /// пользователь свернул всё: push всё равно должен прийти на одно
+  /// устройство, а не на все сразу. Заблокированные экраны уступают место
+  /// остальным, если такие есть.
   ClientSession? attentionSessionAt(DateTime at) {
     final live = [
       for (final session in _sessions.values)
         if (!session.isExpiredAt(at)) session,
     ];
     if (live.isEmpty) return null;
+    final control = _controlDeviceKey;
+    if (control != null) {
+      final controlled = [
+        for (final session in live)
+          if (deviceKeyOf(session) == control) session,
+      ];
+      if (controlled.isNotEmpty) return _pickAttention(controlled, at);
+    }
+    return _pickAttention(live, at);
+  }
+
+  /// Выбирает экран для уведомления внутри [sessions].
+  ///
+  /// Сначала действительно активные экраны, затем незаблокированные, затем
+  /// любой живой. Ручной выбор основного устройства сужает список, но не
+  /// отменяет сортировку: на одном устройстве может быть несколько окон.
+  ClientSession _pickAttention(List<ClientSession> sessions, DateTime at) {
     final present = [
-      for (final session in live)
+      for (final session in sessions)
         if (isPresent(session, at)) session,
     ];
     if (present.isNotEmpty) {
@@ -736,10 +822,10 @@ final class ClientSessionRegistry {
       return present.first;
     }
     final available = [
-      for (final session in live)
+      for (final session in sessions)
         if (session.visibility != 'locked') session,
     ];
-    final pool = available.isEmpty ? live : available;
+    final pool = available.isEmpty ? sessions : available;
     return pool.reduce((a, b) => _compareSeen(a, b) <= 0 ? a : b);
   }
 

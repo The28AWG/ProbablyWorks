@@ -17,6 +17,7 @@ ClientSessionView _session(
   bool focused = false,
   bool? active,
   bool attention = true,
+  bool control = false,
   bool activeChatAtEnd = true,
   String platform = 'linux',
   String clientId = '',
@@ -40,6 +41,7 @@ ClientSessionView _session(
   // присутствие до появления idle-детекта.
   active: active ?? focused,
   attention: attention,
+  control: control,
   activeChatAtEnd: activeChatAtEnd,
   online: true,
   current: current,
@@ -592,6 +594,152 @@ void main() {
 
     expect(disconnected, ['install-1']);
     expect(find.text('Connected screens'), findsNothing);
+  });
+
+  testWidgets('takes and releases control from the device menu', (
+    tester,
+  ) async {
+    final taken = <String>[];
+    final released = <String>[];
+    final sessions = [
+      _session('s1', current: true, clientId: 'install-1'),
+      _session('s2', clientId: 'install-2'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onTakeControl: (key) async {
+              taken.add(key);
+              return true;
+            },
+            onReleaseControl: (key) async {
+              released.add(key);
+              return true;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take control'));
+    await tester.pumpAndSettle();
+
+    expect(taken, ['install-1']);
+    expect(released, isEmpty);
+  });
+
+  testWidgets('shows the control chip and releases it', (tester) async {
+    final released = <String>[];
+    final sessions = [
+      _session('s1', current: true, clientId: 'install-1', control: true),
+      _session('s2', clientId: 'install-2'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onReleaseControl: (key) async {
+              released.add(key);
+              return true;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Control'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.more_horiz).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Release control'));
+    await tester.pumpAndSettle();
+
+    expect(released, ['install-1']);
+  });
+
+  testWidgets('stacks device chips inside a narrow dialog', (tester) async {
+    // На телефоне имя устройства и чипы не помещаются в одну строку:
+    // «Управление» и «Активно сейчас» переносятся под имя, а не
+    // переполняют диалог.
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final sessions = [
+      _session(
+        's1',
+        current: true,
+        clientId: 'install-1',
+        deviceName: 'Рабочий Mac',
+        control: true,
+        active: true,
+      ),
+      _session('s2', clientId: 'install-1'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: ClientPresenceIconButton(sessions: sessions)),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Control'), findsOneWidget);
+    expect(find.text('Active now'), findsOneWidget);
+  });
+
+  testWidgets('keeps the list open and shows an error when control fails', (
+    tester,
+  ) async {
+    final sessions = [
+      _session('s1', current: true, clientId: 'install-1'),
+      _session('s2', clientId: 'install-2'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onTakeControl: (key) async => false,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take control'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Connected screens'), findsOneWidget);
+    expect(find.text('Could not change control'), findsOneWidget);
   });
 
   testWidgets('keeps the list open and shows an error when disconnect fails', (

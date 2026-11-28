@@ -490,6 +490,36 @@
   "@chatPresenceBody": {
     "description": "Вступление списка клиентских сессий."
   },
+  "chatPresenceControl": "Управление",
+  "@chatPresenceControl": {
+    "description": "Чип и подпись устройства, которое вручную выбрано основным."
+  },
+  "chatPresenceControlHint": "Уведомления и продолжение работы идут на это устройство.",
+  "@chatPresenceControlHint": {
+    "description": "Подсказка чипа управления в шапке чата."
+  },
+  "chatPresenceControlOn": "Управление на {device}",
+  "@chatPresenceControlOn": {
+    "description": "Чип в шапке, когда основным выбрано другое устройство.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "chatPresenceControlFailed": "Не удалось изменить управление",
+  "@chatPresenceControlFailed": {
+    "description": "Ошибка, когда взять или отпустить управление не получилось."
+  },
+  "chatPresenceTakeControl": "Взять управление",
+  "@chatPresenceTakeControl": {
+    "description": "Действие устройства, которое делает его основным."
+  },
+  "chatPresenceReleaseControl": "Отпустить управление",
+  "@chatPresenceReleaseControl": {
+    "description": "Действие, которое снимает ручной выбор основного устройства."
+  },
   "chatPresenceFocused": "В фокусе",
   "@chatPresenceFocused": {
     "description": "Клиентская сессия на переднем плане."

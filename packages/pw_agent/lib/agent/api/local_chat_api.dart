@@ -154,6 +154,21 @@ class LocalChatApi
     return;
   }
 
+  @override
+  bool get supportsControl => false;
+
+  @override
+  // ignore: no-empty-block, у встроенного агента нет соседних устройств
+  Future<void> takeControl(String deviceKey) async {
+    // Выбирать основное устройство не из чего.
+  }
+
+  @override
+  // ignore: no-empty-block, у встроенного агента нет соседних устройств
+  Future<void> releaseControl(String deviceKey) async {
+    // Снимать ручной выбор не с чего.
+  }
+
   Set<String> get runningChatIds => _hub.runningChatIds;
 
   Set<String> get waitingChatIds => _hub.waitingChatIds;

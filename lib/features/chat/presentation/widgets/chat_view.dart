@@ -307,6 +307,36 @@ class _ChatBodyState extends State<ChatBody> {
         if (chat == null) return _ChatLoadingBody(leading: widget.leading);
         final bloc = context.read<ChatBloc>();
         final deviceActions = bloc.supportsClientDevices;
+        final controlActions = bloc.supportsControl;
+        final density = ChatDensityScope.of(context);
+        // Имя устройства в чипе управления может быть длинным. Без предела
+        // хвост шапки раздувается и переполняет узкий экран: заголовок сжат
+        // до нуля, а чип всё равно не помещается. На узкой области подпись
+        // обрезается многоточием, полное имя остаётся в подсказке. На самой
+        // узкой (телефон) остаётся только значок: подпись и кнопка соседей
+        // вместе не помещаются рядом с кнопкой боковой панели.
+        final controlChipMaxWidth = density == ChatDensity.regular
+            ? 180.0
+            : AppLayout.chipNarrowMaxWidth;
+        final controlChipIconOnly = density == ChatDensity.tiny;
+        // Сравниваем устройства, а не сессии: у одного устройства может быть
+        // несколько окон, и выбранное окно не обязано быть текущим. Иначе
+        // соседняя вкладка того же устройства показывала бы «Управление на
+        // <это же устройство>».
+        final currentDeviceKey = state.clientSessions
+            .where((session) => session.current)
+            .firstOrNull
+            ?.deviceKey;
+        final controlSession = state.clientSessions
+            .where((session) => session.control)
+            .firstOrNull;
+        final controlLabel = controlSession == null
+            ? null
+            : controlSession.deviceKey == currentDeviceKey
+            ? l10n.chatPresenceControl
+            : l10n.chatPresenceControlOn(
+                clientSessionDeviceLabel(controlSession),
+              );
         final forkTitle = chat.title.isEmpty ? l10n.chatsNew : chat.title;
         // Пустой чат (в том числе новый): композер по центру под приветствием. Как только появилось
         // сообщение или ход начался, композер уходит вниз. Переход сохраняет состояние композера (фокус, текст).
@@ -374,32 +404,68 @@ class _ChatBodyState extends State<ChatBody> {
                 _Header(
                   title: chat.title.isEmpty ? l10n.chatsNew : chat.title,
                   leading: widget.leading,
-                  trailing: state.otherSessions.isEmpty
+                  trailing: controlLabel == null && state.otherSessions.isEmpty
                       ? null
-                      : ClientPresenceIconButton(
-                          sessions: state.clientSessions,
-                          changes: bloc.stream
-                              .map((state) => state.clientSessions)
-                              .distinct(),
-                          badgeCount: state.otherSessions.length,
-                          chatTitles: state.chatId == null
-                              ? const {}
-                              : {
-                                  state.chatId!:
-                                      state.chat?.title.isNotEmpty ?? false
-                                      ? state.chat!.title
-                                      : l10n.chatsNew,
-                                },
-                          onCloseSession: bloc.disconnectClientSession,
-                          onLoadDevices: deviceActions
-                              ? bloc.loadClientDevices
-                              : null,
-                          onRenameDevice: deviceActions
-                              ? bloc.renameClientDevice
-                              : null,
-                          onDisconnectDevice: deviceActions
-                              ? bloc.disconnectClientDevice
-                              : null,
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (controlLabel != null) ...[
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: controlChipMaxWidth,
+                                ),
+                                child: MetaChip(
+                                  label: controlChipIconOnly
+                                      ? null
+                                      : controlLabel,
+                                  icon: Icons.pan_tool_outlined,
+                                  tone: AppTone.info,
+                                  tooltip: controlSession == null
+                                      ? l10n.chatPresenceControlHint
+                                      : '$controlLabel\n'
+                                            '${l10n.chatPresenceControlHint}',
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.xs),
+                            ],
+                            // Кнопка присутствия нужна и без соседних экранов:
+                            // через неё отпускают ручной выбор основного
+                            // устройства.
+                            if (state.otherSessions.isNotEmpty ||
+                                controlLabel != null)
+                              ClientPresenceIconButton(
+                                sessions: state.clientSessions,
+                                changes: bloc.stream
+                                    .map((state) => state.clientSessions)
+                                    .distinct(),
+                                badgeCount: state.otherSessions.length,
+                                chatTitles: state.chatId == null
+                                    ? const {}
+                                    : {
+                                        state.chatId!:
+                                            state.chat?.title.isNotEmpty ??
+                                                false
+                                            ? state.chat!.title
+                                            : l10n.chatsNew,
+                                      },
+                                onCloseSession: bloc.disconnectClientSession,
+                                onLoadDevices: deviceActions
+                                    ? bloc.loadClientDevices
+                                    : null,
+                                onRenameDevice: deviceActions
+                                    ? bloc.renameClientDevice
+                                    : null,
+                                onDisconnectDevice: deviceActions
+                                    ? bloc.disconnectClientDevice
+                                    : null,
+                                onTakeControl: controlActions
+                                    ? bloc.takeControl
+                                    : null,
+                                onReleaseControl: controlActions
+                                    ? bloc.releaseControl
+                                    : null,
+                              ),
+                          ],
                         ),
                 ),
                 Expanded(

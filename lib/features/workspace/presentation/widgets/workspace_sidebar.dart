@@ -378,6 +378,7 @@ class _SidebarPresence extends StatelessWidget {
           final l10n = AppLocalizations.of(context);
           final cubit = context.read<ChatListCubit>();
           final deviceActions = cubit.supportsClientDevices;
+          final controlActions = cubit.supportsControl;
           return _SidebarRow(
             icon: Icons.devices_other_outlined,
             label: l10n.chatPresenceOthers(others.length),
@@ -395,6 +396,8 @@ class _SidebarPresence extends StatelessWidget {
               onDisconnectDevice: deviceActions
                   ? cubit.disconnectClientDevice
                   : null,
+              onTakeControl: controlActions ? cubit.takeControl : null,
+              onReleaseControl: controlActions ? cubit.releaseControl : null,
             ),
           );
         },
@@ -418,6 +421,7 @@ class WorkspacePresenceRail extends StatelessWidget {
           final l10n = AppLocalizations.of(context);
           final cubit = context.read<ChatListCubit>();
           final deviceActions = cubit.supportsClientDevices;
+          final controlActions = cubit.supportsControl;
           return ClientPresenceIconButton(
             sessions: state.sessions,
             changes: cubit.stream.map((state) => state.sessions).distinct(),
@@ -432,6 +436,8 @@ class WorkspacePresenceRail extends StatelessWidget {
             onDisconnectDevice: deviceActions
                 ? cubit.disconnectClientDevice
                 : null,
+            onTakeControl: controlActions ? cubit.takeControl : null,
+            onReleaseControl: controlActions ? cubit.releaseControl : null,
           );
         },
       );

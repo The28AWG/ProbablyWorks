@@ -374,6 +374,13 @@ class RemoteAgentApi
   /// появляется после первого успешного ответа; до него раздел скрыт.
   var _supportsDevicePush = false;
 
+  /// Поддерживает ли сервер ручной выбор основного устройства.
+  ///
+  /// Признак — поле `supportsControl` в рукопожатии или снимке присутствия.
+  /// Старый демон его не присылает, поэтому действие «Взять управление»
+  /// скрыто, а вычисленный `attention` продолжает работать как раньше.
+  var _supportsControl = false;
+
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
 
@@ -735,6 +742,9 @@ class RemoteAgentApi
   bool get supportsDevicePush => _supportsDevicePush;
 
   @override
+  bool get supportsControl => _supportsControl;
+
+  @override
   Stream<SharedResource> get sharedStateChanges =>
       _stateChanges.stream.expand((area) {
         // После обрыва перечитываем все ресурсы: часть событий могла не дойти.
@@ -781,6 +791,7 @@ class RemoteAgentApi
     final json = await _get('/client/sessions');
     final sessions = _clientSessionsFrom(json);
     if (sequence != _clientSessionsRefreshSequence) return _clientSessions;
+    if (json['supportsControl'] == true) _supportsControl = true;
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -812,6 +823,34 @@ class RemoteAgentApi
   @override
   Future<void> closeClientSession(String id) async {
     await _send('DELETE', '/client/sessions/${Uri.encodeComponent(id)}');
+    await _refreshClientSessionsQuietly();
+  }
+
+  /// Делает устройство основным для уведомлений и продолжения работы.
+  ///
+  /// Маршрут идемпотентен. После успеха список перечитывается сразу: если SSE
+  /// задержался, шапка и список экранов всё равно покажут новый выбор.
+  @override
+  Future<void> takeControl(String deviceKey) async {
+    await _send(
+      'PUT',
+      '/client/devices/${Uri.encodeComponent(deviceKey)}/control',
+    );
+    _supportsControl = true;
+    await _refreshClientSessionsQuietly();
+  }
+
+  /// Снимает ручной выбор с устройства.
+  ///
+  /// Сервер отпускает выбор только у того устройства, которое было основным;
+  /// повторный запрос ничего не меняет.
+  @override
+  Future<void> releaseControl(String deviceKey) async {
+    await _send(
+      'DELETE',
+      '/client/devices/${Uri.encodeComponent(deviceKey)}/control',
+    );
+    _supportsControl = true;
     await _refreshClientSessionsQuietly();
   }
 
@@ -1308,6 +1347,7 @@ class RemoteAgentApi
   /// Устаревший снимок отбрасывается по монотонной ревизии: событие и
   /// HTTP-ответ могут прийти в любом порядке.
   void _applyClientSessions(Map<String, dynamic> json) {
+    if (json['supportsControl'] == true) _supportsControl = true;
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -2683,6 +2723,7 @@ class RemoteAgentApi
     if (revision is num && revision.isFinite) {
       _presenceRevision = max(_presenceRevision, revision.toInt());
     }
+    if (map['supportsControl'] == true) _supportsControl = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3676,6 +3717,8 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
     // Старый сервер не адресует уведомления: все экраны остаются целями,
     // иначе после обновления клиента уведомления пропали бы везде.
     attention: item['attention'] != false,
+    // Старый сервер не умеет ручной выбор: поле отсутствует, действие скрыто.
+    control: item['control'] == true,
     visibility: ClientVisibility.parse(item['visibility']),
     lastInteractionAt: _date(item['lastInteractionAt']),
     // Старый сервер не присылал поле: открытый чат считался видимым целиком.
@@ -3703,6 +3746,7 @@ ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
     current: item['current'] == true,
     trusted: item['trusted'] == true,
     trustedAt: _date(item['trustedAt']),
+    control: item['control'] == true,
     push: RemoteAgentApi._devicePushRegistration(
       item['push'],
       deviceId: '${item['id'] ?? ''}',
@@ -3735,6 +3779,7 @@ bool _sameClientDevices(
         a.current != b.current ||
         a.trusted != b.trusted ||
         a.trustedAt != b.trustedAt ||
+        a.control != b.control ||
         a.capabilities != b.capabilities ||
         !_sameDevicePush(a.push, b.push)) {
       return false;

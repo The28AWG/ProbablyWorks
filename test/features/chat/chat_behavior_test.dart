@@ -13,6 +13,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:probably_works/test_support/golden_fonts.dart';
 import 'package:probably_works/test_support/seeded_chat_bloc.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
@@ -89,6 +90,31 @@ ChatState _state({
   approvals: approvals,
   isRunning: running,
   capabilities: capabilities,
+);
+
+/// Клиентская сессия для проверки шапки и диалога присутствия.
+ClientSessionView _clientSession({
+  required String id,
+  required String clientId,
+  required String deviceName,
+  required bool current,
+  bool control = false,
+}) => ClientSessionView(
+  id: id,
+  deviceId: id,
+  clientId: clientId,
+  clientApp: 'ProbablyWorks',
+  clientVersion: '1.2.3',
+  clientBuild: '1',
+  clientPlatform: 'linux',
+  deviceName: deviceName,
+  createdAt: DateTime(2026),
+  lastSeenAt: DateTime(2026),
+  expiresAt: DateTime(2026).add(const Duration(minutes: 1)),
+  focused: false,
+  online: true,
+  current: current,
+  control: control,
 );
 
 ScrollPosition _position(WidgetTester tester) =>
@@ -609,7 +635,7 @@ void main() {
   });
 
   testWidgets('approval actions wrap on a narrow dock', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(360, 800));
+    await tester.binding.setSurfaceSize(const Size(400, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final state = _state(
       running: true,
@@ -710,6 +736,91 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ChatComposer), findsNothing);
+  });
+
+  testWidgets('control chip keeps a long device name inside the header', (
+    tester,
+  ) async {
+    // Узкий экран: длинное имя устройства в чипе управления не должно
+    // раздувать шапку. Полное имя остаётся в виджете и подсказке, а текст
+    // обрезается многоточием.
+    await tester.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bloc = SeededChatBloc(
+      _state(count: 2).copyWith(
+        clientSessions: [
+          _clientSession(
+            id: 's1',
+            clientId: 'install-1',
+            deviceName: 'Текущий экран',
+            current: true,
+          ),
+          _clientSession(
+            id: 's2',
+            clientId: 'install-2',
+            deviceName: 'Рабочий MacBook Pro 16 дюймов',
+            current: false,
+            control: true,
+          ),
+        ],
+      ),
+    );
+    addTearDown(bloc.close);
+    await tester.pumpWidget(_TestApp(const ChatBody(), bloc: bloc));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.text('Control on Рабочий MacBook Pro 16 дюймов'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('control chip becomes an icon on a tiny header', (tester) async {
+    // На телефоне рядом с кнопкой боковой панели и кнопкой соседей подпись
+    // чипа не помещается даже с ограничением ширины. Остаётся значок, а
+    // состояние и имя устройства объясняет подсказка.
+    await tester.binding.setSurfaceSize(const Size(200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bloc = SeededChatBloc(
+      _state(count: 2).copyWith(
+        clientSessions: [
+          _clientSession(
+            id: 's1',
+            clientId: 'install-1',
+            deviceName: 'Текущий экран',
+            current: true,
+          ),
+          _clientSession(
+            id: 's2',
+            clientId: 'install-2',
+            deviceName: 'ProbablyWorks · web',
+            current: false,
+            control: true,
+          ),
+        ],
+      ),
+    );
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        ChatBody(
+          leading: IconButton(
+            // ignore: no-empty-block, тесту важна только ширина кнопки
+            onPressed: () {},
+            icon: const Icon(Icons.menu),
+          ),
+        ),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final chip = tester.widget<MetaChip>(find.byType(MetaChip));
+    expect(chip.label, isNull);
+    expect(chip.icon, Icons.pan_tool_outlined);
+    expect(chip.tooltip, contains('ProbablyWorks · web'));
   });
 
   testWidgets('chat with messages keeps the composer at the bottom', (

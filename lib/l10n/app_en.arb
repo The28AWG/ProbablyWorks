@@ -490,6 +490,36 @@
   "@chatPresenceBody": {
     "description": "Intro of the list of connected client sessions."
   },
+  "chatPresenceControl": "Control",
+  "@chatPresenceControl": {
+    "description": "Chip and label for the device that was manually chosen as the main one."
+  },
+  "chatPresenceControlHint": "Notifications and continuation go to this device.",
+  "@chatPresenceControlHint": {
+    "description": "Tooltip for the control chip in the chat header."
+  },
+  "chatPresenceControlOn": "Control on {device}",
+  "@chatPresenceControlOn": {
+    "description": "Header chip when another device is the main one.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "chatPresenceControlFailed": "Could not change control",
+  "@chatPresenceControlFailed": {
+    "description": "Error shown when taking or releasing control fails."
+  },
+  "chatPresenceTakeControl": "Take control",
+  "@chatPresenceTakeControl": {
+    "description": "Device action that makes this device the main one."
+  },
+  "chatPresenceReleaseControl": "Release control",
+  "@chatPresenceReleaseControl": {
+    "description": "Device action that clears the manual choice of the main device."
+  },
   "chatPresenceFocused": "Focused",
   "@chatPresenceFocused": {
     "description": "Client session is in the foreground."

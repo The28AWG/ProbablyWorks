@@ -145,6 +145,7 @@ final class ApiServer {
               for (final session in _clientSessions.list())
                 ApiAccessLog.fingerprint(session.id): _canPairSession(session),
             },
+            controlDeviceKey: _clientSessions.controlDeviceKey,
           ),
         );
       }
@@ -1138,6 +1139,14 @@ final class ApiServer {
         return _renameClientDevice(request, rest[1]);
       }
     }
+    if (rest.length == 3 && rest.first == 'devices' && rest[2] == 'control') {
+      if (request.method == 'PUT') {
+        return _takeControl(request, rest[1]);
+      }
+      if (request.method == 'DELETE') {
+        return _releaseControl(request, rest[1]);
+      }
+    }
     if (rest.length == 3 &&
         rest.first == 'devices' &&
         rest[2] == 'trust' &&
@@ -1310,6 +1319,10 @@ final class ApiServer {
       // reload начинал бы ревизии заново, и сервер отклонял бы новые
       // обновления как устаревшие.
       'presenceRevision': session.presenceRevision,
+      // Новый сервер умеет ручной выбор основного устройства. Старый клиент
+      // просто не показывает действие, если поля нет.
+      'supportsControl': true,
+      'controlDeviceKey': _clientSessions.controlDeviceKey,
       // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
       // ответ позволяет отличить сервер, который понял поле, от старого.
       'capabilities': session.capabilities?.toJson(),
@@ -1444,6 +1457,39 @@ final class ApiServer {
     return Future<void>.value();
   }
 
+  /// Делает устройство основным для уведомлений и продолжения работы.
+  ///
+  /// Ручной выбор не является авторизацией: он только направляет внимание на
+  /// конкретное устройство, пока у него есть живой экран. Устройство без
+  /// экранов выбрать нельзя, иначе уведомления уходили бы в никуда.
+  Future<void> _takeControl(HttpRequest request, String deviceKey) {
+    if (!_clientSessions.hasLiveDevice(deviceKey)) {
+      final known =
+          _deviceCache.containsKey(deviceKey) ||
+          _devicePushCache.containsKey(deviceKey);
+      throw AgentApiException(
+        known ? HttpStatus.conflict : HttpStatus.notFound,
+        known ? 'device_offline' : 'device_not_found',
+        known
+            ? 'the device has no live screens'
+            : 'the device is not connected',
+      );
+    }
+    _clientSessions.setControlDevice(deviceKey);
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Снимает ручной выбор основного устройства.
+  ///
+  /// Идемпотентно: повторное отпускание и отпускание с другого устройства
+  /// возвращают `204`, чтобы устаревший список не показывал ошибку.
+  Future<void> _releaseControl(HttpRequest request, String deviceKey) {
+    _clientSessions.clearControlDevice(deviceKey);
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
   /// Снимок клиентских сессий для диагностики и UI.
   ///
   /// Сырой `sessionId` и `resumeSecret` наружу не отдаются: для списка
@@ -1460,6 +1506,8 @@ final class ApiServer {
           : ApiAccessLog.fingerprint(current),
       'instanceId': instanceId,
       'presenceRevision': _clientSessions.revision,
+      'supportsControl': true,
+      'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
       'trustDegraded': _trustRequired && !_hasTrustedDevices,
@@ -1490,6 +1538,8 @@ final class ApiServer {
     _json(request.response, HttpStatus.ok, {
       'devices': _clientDevicesJson(currentSessionId: current),
       'presenceRevision': _clientSessions.revision,
+      'supportsControl': true,
+      'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
       'trustDegraded': _trustRequired && !_hasTrustedDevices,
@@ -2560,6 +2610,9 @@ final class ApiServer {
       'online': sessions.any((session) => !session.isExpiredAt(now)),
       'sessionCount': sessions.length,
       'current': sessions.any((session) => session.id == currentSessionId),
+      // Ручной выбор основного устройства. У офлайн-записи всегда false:
+      // сервер сбрасывает выбор, когда живой экран исчезает.
+      'control': _clientSessions.isControlDevice(key),
       // Доверие — свойство устройства, а не конкретного окна. Живая сессия
       // может нести ещё не обновлённый признак, поэтому опираемся на запись.
       'trusted': cached?.trusted ?? false,
@@ -2626,6 +2679,9 @@ final class ApiServer {
       // должно выглядеть как «пользователь здесь» и глушить уведомления.
       'active': session.isPresentAt(now, _clientSessions.activeTimeout),
       'attention': deviceKey == attentionDeviceKey,
+      // Ручной выбор пользователя: устройство основное для уведомлений и
+      // продолжения работы. Это не признак авторизации и не замена доверию.
+      'control': _clientSessions.isControlDevice(deviceKey),
       // Признак конкретного представления: после сопряжения он появляется у
       // всех окон устройства, после отзыва — сессии закрываются.
       'trusted': session.trusted,
@@ -5373,6 +5429,8 @@ bool _deviceMatchesSession(
     {
       'currentSessionId': currentSessionFingerprint,
       'presenceRevision': value.revision,
+      'supportsControl': true,
+      'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
       'trustDegraded': value.trustDegraded,
@@ -5471,11 +5529,15 @@ final class _ClientSessionsChanged {
     required this.trustDegraded,
     required this.recoveryKeySet,
     required this.canPairCurrentDevice,
+    this.controlDeviceKey,
   });
 
   final List<Map<String, Object?>> sessions;
   final int revision;
   final List<Map<String, Object?>> devices;
+
+  /// Выбранное вручную основное устройство или null.
+  final String? controlDeviceKey;
   final bool trustRequired;
   final int trustRevision;
   final bool trustDegraded;

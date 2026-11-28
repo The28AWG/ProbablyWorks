@@ -104,6 +104,9 @@ final class ClientSessionDeviceGroup {
   /// и пользователь недавно взаимодействовал.
   bool get hasActive => sessions.any((session) => session.active);
 
+  /// Пользователь вручную выбрал это устройство основным.
+  bool get hasControl => sessions.any((session) => session.control);
+
   /// Есть ли в группе экран, который можно отключить, не закрывая текущий.
   bool get hasOtherScreens => sessions.any((session) => !session.current);
 }
@@ -148,6 +151,13 @@ typedef ClientDeviceRenamer = Future<bool> Function(
 /// Отключает все экраны устройства, кроме текущего. `true` — запрос прошёл.
 typedef ClientDeviceDisconnector = Future<bool> Function(String deviceId);
 
+/// Делает устройство основным для уведомлений и продолжения работы.
+/// `true` — сервер принял выбор.
+typedef ClientControlTaker = Future<bool> Function(String deviceKey);
+
+/// Снимает ручной выбор основного устройства. `true` — сервер принял запрос.
+typedef ClientControlReleaser = Future<bool> Function(String deviceKey);
+
 /// Открывает список подключённых экранов.
 ///
 /// [chatTitles] переводит `activeChatId` в название чата: сервер хранит только
@@ -161,6 +171,8 @@ Future<void> showClientPresenceDialog(
   ClientDeviceLoader? onLoadDevices,
   ClientDeviceRenamer? onRenameDevice,
   ClientDeviceDisconnector? onDisconnectDevice,
+  ClientControlTaker? onTakeControl,
+  ClientControlReleaser? onReleaseControl,
 }) async {
   final disconnected = await showDialog<bool>(
     context: context,
@@ -172,6 +184,8 @@ Future<void> showClientPresenceDialog(
       onLoadDevices: onLoadDevices,
       onRenameDevice: onRenameDevice,
       onDisconnectDevice: onDisconnectDevice,
+      onTakeControl: onTakeControl,
+      onReleaseControl: onReleaseControl,
     ),
   );
   // Успех показываем после закрытия диалога: snackbar за модальным барьером
@@ -197,6 +211,8 @@ class ClientPresenceIconButton extends StatelessWidget {
     this.onLoadDevices,
     this.onRenameDevice,
     this.onDisconnectDevice,
+    this.onTakeControl,
+    this.onReleaseControl,
     super.key,
   });
 
@@ -228,6 +244,12 @@ class ClientPresenceIconButton extends StatelessWidget {
   /// Отключение всех экранов устройства. null — действие недоступно.
   final ClientDeviceDisconnector? onDisconnectDevice;
 
+  /// Выбор устройства основным. null — старый сервер не умеет ручной выбор.
+  final ClientControlTaker? onTakeControl;
+
+  /// Снятие ручного выбора. null — действие недоступно.
+  final ClientControlReleaser? onReleaseControl;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -251,6 +273,8 @@ class ClientPresenceIconButton extends StatelessWidget {
               onLoadDevices: onLoadDevices,
               onRenameDevice: onRenameDevice,
               onDisconnectDevice: onDisconnectDevice,
+              onTakeControl: onTakeControl,
+              onReleaseControl: onReleaseControl,
             ),
     );
   }
@@ -273,6 +297,8 @@ class ClientPresenceDialog extends StatefulWidget {
     this.onLoadDevices,
     this.onRenameDevice,
     this.onDisconnectDevice,
+    this.onTakeControl,
+    this.onReleaseControl,
     super.key,
   });
 
@@ -283,6 +309,8 @@ class ClientPresenceDialog extends StatefulWidget {
   final ClientDeviceLoader? onLoadDevices;
   final ClientDeviceRenamer? onRenameDevice;
   final ClientDeviceDisconnector? onDisconnectDevice;
+  final ClientControlTaker? onTakeControl;
+  final ClientControlReleaser? onReleaseControl;
 
   @override
   State<ClientPresenceDialog> createState() => _ClientPresenceDialogState();
@@ -481,6 +509,31 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
     setState(() => _error = l10n.chatPresenceDisconnectDeviceFailed);
   }
 
+  /// Делает устройство основным для уведомлений и продолжения работы.
+  ///
+  /// Это не подтверждение опасного действия: ручной выбор только направляет
+  /// внимание. Ошибка остаётся в диалоге, чтобы пользователь мог повторить.
+  Future<void> _takeControl(ClientSessionDeviceGroup group) async {
+    final take = widget.onTakeControl;
+    if (take == null) return;
+    final l10n = AppLocalizations.of(context);
+    final accepted = await take(group.key);
+    if (!mounted) return;
+    setState(() => _error = accepted ? null : l10n.chatPresenceControlFailed);
+    if (accepted) await _loadDevices();
+  }
+
+  /// Снимает ручной выбор с устройства.
+  Future<void> _releaseControl(ClientSessionDeviceGroup group) async {
+    final release = widget.onReleaseControl;
+    if (release == null) return;
+    final l10n = AppLocalizations.of(context);
+    final accepted = await release(group.key);
+    if (!mounted) return;
+    setState(() => _error = accepted ? null : l10n.chatPresenceControlFailed);
+    if (accepted) await _loadDevices();
+  }
+
   /// Спрашивает новое имя устройства и сохраняет его на сервере.
   Future<void> _renameDevice(String id, String currentName) async {
     final rename = widget.onRenameDevice;
@@ -564,6 +617,14 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
                             !group.hasOtherScreens
                         ? null
                         : () => _disconnectDevice(group),
+                    onTakeControl:
+                        widget.onTakeControl == null || group.hasControl
+                        ? null
+                        : () => _takeControl(group),
+                    onReleaseControl:
+                        widget.onReleaseControl == null || !group.hasControl
+                        ? null
+                        : () => _releaseControl(group),
                   ),
                 ),
               if (offline.isNotEmpty) ...[
@@ -614,6 +675,8 @@ class _DeviceGroup extends StatelessWidget {
     required this.onDisconnect,
     required this.onRename,
     required this.onDisconnectDevice,
+    required this.onTakeControl,
+    required this.onReleaseControl,
   });
 
   final ClientSessionDeviceGroup group;
@@ -630,6 +693,12 @@ class _DeviceGroup extends StatelessWidget {
   /// Отключает остальные экраны устройства. null — действие недоступно.
   final VoidCallback? onDisconnectDevice;
 
+  /// Делает устройство основным. null — действие недоступно или уже выбрано.
+  final VoidCallback? onTakeControl;
+
+  /// Снимает ручной выбор. null — устройство не основное.
+  final VoidCallback? onReleaseControl;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -638,7 +707,11 @@ class _DeviceGroup extends StatelessWidget {
     final multiple = group.sessions.length > 1;
     final name = clientSessionDeviceLabel(group.primary);
     final displayName = name.isEmpty ? l10n.chatPresenceUnknownDevice : name;
-    final hasMenu = onRename != null || onDisconnectDevice != null;
+    final hasMenu =
+        onRename != null ||
+        onDisconnectDevice != null ||
+        onTakeControl != null ||
+        onReleaseControl != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -648,52 +721,96 @@ class _DeviceGroup extends StatelessWidget {
           borderRadius: BorderRadius.circular(AppRadius.sm),
           child: Padding(
             padding: const EdgeInsets.all(AppSpacing.xs),
-            child: Row(
-              children: [
-                Icon(
-                  clientSessionIcon(group.primary),
-                  size: 20,
-                  color: group.hasActive || group.hasFocused
-                      ? scheme.primary
-                      : scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Text(
-                    displayName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: group.hasCurrent
-                          ? FontWeight.w600
-                          : FontWeight.w400,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final chips = [
+                  if (group.hasControl)
+                    StatusChip(
+                      label: l10n.chatPresenceControl,
+                      tone: AppTone.info,
+                      icon: Icons.pan_tool_outlined,
                     ),
+                  if (group.hasActive)
+                    StatusChip(
+                      label: l10n.chatPresenceActiveNow,
+                      tone: AppTone.success,
+                    ),
+                ];
+                final name = Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: group.hasCurrent
+                        ? FontWeight.w600
+                        : FontWeight.w400,
                   ),
-                ),
-                if (group.hasActive) ...[
-                  StatusChip(
-                    label: l10n.chatPresenceActiveNow,
-                    tone: AppTone.success,
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                ],
-                MetaChip(
-                  label: l10n.chatPresenceDeviceScreens(group.sessions.length),
-                ),
-                if (multiple) ...[
-                  const SizedBox(width: AppSpacing.xs),
-                  Icon(
-                    expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 18,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ],
-                if (hasMenu)
-                  _DeviceMenu(
-                    onRename: onRename,
-                    onDisconnect: onDisconnectDevice,
-                  ),
-              ],
+                );
+                // На узком диалоге чипы не помещаются рядом с именем и
+                // переполняют строку. Переносим их под имя: так подпись
+                // устройства и действия остаются доступны на телефоне.
+                final stacked = constraints.maxWidth < AppBreakpoints.tiny;
+                return Row(
+                  children: [
+                    Icon(
+                      clientSessionIcon(group.primary),
+                      size: 20,
+                      color: group.hasActive || group.hasFocused
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: stacked
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                name,
+                                if (chips.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      top: AppSpacing.xs,
+                                    ),
+                                    child: Wrap(
+                                      spacing: AppSpacing.xs,
+                                      runSpacing: AppSpacing.xs,
+                                      children: chips,
+                                    ),
+                                  ),
+                              ],
+                            )
+                          : name,
+                    ),
+                    if (!stacked) ...[
+                      for (final chip in chips) ...[
+                        chip,
+                        const SizedBox(width: AppSpacing.xs),
+                      ],
+                    ],
+                    MetaChip(
+                      label: l10n.chatPresenceDeviceScreens(
+                        group.sessions.length,
+                      ),
+                    ),
+                    if (multiple) ...[
+                      const SizedBox(width: AppSpacing.xs),
+                      Icon(
+                        expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ],
+                    if (hasMenu)
+                      _DeviceMenu(
+                        onRename: onRename,
+                        onDisconnect: onDisconnectDevice,
+                        onTakeControl: onTakeControl,
+                        onReleaseControl: onReleaseControl,
+                      ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -733,12 +850,19 @@ class _DeviceGroup extends StatelessWidget {
   }
 }
 
-/// Меню устройства: переименование и отключение всех экранов.
+/// Меню устройства: выбор основного, переименование и отключение экранов.
 class _DeviceMenu extends StatelessWidget {
-  const _DeviceMenu({required this.onRename, required this.onDisconnect});
+  const _DeviceMenu({
+    required this.onRename,
+    required this.onDisconnect,
+    required this.onTakeControl,
+    required this.onReleaseControl,
+  });
 
   final VoidCallback? onRename;
   final VoidCallback? onDisconnect;
+  final VoidCallback? onTakeControl;
+  final VoidCallback? onReleaseControl;
 
   @override
   Widget build(BuildContext context) {
@@ -749,6 +873,13 @@ class _DeviceMenu extends StatelessWidget {
       padding: EdgeInsets.zero,
       onSelected: (action) => action(),
       itemBuilder: (context) => [
+        if (onTakeControl case final take?)
+          PopupMenuItem(value: take, child: Text(l10n.chatPresenceTakeControl)),
+        if (onReleaseControl case final release?)
+          PopupMenuItem(
+            value: release,
+            child: Text(l10n.chatPresenceReleaseControl),
+          ),
         if (onRename case final rename?)
           PopupMenuItem(
             value: rename,

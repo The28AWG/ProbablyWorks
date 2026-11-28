@@ -589,6 +589,41 @@ class ChatListCubit extends Cubit<ChatListState> {
     return api is ClientDevicesApi && api.supportsClientDevices;
   }
 
+  /// Умеет ли подключённый агент ручной выбор основного устройства.
+  ///
+  /// Старый сервер не присылает `supportsControl`: диалог экранов скрывает
+  /// действие, а вычисленный `attention` продолжает работать как раньше.
+  bool get supportsControl {
+    final Object api = _api;
+    return api is ClientSessionApi && api.supportsControl;
+  }
+
+  /// Делает устройство основным для уведомлений и продолжения работы.
+  ///
+  /// Возвращает `false`, если API не умеет ручной выбор или запрос не прошёл.
+  Future<bool> takeControl(String deviceKey) async {
+    final Object api = _api;
+    if (api is! ClientSessionApi || !api.supportsControl) return false;
+    try {
+      await api.takeControl(deviceKey);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Снимает ручной выбор с устройства. `false` — запрос не прошёл.
+  Future<bool> releaseControl(String deviceKey) async {
+    final Object api = _api;
+    if (api is! ClientSessionApi || !api.supportsControl) return false;
+    try {
+      await api.releaseControl(deviceKey);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Переименовывает устройство. `false` — запрос не прошёл.
   Future<bool> renameClientDevice(String id, String name) async {
     final Object api = _api;

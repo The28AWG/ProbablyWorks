@@ -1455,6 +1455,35 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
+  /// Умеет ли подключённый агент ручной выбор основного устройства.
+  bool get supportsControl => _sessions?.supportsControl ?? false;
+
+  /// Делает устройство основным для уведомлений и продолжения работы.
+  ///
+  /// Возвращает false, если действие недоступно или сервер его отклонил.
+  Future<bool> takeControl(String deviceKey) async {
+    final sessions = _sessions;
+    if (sessions == null || !sessions.supportsControl) return false;
+    try {
+      await sessions.takeControl(deviceKey);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Снимает ручной выбор с устройства.
+  Future<bool> releaseControl(String deviceKey) async {
+    final sessions = _sessions;
+    if (sessions == null || !sessions.supportsControl) return false;
+    try {
+      await sessions.releaseControl(deviceKey);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   List<ClientSessionView> _otherSessions(String? chatId) {
     if (chatId == null) return const [];
     return [

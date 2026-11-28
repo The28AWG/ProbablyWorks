@@ -51,6 +51,17 @@ final class _RecordingSessionApi implements ClientSessionApi {
 
   @override
   void noteInteraction([DateTime? at]) => interactions++;
+
+  @override
+  bool get supportsControl => false;
+
+  @override
+  // ignore: no-empty-block, тест не проверяет ручной выбор устройства
+  Future<void> takeControl(String deviceKey) async {}
+
+  @override
+  // ignore: no-empty-block, тест не проверяет ручной выбор устройства
+  Future<void> releaseControl(String deviceKey) async {}
 }
 
 /// Маршрут стека: тесту важны только имя и параметры.

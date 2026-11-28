@@ -118,6 +118,17 @@ class _FakeApi implements AgentApi, ClientSessionApi {
   void noteInteraction([DateTime? at]) => interactions++;
 
   @override
+  bool get supportsControl => false;
+
+  @override
+  // ignore: no-empty-block, тест не проверяет ручной выбор устройства
+  Future<void> takeControl(String deviceKey) async {}
+
+  @override
+  // ignore: no-empty-block, тест не проверяет ручной выбор устройства
+  Future<void> releaseControl(String deviceKey) async {}
+
+  @override
   AgentStatus get status => AgentStatus.online;
 
   @override

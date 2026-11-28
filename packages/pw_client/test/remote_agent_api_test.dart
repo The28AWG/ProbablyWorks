@@ -1941,6 +1941,48 @@ void main() {
     expect(sessions.single.focused, isTrue);
   });
 
+  test('manual control is parsed and can be changed', () async {
+    await remote.startEvents();
+    await remote.eventsReady;
+    final second = RemoteAgentApi(
+      baseUri: remote.baseUri,
+      token: _token,
+      clientHeaders: const {
+        'x-client-id': 'install-2',
+        'x-client-platform': 'android',
+      },
+    );
+    addTearDown(second.dispose);
+    await second.startEvents();
+    await second.eventsReady;
+
+    final sessions = await remote.refreshClientSessions();
+    expect(remote.supportsControl, isTrue);
+    expect(sessions, hasLength(2));
+    final currentKey = sessions.firstWhere((item) => item.current).deviceKey;
+    final otherKey = sessions.firstWhere((item) => !item.current).deviceKey;
+
+    await remote.takeControl(otherKey);
+    final controlled = await remote.refreshClientSessions();
+    final controlledSession = controlled.firstWhere(
+      (item) => item.deviceKey == otherKey,
+    );
+    expect(controlledSession.control, isTrue);
+    expect(controlledSession.attention, isTrue);
+    expect(
+      controlled.where((item) => item.control).map((item) => item.deviceKey),
+      [otherKey],
+    );
+
+    await remote.releaseControl(otherKey);
+    final released = await remote.refreshClientSessions();
+    expect(released.any((item) => item.control), isFalse);
+    expect(
+      released.firstWhere((item) => item.deviceKey == currentKey).control,
+      isFalse,
+    );
+  });
+
   test('a refresh with the same revision does not re-emit', () async {
     final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final now = DateTime.now().toUtc();

@@ -3793,6 +3793,153 @@ void main() {
       expect((sessions.single as Map)['deviceName'], 'ProbablyWorks · linux');
     });
 
+    test('manual control moves attention to the chosen device', () async {
+      final (_, secondBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'client-install-2',
+          'x-client-platform': 'android',
+        },
+        body: {'protocol': 1},
+      );
+      final second = jsonDecode(secondBody) as Map;
+      expect(second['supportsControl'], isTrue);
+
+      Future<(int, Map)> sessions() async {
+        final (status, body) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/client/sessions',
+          token: _token,
+          session: sessionId,
+        );
+        expect(status, HttpStatus.ok);
+        return (status, jsonDecode(body) as Map);
+      }
+
+      final (takeStatus, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-1/control',
+        token: _token,
+        session: sessionId,
+      );
+      expect(takeStatus, HttpStatus.noContent);
+
+      var (_, snapshot) = await sessions();
+      Map sessionOf(String clientId) => (snapshot['sessions'] as List)
+          .cast<Map>()
+          .singleWhere((item) => item['clientId'] == clientId);
+      expect(snapshot['controlDeviceKey'], 'client-install-1');
+      expect(sessionOf('client-install-1')['control'], isTrue);
+      expect(sessionOf('client-install-1')['attention'], isTrue);
+      expect(sessionOf('client-install-2')['control'], isFalse);
+      expect(sessionOf('client-install-2')['attention'], isFalse);
+
+      final (switchStatus, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-2/control',
+        token: _token,
+        session: sessionId,
+      );
+      expect(switchStatus, HttpStatus.noContent);
+
+      (_, snapshot) = await sessions();
+      expect(sessionOf('client-install-2')['control'], isTrue);
+      expect(sessionOf('client-install-2')['attention'], isTrue);
+      expect(sessionOf('client-install-1')['control'], isFalse);
+
+      final (releaseStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/devices/client-install-2/control',
+        token: _token,
+        session: sessionId,
+      );
+      expect(releaseStatus, HttpStatus.noContent);
+
+      (_, snapshot) = await sessions();
+      expect(snapshot['controlDeviceKey'], isNull);
+
+      final (_, devicesBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices',
+        token: _token,
+        session: sessionId,
+      );
+      final devices = (jsonDecode(devicesBody) as Map)['devices'] as List;
+      expect(
+        devices.cast<Map>().every((device) => device['control'] == false),
+        isTrue,
+      );
+    });
+
+    test('manual control rejects unknown and offline devices', () async {
+      final (unknown, unknownBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/missing/control',
+        token: _token,
+        session: sessionId,
+      );
+      expect(unknown, HttpStatus.notFound);
+      expect(
+        ((jsonDecode(unknownBody) as Map)['error'] as Map)['code'],
+        'device_not_found',
+      );
+
+      final (_, secondBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'client-install-2',
+          'x-client-platform': 'android',
+        },
+        body: {'protocol': 1},
+      );
+      final secondSessionId = (jsonDecode(secondBody) as Map)['sessionId'];
+      final (deleteStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/session',
+        token: _token,
+        session: secondSessionId as String,
+      );
+      expect(deleteStatus, HttpStatus.noContent);
+
+      final (offline, offlineBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-2/control',
+        token: _token,
+        session: sessionId,
+      );
+      expect(offline, HttpStatus.conflict);
+      expect(
+        ((jsonDecode(offlineBody) as Map)['error'] as Map)['code'],
+        'device_offline',
+      );
+    });
+
     test('rejects empty and overlong device names', () async {
       for (final name in ['   ', 'a' * 65]) {
         final (status, body) = await _request(

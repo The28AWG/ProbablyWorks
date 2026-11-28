@@ -86,6 +86,21 @@ void main() {
     expect(await cubit.renameClientDevice('other', 'Планшет'), isTrue);
     expect(settings.values[ClientSettingsKeys.deviceName], hint);
   });
+
+  test('takes and releases control through the presence API', () async {
+    final sessions = StreamController<List<ClientSessionView>>.broadcast();
+    final api = _FakePresence(sessions.stream);
+    final cubit = ChatListCubit(api, ChatDraftStore.unbound());
+    addTearDown(() async {
+      await cubit.close();
+      await sessions.close();
+    });
+
+    expect(cubit.supportsControl, isTrue);
+    expect(await cubit.takeControl('s1'), isTrue);
+    expect(await cubit.releaseControl('s1'), isTrue);
+    expect(api.controlCalls, [('s1', true), ('s1', false)]);
+  });
 }
 
 ClientSessionView _session(
@@ -121,8 +136,24 @@ final class _FakePresence
   /// Переименования, которые получил тестовый API.
   final renamedDevices = <(String, String)>[];
 
+  /// Устройства, которые тестовый API сделал основными или отпустил.
+  final controlCalls = <(String, bool)>[];
+
   @override
   bool get supportsClientDevices => true;
+
+  @override
+  bool get supportsControl => true;
+
+  @override
+  Future<void> takeControl(String deviceKey) async {
+    controlCalls.add((deviceKey, true));
+  }
+
+  @override
+  Future<void> releaseControl(String deviceKey) async {
+    controlCalls.add((deviceKey, false));
+  }
 
   @override
   Stream<List<ClientDeviceView>> get clientDevices => const Stream.empty();

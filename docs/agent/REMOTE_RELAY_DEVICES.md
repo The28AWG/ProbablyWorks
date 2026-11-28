@@ -308,7 +308,7 @@ NotificationDelivery {
 | B2. Per-device push | Доставка токену | Токен ↔ device key, политика | Регистрация, prefs |
 | Capabilities | Ничего | Учёт возможностей в событиях, push и снимках | Манифест в рукопожатии (описан в [MULTI_VIEW.md](MULTI_VIEW.md)) |
 | Доверенные устройства (реализовано локально) | Pairing/rendezvous | Device key, allowlist, revoke | Сопряжение по коду/QR |
-| B5. Активное устройство | Путь и online | `active` по `lastInteractionAt` | «Взять управление» |
+| Активное устройство (реализовано локально) | Путь и online | `active` по `lastInteractionAt` | «Взять управление» |
 | B6. Approve по устройству | Доставка | Риск, trust, step-up | Биометрия/подтверждение |
 
 ### 6.3. Непрерывность

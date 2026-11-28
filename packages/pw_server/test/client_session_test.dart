@@ -515,6 +515,88 @@ void main() {
     expect(registry.remove(session.id), isNull);
   });
 
+  test(
+    'manual control overrides computed attention while the device is live',
+    () {
+      final desktop = registry.handshake(info: info);
+      final phone = registry.handshake(info: otherInfo);
+      registry
+        ..updatePresence(
+          desktop.id,
+          focused: true,
+          visibility: 'foreground',
+          visibilitySpecified: true,
+          lastInteractionAt: now.subtract(const Duration(minutes: 3)),
+          interactionSpecified: true,
+          activeChatId: 'c1',
+        )
+        ..updatePresence(
+          phone.id,
+          focused: true,
+          visibility: 'foreground',
+          visibilitySpecified: true,
+          lastInteractionAt: now.subtract(const Duration(seconds: 5)),
+          interactionSpecified: true,
+          activeChatId: 'c1',
+        );
+
+      // Без ручного выбора побеждает телефон: он взаимодействовал позже.
+      final computed = registry.attentionDeviceKeyAt(now);
+      expect(computed, 'client-b');
+
+      expect(registry.setControlDevice('client-a'), isTrue);
+      expect(registry.isControlDevice('client-a'), isTrue);
+      expect(registry.attentionDeviceKeyAt(now), 'client-a');
+
+      // Снятие выбора возвращает вычисленный адресат, а не запоминает прежний.
+      expect(registry.clearControlDevice('client-a'), isTrue);
+      expect(registry.controlDeviceKey, isNull);
+      expect(registry.attentionDeviceKeyAt(now), computed);
+    },
+  );
+
+  test('manual control survives while the device has another live screen', () {
+    final first = registry.handshake(info: info);
+    final second = registry.handshake(info: info);
+
+    expect(registry.setControlDevice('client-a'), isTrue);
+    registry.remove(first.id);
+    expect(registry.controlDeviceKey, 'client-a');
+
+    registry.remove(second.id);
+    expect(registry.controlDeviceKey, isNull);
+  });
+
+  test('a device without live screens cannot be selected', () {
+    registry.handshake(info: info);
+
+    expect(registry.setControlDevice('client-b'), isFalse);
+    expect(registry.controlDeviceKey, isNull);
+  });
+
+  test('releasing control only clears the matching device', () {
+    registry
+      ..handshake(info: info)
+      ..setControlDevice('client-a');
+
+    expect(registry.clearControlDevice('client-b'), isFalse);
+    expect(registry.controlDeviceKey, 'client-a');
+
+    expect(registry.clearControlDevice('client-a'), isTrue);
+    expect(registry.controlDeviceKey, isNull);
+  });
+
+  test('sweep clears control when the device expires', () {
+    registry
+      ..handshake(info: info)
+      ..setControlDevice('client-a');
+
+    now = now.add(const Duration(seconds: 61));
+    registry.sweep();
+
+    expect(registry.controlDeviceKey, isNull);
+  });
+
   test('the last SSE detach schedules closing', () {
     final session = registry.handshake(info: info);
     final response = _FakeResponse();
