@@ -102,6 +102,10 @@ Future<int> runDaemon(List<String> args) async {
         // ради сохранённого манифеста возможностей для адресного push.
         pushDevices: () => getIt<DevicePushRepository>(),
         clientDevices: () => getIt<ClientDeviceRepository>(),
+        // Риск берётся из живой карточки, как и при серверном решении:
+        // карточка с опасным действием не обещает кнопку approve
+        // несопряжённому устройству.
+        approvalRisk: (id) => getIt<LocalChatApi>().pendingApproval(id)?.risk,
         // Ленивая проверка: при регистрации notifier агент ещё не собран, а
         // уведомление всегда приходит уже после первого хода.
         isPaused: () => getIt<LocalChatApi>().isNotificationsPaused,

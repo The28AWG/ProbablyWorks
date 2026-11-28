@@ -195,7 +195,14 @@ abstract interface class InteractionsStore {
   List<ApprovalRequest> pendingApprovals(String chatId);
   List<UserQuestion> pendingQuestions(String chatId);
   List<EditFileChangesRequest> pendingEditFileChanges(String chatId);
-  void resolveApproval(String requestId, ApprovalDecision decision);
+
+  /// Записывает решение по карточке.
+  ///
+  /// Возвращает будущее ответа агента: удалённый клиент отправляет запрос по
+  /// сети, и ошибку (например, `403` на опасное действие с недоверенного
+  /// устройства) нужно дождаться, чтобы показать пользователю, а не потерять
+  /// в необработанном future.
+  Future<void> resolveApproval(String requestId, ApprovalDecision decision);
   void answer(String questionId, String? text);
   void resolveEditFileChanges(String requestId, EditFileChangesChoice choice);
 }

@@ -1435,6 +1435,71 @@ void main() {
     expect(backend.decisions, [ApprovalAction.allowTurn]);
   });
 
+  test('a destructive approval without a session is untrusted', () async {
+    backend.emit(
+      const ApprovalRequest(
+        id: 'a-destructive-anonymous',
+        chatId: 'c1',
+        toolName: 'run_command',
+        summary: 'rm -rf build',
+        reason: 'ask',
+        risk: ApprovalRisk.destructive,
+      ),
+    );
+
+    final (approvedStatus, approvedBody) = await _request(
+      client,
+      base,
+      'PUT',
+      '/api/v1/approvals/a-destructive-anonymous/decision',
+      token: _token,
+      body: {'action': 'allowOnce'},
+    );
+    expect(approvedStatus, HttpStatus.forbidden);
+    final error = (jsonDecode(approvedBody) as Map)['error'] as Map;
+    expect(error['code'], 'approval_requires_trusted_device');
+    expect(backend.decisions, isEmpty);
+
+    // Отказ не требует доверия: опасное действие можно остановить с любого
+    // экрана, который умеет показывать решения.
+    final (deniedStatus, _) = await _request(
+      client,
+      base,
+      'PUT',
+      '/api/v1/approvals/a-destructive-anonymous/decision',
+      token: _token,
+      body: {'action': 'deny'},
+    );
+    expect(deniedStatus, HttpStatus.noContent);
+    expect(backend.decisions, [ApprovalAction.deny]);
+  });
+
+  test('an agent without a risk registry refuses approval', () async {
+    final limited = ApiServer(
+      _NoLookupBackend(),
+      _token,
+      port: 0,
+      requireSession: false,
+    );
+    final port = await limited.start();
+    addTearDown(limited.stop);
+    final (status, body) = await _request(
+      client,
+      'http://127.0.0.1:$port',
+      'PUT',
+      '/api/v1/approvals/a1/decision',
+      token: _token,
+      body: {'action': 'allowOnce'},
+    );
+
+    // Без риска нельзя понять, опасно ли действие: пропускать решение молча
+    // нельзя, иначе проверка доверия отключается вместе с необязательным
+    // интерфейсом.
+    expect(status, HttpStatus.serviceUnavailable);
+    final error = (jsonDecode(body) as Map)['error'] as Map;
+    expect(error['code'], 'approval_risk_unavailable');
+  });
+
   test('exposes messages and runs as subresources', () async {
     final (messagesStatus, messagesBody) = await _request(
       client,
@@ -2903,6 +2968,166 @@ void main() {
       final error = (jsonDecode(body) as Map)['error'] as Map;
       expect(error['code'], 'capability_not_supported');
       expect(backend.decisions, isEmpty);
+    });
+
+    test('destructive approval needs a trusted device', () async {
+      const destructive = ApprovalRequest(
+        id: 'a-destructive',
+        chatId: 'c1',
+        toolName: 'run_command',
+        summary: 'rm -rf build',
+        reason: 'ask',
+        risk: ApprovalRisk.destructive,
+      );
+      backend.emit(destructive);
+
+      final (deniedStatus, deniedBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-destructive/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'allowOnce'},
+      );
+      expect(deniedStatus, HttpStatus.forbidden);
+      final error = (jsonDecode(deniedBody) as Map)['error'] as Map;
+      expect(error['code'], 'approval_requires_trusted_device');
+      expect(backend.decisions, isEmpty);
+
+      // Самопарение делает текущее представление доверенным: после него то же
+      // действие проходит, хотя device key и чат не менялись.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (approvedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-destructive/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'allowOnce'},
+      );
+      expect(approvedStatus, HttpStatus.noContent);
+      expect(backend.decisions, [ApprovalAction.allowOnce]);
+    });
+
+    test('denying a destructive approval does not need trust', () async {
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-destructive-deny',
+          chatId: 'c1',
+          toolName: 'delete_file',
+          summary: 'build/',
+          reason: 'ask',
+          risk: ApprovalRisk.destructive,
+        ),
+      );
+
+      final (status, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-destructive-deny/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'deny'},
+      );
+
+      expect(status, HttpStatus.noContent);
+      expect(backend.decisions, [ApprovalAction.deny]);
+    });
+
+    test('safe approval still works on an untrusted device', () async {
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-write',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'ask',
+          risk: ApprovalRisk.write,
+        ),
+      );
+
+      final (status, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-write/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'allowOnce'},
+      );
+
+      expect(status, HttpStatus.noContent);
+      expect(backend.decisions, [ApprovalAction.allowOnce]);
+    });
+
+    test('snapshots explain that a destructive card needs trust', () async {
+      backend.attentionValue = AttentionSnapshot(
+        revision: 1,
+        items: [
+          ChatAttention(
+            chatId: 'c1',
+            hostId: 'local',
+            title: 'Test chat',
+            reasons: const {ChatAttentionReason.approval},
+            approvals: const [
+              ApprovalRequest(
+                id: 'a-destructive-snapshot',
+                chatId: 'c1',
+                toolName: 'delete_file',
+                summary: 'build/',
+                reason: 'ask',
+                risk: ApprovalRisk.destructive,
+              ),
+            ],
+            questions: const [],
+            editFileChanges: const [],
+            unreadCount: 0,
+            lastReadSeq: 0,
+            lastMessageSeq: 0,
+            running: false,
+            updatedAt: DateTime.utc(2026, 11, 24, 12),
+          ),
+        ],
+      );
+
+      Future<Map> approval() async {
+        final (status, body) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/attention',
+          token: _token,
+          session: sessionId,
+        );
+        expect(status, HttpStatus.ok);
+        return ((((jsonDecode(body) as Map)['items'] as List).single
+                        as Map)['approvals']
+                    as List)
+                .single
+            as Map;
+      }
+
+      expect((await approval())['requiresTrustedDevice'], isTrue);
+      expect((await approval())['risk'], 'destructive');
+
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+
+      expect((await approval())['requiresTrustedDevice'], isFalse);
     });
 
     test('a manifest without diff view keeps diff out of SSE', () async {
@@ -5456,6 +5681,7 @@ final class _FakeBackend
     implements
         AgentApi,
         InteractionEventsApi,
+        ApprovalLookupApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -5478,6 +5704,7 @@ final class _FakeBackend
   final sent = <(String, String, bool)>[];
   final clientMessageIds = <String?>[];
   final decisions = <ApprovalAction>[];
+  final approvalsById = <String, ApprovalRequest>{};
   final answers = <String?>[];
   int pendingTasks = 0;
   bool? copiedPendingTasks;
@@ -5524,6 +5751,7 @@ final class _FakeBackend
       case AgentEvent value:
         _events.add(value);
       case ApprovalRequest value:
+        approvalsById[value.id] = value;
         _approvals.add(value);
       case UserQuestion value:
         _questions.add(value);
@@ -5845,6 +6073,9 @@ final class _FakeBackend
       diff: '@@ -1 +1 @@\n-old\n+new',
     ),
   ];
+
+  @override
+  ApprovalRequest? pendingApproval(String id) => approvalsById[id];
 
   @override
   Future<List<UserQuestion>> pendingQuestions(String chatId) async => const [
@@ -6552,4 +6783,12 @@ final class _FakeProjects implements ProjectsApi {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('ProjectsApi is not used in this test');
+}
+
+/// Бэкенд без необязательного реестра карточек: сервер не должен пропускать
+/// решение, если не может узнать риск действия.
+final class _NoLookupBackend implements AgentApi {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('AgentApi is not used in this test');
 }

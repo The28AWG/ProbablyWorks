@@ -456,6 +456,9 @@ class ToolExecutor {
         runId: runId,
         summary: summary,
         reason: reason,
+        // Внешний инструмент может делать что угодно: считаем его опасным,
+        // пока источник не научится объявлять более точный уровень.
+        risk: ApprovalRisk.destructive,
       );
       if (!approved.allowed) {
         return _rejected(summary, reason: approved.reason);
@@ -537,6 +540,9 @@ class ToolExecutor {
           turnId: card?.turnId,
           permissionKey: card?.permissionKey,
           grantable: card?.grantable ?? true,
+          // Карточка, сохранённая до появления уровня риска, получает его по
+          // имени инструмента: `run_command` и удаление остаются опасными.
+          risk: card?.risk ?? ApprovalRisk.forTool(run.toolName),
         ),
       );
       return ReopenedWait(run, _asApproval(pending));

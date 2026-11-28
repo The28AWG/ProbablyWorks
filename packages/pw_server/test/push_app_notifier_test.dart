@@ -6,6 +6,7 @@ import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/core/data/device_push_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
@@ -342,6 +343,110 @@ void main() {
     },
   );
 
+  test(
+    'a destructive approval keeps approve only on trusted devices',
+    () async {
+      final at = DateTime.utc(2026, 11, 28, 12);
+      final devices = DevicePushRepository(db, secrets);
+      for (final id in ['desktop', 'phone']) {
+        await devices.registerToken(
+          deviceId: id,
+          token: '$id-token',
+          platform: id,
+          at: at,
+        );
+      }
+      final registry = _ManifestDeviceStore(
+        {
+          'desktop': const DeviceCapabilities(approvalActions: true),
+          'phone': const DeviceCapabilities(approvalActions: true),
+        },
+        trusted: const {'desktop'},
+      );
+      final notifier = PushAppNotifier(
+        () => push,
+        pushDevices: () => devices,
+        clientDevices: () => registry,
+        approvalRisk: (_) => ApprovalRisk.destructive,
+        isPaused: () => false,
+        now: () => at,
+      );
+
+      await notifier.notify(
+        kind: AgentNoticeKind.approvalNeeded,
+        chatTitle: 'Approve',
+        approvalId: 'a1',
+      );
+
+      expect(client.requests, hasLength(2));
+      final bodies = [
+        for (final request in client.requests)
+          jsonDecode(request.body) as Map<String, dynamic>,
+      ];
+      final desktop = bodies.firstWhere(
+        (body) => (body['deviceTokens'] as List).contains('desktop-token'),
+      );
+      final phone = bodies.firstWhere(
+        (body) => (body['deviceTokens'] as List).contains('phone-token'),
+      );
+      expect(desktop['actions'], ['approve', 'deny', 'open']);
+      // Телефон не сопряжён: approve сервер отклонит, но отказ доступен всегда.
+      expect(phone['actions'], ['deny', 'open']);
+    },
+  );
+
+  test('a safe approval keeps approve on an untrusted device', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'phone',
+      token: 'phone-token',
+      platform: 'android',
+      at: at,
+    );
+    final registry = _ManifestDeviceStore({
+      'phone': const DeviceCapabilities(approvalActions: true),
+    });
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      clientDevices: () => registry,
+      approvalRisk: (_) => ApprovalRisk.write,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      approvalId: 'a2',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['actions'], ['approve', 'deny', 'open']);
+  });
+
+  test('a destructive approval hides approve in the broadcast mode', () async {
+    final notifier = PushAppNotifier(
+      () => push,
+      isPaused: () => false,
+      approvalRisk: (_) => ApprovalRisk.destructive,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      approvalId: 'a3',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    // Общая рассылка не знает, сопряжён ли получатель: не обещаем approve,
+    // но оставляем отказ.
+    expect(body['actions'], ['deny', 'open']);
+  });
+
   test('tailors approval actions to each device manifest', () async {
     final at = DateTime.utc(2026, 11, 28, 12);
     final devices = DevicePushRepository(db, secrets);
@@ -448,9 +553,12 @@ void main() {
 
 /// Реестр устройств только с манифестами: push-тестам нужен один метод.
 final class _ManifestDeviceStore implements ClientDeviceStore {
-  _ManifestDeviceStore(this.manifests);
+  _ManifestDeviceStore(this.manifests, {this.trusted = const <String>{}});
 
   final Map<String, DeviceCapabilities> manifests;
+
+  /// Ключи устройств, прошедших сопряжение.
+  final Set<String> trusted;
 
   @override
   Future<List<ClientDevice>> list() async => [
@@ -464,6 +572,7 @@ final class _ManifestDeviceStore implements ClientDeviceStore {
         firstSeenAt: DateTime.utc(2026, 11, 28),
         lastSeenAt: DateTime.utc(2026, 11, 28),
         capabilities: entry.value,
+        trusted: trusted.contains(entry.key),
       ),
   ];
 

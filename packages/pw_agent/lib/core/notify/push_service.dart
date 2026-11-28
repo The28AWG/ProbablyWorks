@@ -182,6 +182,11 @@ final class PushService {
   /// прежний полный payload для старого клиента. Устройство без возможности
   /// подтверждать получает только «открыть», а слишком маленький `maxPayload`
   /// заставляет убрать необязательное описание раньше, чем всё уведомление.
+  ///
+  /// [approvalActionsAllowed] отделяет право показывать approve от манифеста:
+  /// несопряжённому устройству сервер всё равно откажет в опасном действии,
+  /// но отказ должен остаться доступен с любого экрана. `false` оставляет
+  /// `deny` и «открыть» без `approve`.
   Future<void> notify({
     required AgentNoticeKind kind,
     required String chatTitle,
@@ -192,6 +197,7 @@ final class PushService {
     String? questionId,
     String? noticeId,
     DeviceCapabilities? capabilities,
+    bool approvalActionsAllowed = true,
     Iterable<String>? deviceTokens,
   }) async {
     final settings = await load();
@@ -212,6 +218,7 @@ final class PushService {
         questionId: questionId,
         noticeId: noticeId,
         capabilities: capabilities,
+        approvalActionsAllowed: approvalActionsAllowed,
         deviceTokens: tokens,
       );
     } on Object catch (error) {
@@ -283,6 +290,7 @@ final class PushService {
     String? questionId,
     String? noticeId,
     DeviceCapabilities? capabilities,
+    bool approvalActionsAllowed = true,
     List<String>? deviceTokens,
   }) async {
     final token = await _readToken();
@@ -313,7 +321,11 @@ final class PushService {
       'collapseKey': noticeId,
       'ttlSeconds': 3600,
       'priority': _priorityOf(kind),
-      'actions': _actionsOf(kind, capabilities: capabilities),
+      'actions': _actionsOf(
+        kind,
+        capabilities: capabilities,
+        approvalActionsAllowed: approvalActionsAllowed,
+      ),
       'replyInput': kind == AgentNoticeKind.questionAsked,
       'sentAt': DateTime.now().toUtc().toIso8601String(),
     };
@@ -446,14 +458,18 @@ final class PushService {
   static List<String> _actionsOf(
     AgentNoticeKind kind, {
     DeviceCapabilities? capabilities,
-  }) => switch (kind) {
-    AgentNoticeKind.approvalNeeded =>
-      capabilities != null && !capabilities.approvalActions
-          ? const ['open']
-          : const ['approve', 'deny', 'open'],
-    AgentNoticeKind.questionAsked => const ['reply', 'open'],
-    _ => const ['open'],
-  };
+    bool approvalActionsAllowed = true,
+  }) {
+    if (kind == AgentNoticeKind.questionAsked) return const ['reply', 'open'];
+    if (kind != AgentNoticeKind.approvalNeeded) return const ['open'];
+    // Устройство не умеет показывать решения: остаётся только открыть чат.
+    if (capabilities != null && !capabilities.approvalActions) {
+      return const ['open'];
+    }
+    return approvalActionsAllowed
+        ? const ['approve', 'deny', 'open']
+        : const ['deny', 'open'];
+  }
 
   static void _validateUrl(String value) {
     final uri = Uri.tryParse(value);

@@ -13,6 +13,7 @@ extension _ToolExecutorHelpers on ToolExecutor {
     String? command,
     String? diff,
     bool allowStoredGrant = true,
+    ApprovalRisk risk = ApprovalRisk.write,
   }) async {
     final permissionKey = '${call.name}\u0000$summary';
     final turnId = ctx.turnUserMessageId;
@@ -33,6 +34,7 @@ extension _ToolExecutorHelpers on ToolExecutor {
       turnId: turnId,
       permissionKey: permissionKey,
       grantable: allowStoredGrant,
+      risk: risk,
     );
     final run = _newRun(
       ctx,
@@ -55,6 +57,7 @@ extension _ToolExecutorHelpers on ToolExecutor {
         turnId: turnId,
         permissionKey: permissionKey,
         grantable: allowStoredGrant,
+        risk: risk,
       ),
     );
     if (!decision.allowed) await _denyRun(run, summary);

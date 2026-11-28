@@ -2712,7 +2712,11 @@ final class ApiServer {
       return _json(
         request.response,
         HttpStatus.ok,
-        _attentionJson(snapshot, capabilities: _requestCapabilities(request)),
+        _attentionJson(
+          snapshot,
+          capabilities: _requestCapabilities(request),
+          trusted: _requestSession(request)?.trusted,
+        ),
       );
     }
     // Общая пауза уведомлений. Срок и причину выбирает клиент: «до утра» —
@@ -3557,6 +3561,7 @@ final class ApiServer {
     final questions = await _backend.pendingQuestions(id);
     final edits = await _backend.pendingEditFileChanges(id);
     final capabilities = _requestCapabilities(request);
+    final trusted = _requestSession(request)?.trusted;
     _json(request.response, HttpStatus.ok, {
       'chat': _chatJson(
         chat,
@@ -3567,7 +3572,7 @@ final class ApiServer {
       'runs': [for (final run in runs) _runJson(run)],
       'approvals': [
         for (final approval in approvals)
-          _approvalJson(approval, capabilities: capabilities),
+          _approvalJson(approval, capabilities: capabilities, trusted: trusted),
       ],
       'questions': [for (final question in questions) _questionJson(question)],
       'editFileChanges': [for (final edit in edits) _editJson(edit)],
@@ -4325,7 +4330,8 @@ final class ApiServer {
     // Решение должно приниматься там, где устройство действительно умеет
     // показать карточку. Клиентская проверка не защищает: запрос может прийти
     // из старой сборки или из уведомления, где кнопок уже нет.
-    final capabilities = _requestCapabilities(request);
+    final session = _requestSession(request);
+    final capabilities = session?.capabilities;
     if (capabilities != null && !capabilities.approvalActions) {
       throw const AgentApiException(
         HttpStatus.forbidden,
@@ -4345,6 +4351,29 @@ final class ApiServer {
         'unknown approval action: $value',
       ),
     };
+    // Опасное действие подтверждает только сопряжённое представление. Флаг
+    // приходит из рукопожатия и обновляется при сопряжении/отзыве, поэтому
+    // проверка не зависит от клиентского интерфейса. Риск берём из живой
+    // карточки, а не из тела запроса: иначе клиент мог бы назвать команду
+    // безопасной. Отказ разрешён всегда: устройство без доверия должно уметь
+    // остановить опасное действие, а не оставлять карточку висеть.
+    if (action != ApprovalAction.deny) {
+      // Без реестра риска нельзя решить, хватает ли прав устройству:
+      // отсутствие реализации — ошибка конфигурации, а не повод пропустить
+      // проверку. Запрос без сессии тоже считается недоверенным: сервер с
+      // обязательной сессией его не пустит, а встраиваемая конфигурация без
+      // требования сессии не должна давать право на опасное действие.
+      final pending = _requireApprovalLookup(_backend).pendingApproval(id);
+      if (pending != null &&
+          pending.risk == ApprovalRisk.destructive &&
+          !(session?.trusted ?? false)) {
+        throw const AgentApiException(
+          HttpStatus.forbidden,
+          'approval_requires_trusted_device',
+          'destructive actions can be approved from a trusted device only',
+        );
+      }
+    }
     await _backend.resolveApproval(
       id,
       action,
@@ -4436,6 +4465,7 @@ final class ApiServer {
         event,
         currentSessionFingerprint: currentSessionFingerprint,
         capabilities: _requestCapabilities(request),
+        trusted: _requestSession(request)?.trusted,
       );
       try {
         response.write(
@@ -5014,6 +5044,7 @@ Map<String, Object?> _searchHitJson(SearchHit hit) => {
 Map<String, Object?> _attentionJson(
   AttentionSnapshot snapshot, {
   DeviceCapabilities? capabilities,
+  bool? trusted,
 }) => {
   'revision': snapshot.revision,
   // Готовое число для бейджа приложения. Считается по всем чатам, а не по
@@ -5030,7 +5061,11 @@ Map<String, Object?> _attentionJson(
         'reasons': [for (final reason in item.reasons) reason.name],
         'approvals': [
           for (final request in item.approvals)
-            _approvalJson(request, capabilities: capabilities),
+            _approvalJson(
+              request,
+              capabilities: capabilities,
+              trusted: trusted,
+            ),
         ],
         'questions': [
           for (final question in item.questions) _questionJson(question),
@@ -5228,6 +5263,7 @@ Map<String, Object?> _queueJson(QueuedPrompt item) => {
 Map<String, Object?> _approvalJson(
   ApprovalRequest request, {
   DeviceCapabilities? capabilities,
+  bool? trusted,
 }) => {
   'id': request.id,
   'chatId': request.chatId,
@@ -5240,6 +5276,15 @@ Map<String, Object?> _approvalJson(
   'turnId': request.turnId,
   'permissionKey': request.permissionKey,
   'grantable': request.grantable,
+  // Уровень риска нужен интерфейсу, чтобы объяснить, почему кнопок нет.
+  // Решение всё равно принимает сервер по живой карточке.
+  'risk': request.risk.name,
+  // `true` — карточку нельзя подтвердить с этого представления. Устройство
+  // без сессии или с неизвестной сессией тоже считается недоверенным, как и
+  // в решении на сервере: иначе интерфейс обещал бы кнопку, которую сервер
+  // отклонит.
+  'requiresTrustedDevice':
+      request.risk == ApprovalRisk.destructive && trusted != true,
 };
 
 Map<String, Object?> _questionJson(UserQuestion question) => {
@@ -5326,10 +5371,28 @@ bool _deviceMatchesSession(
   return false;
 }
 
+/// Бэкенд, умеющий найти ожидающую карточку по id.
+///
+/// Проверка риска не должна молча отключаться: без реестра карточек нельзя
+/// отличить безопасное действие от опасного, поэтому неподдерживаемый бэкенд
+/// отвечает `503`, а не пропускает подтверждение.
+///
+/// Принимает [Object], а не [AgentApi]: интерфейс поиска необязательный, и
+/// статический анализ не должен считать проверку типа заведомо ложной.
+ApprovalLookupApi _requireApprovalLookup(Object backend) {
+  if (backend is ApprovalLookupApi) return backend;
+  throw const AgentApiException(
+    HttpStatus.serviceUnavailable,
+    'approval_risk_unavailable',
+    'the agent cannot report pending approval risk',
+  );
+}
+
 (String, Map<String, Object?>) _event(
   Object event, {
   String? currentSessionFingerprint,
   DeviceCapabilities? capabilities,
+  bool? trusted,
 }) => switch (event) {
   AgentTurnStarted value => ('turnStarted', {'chatId': value.chatId}),
   AgentTurnFinished value => (
@@ -5394,7 +5457,7 @@ bool _deviceMatchesSession(
   AgentChatDeleted value => ('chatDeleted', {'chatId': value.chatId}),
   ApprovalRequest value => (
     'approval',
-    _approvalJson(value, capabilities: capabilities),
+    _approvalJson(value, capabilities: capabilities, trusted: trusted),
   ),
   UserQuestion value => ('question', _questionJson(value)),
   EditFileChangesRequest value => ('editFileChanges', _editJson(value)),
@@ -5458,7 +5521,7 @@ bool _deviceMatchesSession(
   ),
   AttentionSnapshot value => (
     'chatStatusChanged',
-    _attentionJson(value, capabilities: capabilities),
+    _attentionJson(value, capabilities: capabilities, trusted: trusted),
   ),
   _AttentionDue value => ('attentionDue', _attentionDueJson(value.chatId)),
   _NotificationDigestDue value => (

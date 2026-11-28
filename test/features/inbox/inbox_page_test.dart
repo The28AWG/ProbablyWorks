@@ -151,6 +151,40 @@ void main() {
     expect(find.textContaining('This device cannot approve'), findsNWidgets(2));
   });
 
+  testWidgets('untrusted decisions explain that a trusted device is needed', (
+    tester,
+  ) async {
+    final api = _FakeInboxApi(
+      _attentionWithApprovals(const [
+        ApprovalRequest(
+          id: 'a1',
+          chatId: 'c1',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+          risk: ApprovalRisk.destructive,
+          requiresTrustedDevice: true,
+        ),
+        ApprovalRequest(
+          id: 'a2',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'Needs confirmation.',
+        ),
+      ]),
+    );
+    await _pump(tester, api);
+
+    expect(find.text('Destructive action'), findsOneWidget);
+    expect(find.textContaining('trusted device'), findsOneWidget);
+    // Безопасную карточку по-прежнему можно подтвердить, а опасную — только
+    // отклонить; массовое действие не смешивает их.
+    expect(find.text('Approve'), findsOneWidget);
+    expect(find.text('Deny'), findsNWidgets(2));
+    expect(find.text('Approve all (2)'), findsNothing);
+  });
+
   testWidgets('keeps a typed answer with its question when the list reorders', (
     tester,
   ) async {

@@ -513,6 +513,77 @@ void main() {
     expect(find.byType(DiffView), findsNothing);
   });
 
+  testWidgets('a destructive approval on an untrusted device asks for trust', (
+    tester,
+  ) async {
+    final state = _state(
+      running: true,
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+          risk: ApprovalRisk.destructive,
+          requiresTrustedDevice: true,
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.approvalRiskDestructive), findsOneWidget);
+    expect(find.text(l10n.approvalTrustedDeviceRequired), findsOneWidget);
+    expect(find.text(l10n.approvalApprove), findsNothing);
+    // Отказ доступен всегда: опасное действие можно остановить и без доверия.
+    expect(find.text(l10n.approvalDeny), findsOneWidget);
+  });
+
+  testWidgets('a trusted device can approve a destructive action', (
+    tester,
+  ) async {
+    final state = _state(
+      running: true,
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+          risk: ApprovalRisk.destructive,
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.approvalRiskDestructive), findsOneWidget);
+    expect(find.text(l10n.approvalApprove), findsOneWidget);
+    expect(find.text(l10n.approvalTrustedDeviceRequired), findsNothing);
+  });
+
   testWidgets('a manifest without approval actions explains where to decide', (
     tester,
   ) async {

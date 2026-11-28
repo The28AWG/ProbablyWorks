@@ -267,7 +267,7 @@
   "@inboxUnavailable": {
     "description": "Shown when the agent API has no inbox support."
   },
-  "inboxLoadFailed": "Could not load the inbox: {message}",
+  "inboxLoadFailed": "Could not update the inbox: {message}",
   "@inboxLoadFailed": {
     "description": "Error shown on the inbox screen.",
     "placeholders": {
@@ -746,6 +746,14 @@
   "approvalDeviceUnsupported": "This device cannot approve. Continue on a device that can show approval actions.",
   "@approvalDeviceUnsupported": {
     "description": "Shown instead of approval buttons when the device manifest has approvalActions=false."
+  },
+  "approvalRiskDestructive": "Destructive action",
+  "@approvalRiskDestructive": {
+    "description": "Label on an approval card whose action can delete data or run an arbitrary command."
+  },
+  "approvalTrustedDeviceRequired": "This action can be approved only on a trusted device. Pair this device in Settings → Trusted devices or continue on another one.",
+  "@approvalTrustedDeviceRequired": {
+    "description": "Shown instead of approval buttons when a destructive action comes to an untrusted device."
   },
   "questionTitle": "The agent asks",
   "@questionTitle": {

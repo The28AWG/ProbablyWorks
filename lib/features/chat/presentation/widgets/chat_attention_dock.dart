@@ -51,6 +51,14 @@ class _DockBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final model = runtime?.modelOf(state.effectiveModelId);
+    // Массовое подтверждение не должно включать карточки, которые сервер
+    // всё равно отклонит: без доверия или без возможности показать действия.
+    final approvable = [
+      for (final approval in state.approvals)
+        if (state.capabilities.approvalActions &&
+            !approval.requiresTrustedDevice)
+          approval,
+    ];
     final showLoad =
         state.isRunning &&
         state.streamText.isEmpty &&
@@ -203,16 +211,17 @@ class _DockBody extends StatelessWidget {
           ),
         ),
       // Массовое подтверждение скрыто там, где устройство не показывает
-      // действия: иначе кнопка вела бы к отказу сервера.
-      if (state.approvals.length > 1 && state.capabilities.approvalActions)
+      // действия или не может подтвердить опасную карточку: иначе кнопка
+      // вела бы к отказу сервера.
+      if (approvable.length > 1)
         _DockItem(
           'approvals-bulk',
           AppBanner(
-            message: l10n.approvalBulkCount(state.approvals.length),
+            message: l10n.approvalBulkCount(approvable.length),
             icon: Icons.lock_clock_outlined,
             tone: AppTone.waiting,
             action: FilledButton(
-              onPressed: () => _approveAll(context, state.approvals),
+              onPressed: () => _approveAll(context, approvable),
               child: Text(l10n.approvalAllowAllOnce),
             ),
           ),
@@ -395,17 +404,25 @@ class _ApprovalCard extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final bloc = context.read<ChatBloc>();
     final diff = request.diff;
-    final canDecide = capabilities.approvalActions;
+    // Доверие проверяет сервер: поле приходит уже с учётом текущего
+    // представления. Манифест отвечает только за то, умеет ли экран
+    // показывать действия. Отказ доступен и без доверия: остановить опасное
+    // действие можно с любого устройства.
+    final canShowActions = capabilities.approvalActions;
+    final blockedByTrust = canShowActions && request.requiresTrustedDevice;
+    final canDecide = canShowActions && !request.requiresTrustedDevice;
+    final destructive = request.risk == ApprovalRisk.destructive;
     return ActionCard(
       title: l10n.approvalTitle,
       icon: Icons.lock_clock_outlined,
       tone: AppTone.waiting,
       actions: [
-        if (canDecide) ...[
+        if (canShowActions)
           TextButton(
             onPressed: () => _deny(context, bloc, request),
             child: Text(l10n.approvalDeny),
           ),
+        if (canDecide) ...[
           if (request.grantable) ...[
             TextButton(
               onPressed: () => bloc.add(
@@ -438,13 +455,26 @@ class _ApprovalCard extends StatelessWidget {
         ],
       ],
       children: [
+        if (destructive)
+          Text(
+            l10n.approvalRiskDestructive,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: toneColors(context, AppTone.danger).foreground,
+            ),
+          ),
         Text(request.reason, style: Theme.of(context).textTheme.bodyMedium),
         CodeBlock(text: request.summary, maxHeight: 160),
         if (!canDecide)
           Text(
-            l10n.approvalDeviceUnsupported,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+            blockedByTrust
+                ? l10n.approvalTrustedDeviceRequired
+                : l10n.approvalDeviceUnsupported,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: toneColors(
+                context,
+                blockedByTrust ? AppTone.warning : AppTone.info,
+              ).foreground,
+            ),
           ),
         if (capabilities.diffView && diff != null && diff.isNotEmpty)
           DiffView(diff: diff),

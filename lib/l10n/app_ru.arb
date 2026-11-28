@@ -267,7 +267,7 @@
   "@inboxUnavailable": {
     "description": "Показывается, когда API агента не поддерживает входящие."
   },
-  "inboxLoadFailed": "Не удалось загрузить входящие: {message}",
+  "inboxLoadFailed": "Не удалось обновить входящие: {message}",
   "@inboxLoadFailed": {
     "description": "Ошибка на экране входящих.",
     "placeholders": {
@@ -746,6 +746,14 @@
   "approvalDeviceUnsupported": "Это устройство не может подтверждать действия. Продолжите на устройстве, где доступны кнопки решения.",
   "@approvalDeviceUnsupported": {
     "description": "Показывается вместо кнопок подтверждения, если в манифесте устройства approvalActions=false."
+  },
+  "approvalRiskDestructive": "Опасное действие",
+  "@approvalRiskDestructive": {
+    "description": "Пометка на карточке подтверждения, которая может удалить данные или запустить произвольную команду."
+  },
+  "approvalTrustedDeviceRequired": "Такое действие можно подтвердить только на доверенном устройстве. Сопрягите это устройство в «Настройки → Доверенные устройства» или продолжите на другом.",
+  "@approvalTrustedDeviceRequired": {
+    "description": "Показывается вместо кнопок подтверждения, если опасное действие пришло на недоверенное устройство."
   },
   "questionTitle": "Агент спрашивает",
   "@questionTitle": {

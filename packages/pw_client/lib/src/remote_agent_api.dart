@@ -4038,6 +4038,8 @@ ApprovalRequest _approval(Map<String, dynamic> json) => ApprovalRequest(
   turnId: json['turnId'] as String?,
   permissionKey: json['permissionKey'] as String?,
   grantable: json['grantable'] != false,
+  risk: ApprovalRisk.parse(json['risk']),
+  requiresTrustedDevice: json['requiresTrustedDevice'] == true,
 );
 
 UserQuestion _question(Map<String, dynamic> json) => UserQuestion(
@@ -4675,9 +4677,8 @@ final class _RemoteInteractions implements InteractionsStore {
       _api.pendingEditFileChangesSync(chatId);
 
   @override
-  void resolveApproval(String requestId, ApprovalDecision decision) {
-    unawaited(_api.resolveApproval(requestId, decision.action));
-  }
+  Future<void> resolveApproval(String requestId, ApprovalDecision decision) =>
+      _api.resolveApproval(requestId, decision.action);
 
   @override
   void answer(String questionId, String? text) {

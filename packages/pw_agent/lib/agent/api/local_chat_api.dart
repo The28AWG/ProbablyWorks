@@ -47,7 +47,8 @@ class LocalChatApi
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
-        AttentionPauseApi {
+        AttentionPauseApi,
+        ApprovalLookupApi {
   LocalChatApi(AgentHub hub, [this.runtime, this.changes]) : _hub = hub {
     _mentions = MentionSearchService(hub.projectStore, hub.hosts, hub.runtimes);
     // Удаление живёт в отдельном сервисе: тот же путь использует очистка истории.
@@ -490,6 +491,10 @@ class LocalChatApi
   Future<List<ApprovalRequest>> pendingApprovals(String chatId) async =>
       _hub.broker.pendingApprovals(chatId);
 
+  @override
+  ApprovalRequest? pendingApproval(String id) =>
+      _hub.broker.pendingApproval(id);
+
   Future<List<UserQuestion>> pendingQuestions(String chatId) async =>
       _hub.broker.pendingQuestions(chatId);
 
@@ -802,8 +807,10 @@ final class _LocalInteractions implements InteractionsStore {
       _broker.pendingEditFileChanges(chatId);
 
   @override
-  void resolveApproval(String requestId, ApprovalDecision decision) =>
-      _broker.resolveApproval(requestId, decision);
+  Future<void> resolveApproval(String requestId, ApprovalDecision decision) {
+    _broker.resolveApproval(requestId, decision);
+    return Future<void>.value();
+  }
 
   @override
   void answer(String questionId, String? text) =>

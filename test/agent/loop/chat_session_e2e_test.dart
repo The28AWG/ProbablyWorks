@@ -3367,6 +3367,9 @@ void main() {
     final request = broker.pendingApprovals(chatId).single;
     expect(request.summary, 'printf approved');
     expect(request.reason, 'needs approval');
+    // Карточка без сохранённого уровня: команда считается опасной по имени
+    // инструмента, поэтому с несопряжённого устройства её не подтвердить.
+    expect(request.risk, ApprovalRisk.destructive);
 
     llm.script.add([const LlmTextDelta('ran'), const LlmCompleted()]);
     final finished = session.events.firstWhere((e) => e is AgentTurnFinished);
@@ -3379,6 +3382,55 @@ void main() {
     expect(runs.single.status, ToolRunStatus.done);
     expect(runs.single.outputText, contains('approved'));
     expect(runs.single.pendingCard, isNull);
+  });
+
+  test('approval cards carry the risk the server uses', () async {
+    final chatId = await createChat(mode: PolicyMode.ask);
+    final deletable = File('${tmp.path}/keep.txt')..writeAsStringSync('keep');
+    final movable = File('${tmp.path}/move.txt')..writeAsStringSync('move');
+    final risks = <(String, ApprovalRisk)>[];
+    final approvals = broker.approvalRequests.listen((request) {
+      risks.add((request.toolName, request.risk));
+      // Отказ: файлы должны остаться, а ход — продолжиться следующим вызовом.
+      broker.resolveApproval(request.id, const ApprovalDecision.deny());
+    });
+    addTearDown(approvals.cancel);
+    llm.script
+      ..add([
+        LlmCompleted(
+          toolCalls: [
+            _call(
+              'd1',
+              ToolNames.deleteFile,
+              jsonEncode({'path': deletable.path}),
+            ),
+            _call(
+              'm1',
+              ToolNames.movePath,
+              jsonEncode({'from': movable.path, 'to': '${movable.path}.moved'}),
+            ),
+            _call(
+              'w1',
+              ToolNames.writeFile,
+              jsonEncode({'path': '${tmp.path}/new.txt', 'content': 'new'}),
+            ),
+          ],
+        ),
+      ])
+      ..add([const LlmTextDelta('stopped'), const LlmCompleted()]);
+
+    await runTurn(hub.session(chatId), 'touch files');
+
+    // Уровень назначает агент: сервер по нему решает, хватает ли прав
+    // устройству. Запись обратима, удаление и перенос — нет.
+    expect(risks, [
+      (ToolNames.deleteFile, ApprovalRisk.destructive),
+      (ToolNames.movePath, ApprovalRisk.destructive),
+      (ToolNames.writeFile, ApprovalRisk.write),
+    ]);
+    expect(deletable.existsSync(), isTrue);
+    expect(movable.existsSync(), isTrue);
+    expect(File('${tmp.path}/new.txt').existsSync(), isFalse);
   });
 
   test('denying a restored approval is a final answer', () async {

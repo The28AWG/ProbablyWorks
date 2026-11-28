@@ -837,11 +837,32 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  void _onApproval(ChatApprovalAnswered event, Emitter<ChatState> emit) {
-    _hub.broker.resolveApproval(event.requestId, event.decision);
-    emit(
-      state.copyWith(approvals: _hub.broker.pendingApprovals(state.chatId!)),
-    );
+  Future<void> _onApproval(
+    ChatApprovalAnswered event,
+    Emitter<ChatState> emit,
+  ) async {
+    final chatId = state.chatId;
+    try {
+      await _hub.broker.resolveApproval(event.requestId, event.decision);
+    } on Object catch (error) {
+      // Решение не принято: карточка остаётся, и пользователь должен узнать,
+      // почему. Иначе 403 на опасное действие с недоверенного устройства
+      // терялся бы в необработанном future.
+      AppLog.root.warning('cannot resolve approval ${event.requestId}', error);
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          failure: error is AgentApiException ? error.userMessage : '$error',
+          failureModelMissing: false,
+          approvals: chatId == null
+              ? null
+              : _hub.broker.pendingApprovals(chatId),
+        ),
+      );
+      return;
+    }
+    if (isClosed || chatId == null) return;
+    emit(state.copyWith(approvals: _hub.broker.pendingApprovals(chatId)));
   }
 
   void _onQuestion(ChatQuestionAnswered event, Emitter<ChatState> emit) {

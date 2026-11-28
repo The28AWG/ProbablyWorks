@@ -799,6 +799,7 @@ void main() {
           toolName: 'run_command',
           summary: 'ls',
           reason: 'ask',
+          risk: ApprovalRisk.destructive,
         ),
       );
     await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -811,6 +812,8 @@ void main() {
     expect(usage.contextWindowKnown, false);
     expect(chatEvents.whereType<AgentUsageUpdated>().single.chatId, 'c1');
     expect(approvals.single.id, 'a1');
+    expect(approvals.single.risk, ApprovalRisk.destructive);
+    expect(approvals.single.requiresTrustedDevice, isTrue);
   });
 
   test('chat event stream supports several listeners', () async {
@@ -2805,6 +2808,7 @@ final class _FakeData implements DataApi {
 final class _FakeAgent
     implements
         AgentApi,
+        ApprovalLookupApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -3164,6 +3168,9 @@ final class _FakeAgent
   @override
   Future<List<ApprovalRequest>> pendingApprovals(String chatId) async =>
       const [];
+
+  @override
+  ApprovalRequest? pendingApproval(String id) => null;
 
   @override
   Future<List<UserQuestion>> pendingQuestions(String chatId) async => const [];

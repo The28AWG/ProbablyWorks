@@ -123,4 +123,41 @@ void main() {
     expect(resolutions, hasLength(2));
     expect(broker.waitingChatIds, isEmpty);
   });
+
+  test('pending approval keeps its risk for the server decision', () {
+    broker.requestApproval(
+      const ApprovalRequest(
+        id: 'a-risk',
+        chatId: 'chat',
+        toolName: 'run_command',
+        summary: 'rm -rf build',
+        reason: 'ask',
+        risk: ApprovalRisk.destructive,
+      ),
+    );
+
+    expect(broker.pendingApproval('a-risk')?.risk, ApprovalRisk.destructive);
+    expect(broker.pendingApproval('closed'), isNull);
+  });
+
+  test('pending card stores a destructive risk and reads the old format', () {
+    const card = PendingCard(
+      summary: 'rm -rf build',
+      reason: 'ask',
+      risk: ApprovalRisk.destructive,
+    );
+    expect(
+      PendingCard.tryDecode(card.encode())?.risk,
+      ApprovalRisk.destructive,
+    );
+
+    // Карточка до появления поля: уровень не выдумывается, его выведет
+    // вызывающий код по имени инструмента.
+    final legacy = PendingCard.tryDecode(
+      '{"summary":"file.txt","reason":"ask"}',
+    );
+    expect(legacy?.risk, isNull);
+    expect(ApprovalRisk.forTool('run_command'), ApprovalRisk.destructive);
+    expect(ApprovalRisk.forTool('write_file'), ApprovalRisk.write);
+  });
 }

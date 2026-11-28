@@ -40,6 +40,48 @@ final class EditFileChangesResolved extends InteractionResolution {
 /// Что пользователь выбрал в карточке подтверждения.
 enum ApprovalAction { deny, allowOnce, allowTurn, allowChat }
 
+/// Риск действия, которое просит подтверждения.
+///
+/// Уровень нужен серверу, а не интерфейсу: устройство с ограниченными правами
+/// может подтвердить обычную запись, но опасное действие — только доверенное
+/// представление. Клиент лишь показывает объяснение, а решение принимает
+/// сервер по этому полю.
+enum ApprovalRisk {
+  /// Чтение, которое политика всё-таки попросила подтвердить: diff-просмотр
+  /// или чтение чувствительного пути. Файлы не меняются.
+  read,
+
+  /// Создание или изменение файла и обычные настройки приложения. Ошибку
+  /// можно откатить изменениями хода.
+  write,
+
+  /// Удаление, перенос, произвольная команда или внешний инструмент с
+  /// неизвестным эффектом. Такое действие может уничтожить данные, поэтому
+  /// его нельзя подтверждать с несопряжённого устройства.
+  destructive;
+
+  /// Уровень для старого клиента или сохранённой карточки без поля.
+  ///
+  /// Пишем `write`, а не `destructive`: обновление демона не должно внезапно
+  /// запрещать подтверждение уже показанной карточки на телефоне. Новые
+  /// карточки всегда приходят с явным уровнем.
+  static ApprovalRisk parse(Object? value) => switch (value) {
+    'read' => read,
+    'destructive' => destructive,
+    _ => write,
+  };
+
+  /// Уровень по имени инструмента для карточки, сохранённой до появления поля.
+  ///
+  /// Полный аргумент команды в старой карточке недоступен, поэтому
+  /// `run_command` считается опасным целиком: лучше попросить доверенное
+  /// устройство, чем пропустить destructive-approve.
+  static ApprovalRisk forTool(String toolName) => switch (toolName) {
+    'run_command' || 'delete_file' || 'move_path' => destructive,
+    _ => write,
+  };
+}
+
 /// Решение по карточке. [reason] заполняется только для отказа с пояснением.
 final class ApprovalDecision {
   const ApprovalDecision.deny({this.reason}) : action = ApprovalAction.deny;
@@ -74,6 +116,8 @@ class ApprovalRequest {
     this.turnId,
     this.permissionKey,
     this.grantable = true,
+    this.risk = ApprovalRisk.write,
+    this.requiresTrustedDevice = false,
   });
 
   final String id;
@@ -97,6 +141,16 @@ class ApprovalRequest {
 
   /// Можно ли выдать разрешение на ход или чат.
   final bool grantable;
+
+  /// Риск действия. Сервер по нему решает, хватает ли прав у устройства.
+  final ApprovalRisk risk;
+
+  /// Подтверждение возможно только с сопряжённого устройства.
+  ///
+  /// Поле приходит от сервера, который уже знает доверие текущего
+  /// представления. Старый сервер его не присылает, и тогда остаётся прежнее
+  /// поведение: кнопки показывает манифест возможностей.
+  final bool requiresTrustedDevice;
 }
 
 /// Вопрос агента пользователю (ask_user).
@@ -122,6 +176,7 @@ class PendingCard {
     this.turnId,
     this.permissionKey,
     this.grantable = true,
+    this.risk,
   });
 
   /// Команда или путь, как на карточке.
@@ -139,6 +194,12 @@ class PendingCard {
   final String? permissionKey;
   final bool grantable;
 
+  /// Риск действия. Хранится вместе с карточкой, чтобы после перезапуска
+  /// сервер не потерял право решать, какое устройство может подтвердить.
+  /// `null` — карточка сохранена до появления уровня: при открытии риск
+  /// выводится из имени инструмента.
+  final ApprovalRisk? risk;
+
   /// JSON для колонки `pending_card`.
   String encode() => jsonEncode({
     'summary': summary,
@@ -147,6 +208,7 @@ class PendingCard {
     if (turnId != null) 'turnId': turnId,
     if (permissionKey != null) 'permissionKey': permissionKey,
     if (!grantable) 'grantable': false,
+    if (risk != null) 'risk': risk!.name,
   });
 
   /// Разбирает JSON карточки. Битый или пустой текст даёт null: карточку всё равно можно
@@ -172,6 +234,7 @@ class PendingCard {
             ? permissionKey
             : null,
         grantable: grantable != false,
+        risk: json['risk'] == null ? null : ApprovalRisk.parse(json['risk']),
       );
     } on FormatException {
       return null;
@@ -244,6 +307,12 @@ class InteractionBroker {
     for (final r in _pendingApprovals.values)
       if (r.chatId == chatId) r,
   ];
+
+  /// Неотвеченное подтверждение по id или `null`, если карточка уже закрыта.
+  ///
+  /// Нужен серверу в момент решения: он проверяет риск по исходной карточке,
+  /// а не по полю из запроса клиента, которое можно подделать.
+  ApprovalRequest? pendingApproval(String id) => _pendingApprovals[id];
 
   /// Все неотвеченные вопросы агента.
   List<UserQuestion> get allPendingQuestions =>

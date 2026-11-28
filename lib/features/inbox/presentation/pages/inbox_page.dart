@@ -130,11 +130,18 @@ class _InboxBody extends StatelessWidget {
     for (final item in state.attention.items) {
       final host = hosts[item.hostId];
       final chatLabel = _chatLabel(item, host, l10n);
-      if (item.approvals.length > 1 && capabilities.approvalActions) {
+      // Карточки, которые сервер отклонит, не попадают в массовое действие:
+      // иначе одна кнопка давала бы смесь успешных и ошибочных решений.
+      final approvable = [
+        for (final approval in item.approvals)
+          if (capabilities.approvalActions && !approval.requiresTrustedDevice)
+            approval,
+      ];
+      if (approvable.length > 1) {
         decisions.add(
           _BulkApproveRow(
-            count: item.approvals.length,
-            onApprove: () => _approveAll(context, item),
+            count: approvable.length,
+            onApprove: () => _approveAll(context, approvable),
           ),
         );
       }
@@ -265,10 +272,10 @@ class _InboxBody extends StatelessWidget {
 
   static Future<void> _approveAll(
     BuildContext context,
-    ChatAttention item,
+    List<ApprovalRequest> requests,
   ) async {
     final cubit = context.read<ChatListCubit>();
-    for (final request in item.approvals) {
+    for (final request in requests) {
       await cubit.approve(request.id);
     }
   }
@@ -315,7 +322,13 @@ class _ApprovalInboxCard extends StatelessWidget {
     final cubit = context.read<ChatListCubit>();
     final diff = request.diff;
     final snoozeSupported = cubit.state.snoozeSupported;
-    final canDecide = capabilities.approvalActions;
+    // Доверие проверяет сервер; манифест отвечает только за поверхности.
+    // Отказ доступен и без доверия, а подтверждение — только там, где сервер
+    // его примет.
+    final canShowActions = capabilities.approvalActions;
+    final blockedByTrust = canShowActions && request.requiresTrustedDevice;
+    final canDecide = canShowActions && !request.requiresTrustedDevice;
+    final destructive = request.risk == ApprovalRisk.destructive;
     return ActionCard(
       title: l10n.inboxApprovalTitle,
       icon: Icons.lock_clock_outlined,
@@ -326,26 +339,39 @@ class _ApprovalInboxCard extends StatelessWidget {
           child: Text(l10n.inboxOpenChat),
         ),
         if (snoozeSupported) _SnoozeAction(chatId: item.chatId),
-        if (canDecide) ...[
+        if (canShowActions)
           TextButton(
             onPressed: () => cubit.deny(request.id),
             child: Text(l10n.inboxDeny),
           ),
+        if (canDecide)
           FilledButton(
             onPressed: () => cubit.approve(request.id),
             child: Text(l10n.inboxApprove),
           ),
-        ],
       ],
       children: [
         _ChatLabel(text: chatLabel),
+        if (destructive)
+          Text(
+            l10n.approvalRiskDestructive,
+            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+              color: toneColors(context, AppTone.danger).foreground,
+            ),
+          ),
         Text(request.reason, style: Theme.of(context).textTheme.bodyMedium),
         CodeBlock(text: request.summary, maxHeight: 160),
         if (!canDecide)
           Text(
-            l10n.approvalDeviceUnsupported,
-            style: Theme.of(context).textTheme.bodySmall
-                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+            blockedByTrust
+                ? l10n.approvalTrustedDeviceRequired
+                : l10n.approvalDeviceUnsupported,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: toneColors(
+                context,
+                blockedByTrust ? AppTone.warning : AppTone.info,
+              ).foreground,
+            ),
           ),
         if (capabilities.diffView && diff != null && diff.isNotEmpty)
           DiffView(diff: diff),

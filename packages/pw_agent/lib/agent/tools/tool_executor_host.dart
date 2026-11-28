@@ -49,6 +49,7 @@ extension _ToolExecutorHost on ToolExecutor {
         summary: op.label,
         reason: reason,
         allowStoredGrant: grantable,
+        risk: ApprovalRisk.read,
       );
       if (!approved.allowed) {
         return _rejected(op.label, reason: approved.reason);
@@ -111,6 +112,7 @@ extension _ToolExecutorHost on ToolExecutor {
           runId: runId,
           summary: command,
           reason: ctx.policy.reasonFor(call.name, args),
+          risk: ApprovalRisk.destructive,
         );
         if (!approved.allowed) {
           return _rejected(command, reason: approved.reason);
@@ -300,6 +302,7 @@ extension _ToolExecutorHost on ToolExecutor {
         command: 'delete $path',
         summary: path,
         reason: 'delete operation',
+        risk: ApprovalRisk.destructive,
       );
       if (!approved.allowed) {
         return _rejected(path, reason: approved.reason);
@@ -360,6 +363,7 @@ extension _ToolExecutorHost on ToolExecutor {
         command: 'move $from $to',
         summary: '$from → $to',
         reason: 'move operation',
+        risk: ApprovalRisk.destructive,
       );
       if (!approved.allowed) {
         return _rejected('$from → $to', reason: approved.reason);

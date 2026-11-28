@@ -49,6 +49,15 @@ abstract interface class InteractionEventsApi {
   Stream<InteractionResolution> get resolutions;
 }
 
+/// Доступ к ожидающей карточке по id для проверки её риска.
+///
+/// Отдельный интерфейс, а не метод [AgentApi]: серверу нужен только он, а
+/// тестовые реализации полного API не должны обрастать ещё одним методом.
+abstract interface class ApprovalLookupApi {
+  /// Неотвеченное подтверждение или `null`, если карточка уже закрыта.
+  ApprovalRequest? pendingApproval(String id);
+}
+
 abstract interface class AgentApi {
   /// Текущее состояние соединения. Локальный агент всегда online.
   AgentStatus get status;

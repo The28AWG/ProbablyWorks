@@ -1,6 +1,8 @@
 import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/core/notify/app_notifier.dart';
 import 'package:pw_agent/core/notify/push_service.dart';
 import 'package:pw_server/src/api/client_session.dart';
@@ -16,6 +18,7 @@ final class PushAppNotifier implements AppNotifier {
     this.isPaused,
     DevicePushStore Function()? pushDevices,
     ClientDeviceStore Function()? clientDevices,
+    ApprovalRisk? Function(String approvalId)? approvalRisk,
     DateTime Function()? now,
     // Имя параметра публичное, а поле приватное: named-параметр с `_` нельзя
     // передать из демона в другой библиотеке. Отсюда ручное присваивание.
@@ -23,6 +26,8 @@ final class PushAppNotifier implements AppNotifier {
   }) : _pushDevices = pushDevices,
        // ignore: prefer_initializing_formals, named-параметр без `_` нельзя передать в приватное поле
        _clientDevices = clientDevices,
+       // ignore: prefer_initializing_formals, named-параметр без `_` нельзя передать в приватное поле
+       _approvalRisk = approvalRisk,
        _now = now ?? DateTime.now;
 
   final PushService Function() _service;
@@ -42,6 +47,14 @@ final class PushAppNotifier implements AppNotifier {
   /// ему кнопки подтверждения и полный текст. Отсутствие реестра сохраняет
   /// прежнее поведение.
   final ClientDeviceStore Function()? _clientDevices;
+
+  /// Ленивый поиск риска ожидающего подтверждения.
+  ///
+  /// Нужен, чтобы не обещать кнопку approve устройству, которое сервер всё
+  /// равно отклонит: опасное действие принимается только от сопряжённого
+  /// устройства. Колбэк ленивый по той же причине, что и реестры: notifier
+  /// создаётся до сборки агента. `null` возвращается для уже закрытой карточки.
+  final ApprovalRisk? Function(String approvalId)? _approvalRisk;
 
   /// Часы для выбора активных устройств и тихих часов.
   ///
@@ -71,6 +84,15 @@ final class PushAppNotifier implements AppNotifier {
     // приходит один дайджест.
     if (isPaused?.call() ?? false) return;
 
+    // Опасное действие можно подтвердить только с сопряжённого устройства,
+    // поэтому несопряжённому получателю нельзя показывать кнопку approve:
+    // нажатие всё равно получит 403. Отказ остаётся доступен всегда.
+    final destructive = _isDestructiveApproval(kind, approvalId);
+    // В общем (неадресном) режиме неизвестно, какие устройства получат
+    // уведомление и сопряжены ли они. Approve не обещаем, deny и «открыть»
+    // оставляем.
+    final broadcastApprovalAllowed = !destructive;
+
     final store = _pushDevices?.call();
     if (store == null) {
       // Старый режим: relay сам рассылает общий токен. Подавляем push только
@@ -87,6 +109,7 @@ final class PushAppNotifier implements AppNotifier {
         approvalId: approvalId,
         questionId: questionId,
         noticeId: noticeId,
+        approvalActionsAllowed: broadcastApprovalAllowed,
       );
     }
 
@@ -112,16 +135,19 @@ final class PushAppNotifier implements AppNotifier {
         approvalId: approvalId,
         questionId: questionId,
         noticeId: noticeId,
+        approvalActionsAllowed: broadcastApprovalAllowed,
       );
     }
 
     final at = _now().toUtc();
     final targets = await store.targets();
-    final capabilitiesByDevice = await _capabilitiesByDevice();
+    final devicesByKey = await _devicesByKey();
     // Получатели группируются по манифесту: payload уходит один раз на группу.
     // Иначе телефон без кнопок подтверждения получил бы их, потому что
-    // десктоп в той же рассылке умеет их показывать.
-    final groups = <DeviceCapabilities?, List<String>>{};
+    // десктоп в той же рассылке умеет их показывать. Для опасного действия
+    // группа дополнительно делится по доверию: несопряжённое устройство
+    // получает deny и «открыть» без approve.
+    final groups = <(DeviceCapabilities?, bool), List<String>>{};
     for (final target in targets) {
       final registration = target.registration;
       if (!registration.allows(kind, at)) continue;
@@ -134,10 +160,16 @@ final class PushAppNotifier implements AppNotifier {
           false) {
         continue;
       }
+      final device = devicesByKey[registration.deviceId];
       final capabilities =
           _clientSessions?.capabilitiesOfDevice(registration.deviceId) ??
-          capabilitiesByDevice[registration.deviceId];
-      groups.putIfAbsent(capabilities, () => []).add(target.token);
+          device?.capabilities;
+      // Доверие берём из реестра: он обновляется при сопряжении и отзыве и
+      // живёт дольше сессий. Неизвестное устройство считается недоверенным.
+      final canApprove = !destructive || (device?.trusted ?? false);
+      groups
+          .putIfAbsent((capabilities, canApprove), () => [])
+          .add(target.token);
     }
     if (groups.isEmpty) return;
     for (final entry in groups.entries) {
@@ -151,22 +183,37 @@ final class PushAppNotifier implements AppNotifier {
         approvalId: approvalId,
         questionId: questionId,
         noticeId: noticeId,
-        capabilities: entry.key,
+        capabilities: entry.key.$1,
+        approvalActionsAllowed: entry.key.$2,
         deviceTokens: entry.value,
       );
     }
   }
 
-  /// Сохранённые манифесты устройств по ключу реестра.
+  /// Опасное ли подтверждение ждёт решения.
   ///
-  /// Ошибка хранилища не должна лишать пользователя уведомления: в этом случае
-  /// возвращается пустая карта, и push уходит в прежнем полном виде.
-  Future<Map<String, DeviceCapabilities?>> _capabilitiesByDevice() async {
+  /// Риск читается из живой карточки на агенте, а не из уведомления: так push
+  /// и серверное решение используют один источник истины. Закрытая карточка
+  /// даёт `null` и не ограничивает получателей.
+  bool _isDestructiveApproval(AgentNoticeKind kind, String? approvalId) {
+    if (kind != AgentNoticeKind.approvalNeeded) return false;
+    final id = approvalId;
+    if (id == null || id.isEmpty) return false;
+    return _approvalRisk?.call(id) == ApprovalRisk.destructive;
+  }
+
+  /// Сохранённые устройства по ключу реестра.
+  ///
+  /// Нужны манифест возможностей и признак доверия: push часто уходит
+  /// устройству без живой сессии. Ошибка хранилища не должна лишать
+  /// пользователя уведомления: в этом случае карта пустая, и явно
+  /// недоверенные устройства определяются по отсутствию записи.
+  Future<Map<String, ClientDevice>> _devicesByKey() async {
     final store = _clientDevices?.call();
     if (store == null) return const {};
     try {
       final devices = await store.list();
-      return {for (final device in devices) device.id: device.capabilities};
+      return {for (final device in devices) device.id: device};
     } on Object {
       return const {};
     }
