@@ -20,6 +20,7 @@ import 'package:probably_works/features/settings/presentation/widgets/agent_prof
 import 'package:probably_works/features/settings/presentation/widgets/attachment_limit_fields.dart';
 import 'package:probably_works/features/settings/presentation/widgets/attention_digest_settings_section.dart';
 import 'package:probably_works/features/settings/presentation/widgets/data_settings_section.dart';
+import 'package:probably_works/features/settings/presentation/widgets/device_push_settings_section.dart';
 import 'package:probably_works/features/settings/presentation/widgets/keybindings_section.dart';
 import 'package:probably_works/features/settings/presentation/widgets/local_models_section.dart';
 import 'package:probably_works/features/settings/presentation/widgets/mcp_settings_section.dart';
@@ -38,7 +39,9 @@ import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
@@ -229,6 +232,11 @@ class _SettingsViewState extends State<_SettingsView> {
     final securityAuditApi =
         scope?.securityAuditApi ?? getIt<SecurityAuditApi>();
     final pushApi = scope?.pushApi ?? getIt<PushApi>();
+    // Приводим к Object, чтобы проверить необязательные возможности адаптера:
+    // сам PushApi их не объявляет, а разные профили реализуют разный набор.
+    final Object pushSource = pushApi;
+    final devicePushApi = pushSource is DevicePushApi ? pushSource : null;
+    final clientDevicesApi = pushSource is ClientDevicesApi ? pushSource : null;
     // Пауза и входящие живут на одном адаптере чата: так раздел настроек не
     // делает отдельный HTTP-клиент и видит те же события, что и список чатов.
     final Object attentionSource = scope?.chatApi ?? getIt<ChatApi>();
@@ -316,6 +324,8 @@ class _SettingsViewState extends State<_SettingsView> {
                 cubit,
                 l10n,
                 pushApi,
+                devicePushApi,
+                clientDevicesApi,
                 attentionApi,
                 pauseApi,
                 offline: offline,
@@ -650,6 +660,8 @@ class _SettingsViewState extends State<_SettingsView> {
     SettingsCubit cubit,
     AppLocalizations l10n,
     PushApi pushApi,
+    DevicePushApi? devicePushApi,
+    ClientDevicesApi? clientDevicesApi,
     AttentionApi? attentionApi,
     AttentionPauseApi? pauseApi, {
     required bool offline,
@@ -819,6 +831,11 @@ class _SettingsViewState extends State<_SettingsView> {
       ],
     ),
     if (!offline) PushNotificationsSection(api: pushApi),
+    if (!offline && devicePushApi != null && clientDevicesApi != null)
+      DevicePushSettingsSection(
+        deviceApi: devicePushApi,
+        devicesApi: clientDevicesApi,
+      ),
     if (!offline && attentionApi != null && pauseApi != null)
       NotificationPauseSection(attentionApi: attentionApi, pauseApi: pauseApi),
   ];

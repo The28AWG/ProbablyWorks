@@ -6,6 +6,7 @@ import 'package:plugin_declarative_http_core/declarative_http_plugin.dart';
 import 'package:plugin_web_core/plugin_web_core.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/local_agent_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
@@ -25,6 +26,7 @@ import 'package:pw_agent/core/appearance/appearance_port.dart';
 import 'package:pw_agent/core/config/app_paths.dart';
 import 'package:pw_agent/core/config/local_daemon_info.dart';
 import 'package:pw_agent/core/data/client_device_repository.dart';
+import 'package:pw_agent/core/data/device_push_repository.dart';
 import 'package:pw_agent/core/data/host_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
@@ -95,6 +97,9 @@ Future<int> runDaemon(List<String> args) async {
       PushAppNotifier(
         () => getIt<PushService>(),
         clientSessions: clientSessions,
+        // Реестр адресных настроек тоже резолвится лениво: он зависит от
+        // базы и хранилища секретов, которые собираются после notifier.
+        pushDevices: () => getIt<DevicePushRepository>(),
         // Ленивая проверка: при регистрации notifier агент ещё не собран, а
         // уведомление всегда приходит уже после первого хода.
         isPaused: () => getIt<LocalChatApi>().isNotificationsPaused,
@@ -159,6 +164,8 @@ Future<int> runDaemon(List<String> args) async {
     allowedOrigins: options.allowedOrigins.toSet(),
     clientSessions: clientSessions,
     clientDevices: getIt<ClientDeviceRepository>(),
+    devicePush: getIt<DevicePushRepository>(),
+    devicePushApi: getIt<DevicePushApi>(),
     // Сервисы агента уже публикуют изменения в этот bus, включая те, что
     // пришли из фоновых задач, а не из HTTP-маршрута.
     domainChanges: getIt<DomainChangeBus>(),

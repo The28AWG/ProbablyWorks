@@ -22,6 +22,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -1402,6 +1403,148 @@ void main() {
       throwsA(isA<AgentApiException>()),
     );
     expect(api.supportsClientDevices, isFalse);
+  });
+
+  test('registers a device token and updates its push policy', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final now = DateTime.utc(2026, 11, 28, 12);
+    final requests = <String>[];
+    var token = '';
+    var policy = 'all';
+    int? offset;
+    httpServer.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      requests.add('${request.method} ${request.uri.path}');
+      final response = request.response..headers.contentType = ContentType.json;
+      if (request.uri.path == '/api/v1/client/handshake') {
+        response.write(
+          jsonEncode({
+            'sessionId': 's1',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'clientId': 'device-1',
+            'protocol': 1,
+            'expiresAt': now.add(const Duration(minutes: 1)).toIso8601String(),
+            'heartbeatIntervalMs': 60000,
+          }),
+        );
+      } else if (request.uri.path == '/api/v1/client/devices/device-1/push') {
+        if (request.method == 'PUT') {
+          final json = jsonDecode(body) as Map;
+          token = json['token'] as String;
+          offset = json['utcOffsetMinutes'] as int?;
+        } else if (request.method == 'PATCH') {
+          final json = jsonDecode(body) as Map;
+          policy = json['policy'] as String;
+        } else if (request.method == 'DELETE') {
+          token = '';
+        }
+        response.write(
+          jsonEncode({
+            'deviceId': 'device-1',
+            'push': {
+              'deviceId': 'device-1',
+              'policy': policy,
+              'hasToken': token.isNotEmpty,
+              'revision': 2,
+              'platform': 'linux',
+              'quietHours': {
+                'enabled': true,
+                'startMinutes': 23 * 60,
+                'endMinutes': 7 * 60,
+                'utcOffsetMinutes': 180,
+              },
+              'tokenUpdatedAt': now.toIso8601String(),
+            },
+          }),
+        );
+      } else if (request.uri.path ==
+          '/api/v1/client/devices/device-1/push/test') {
+        response.statusCode = HttpStatus.noContent;
+      } else if (request.uri.path == '/api/v1/client/devices') {
+        response.write(
+          jsonEncode({
+            'presenceRevision': 1,
+            'devices': [
+              {
+                'id': 'device-1',
+                'name': 'Рабочий Mac',
+                'platform': 'linux',
+                'app': 'ProbablyWorks',
+                'version': '2.0.0',
+                'firstSeenAt': now.toIso8601String(),
+                'lastSeenAt': now.toIso8601String(),
+                'online': true,
+                'sessionCount': 1,
+                'current': true,
+                'push': {
+                  'policy': policy,
+                  'hasToken': token.isNotEmpty,
+                  'revision': 2,
+                  'quietHours': {
+                    'enabled': true,
+                    'startMinutes': 23 * 60,
+                    'endMinutes': 7 * 60,
+                    'utcOffsetMinutes': 180,
+                  },
+                },
+              },
+            ],
+          }),
+        );
+      } else {
+        response.statusCode = HttpStatus.notFound;
+      }
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+    );
+    addTearDown(api.dispose);
+
+    final before = await api.devicePush('device-1');
+    expect(api.supportsDevicePush, isTrue);
+    expect(before?.hasToken, isFalse);
+    expect(before?.quietHours.startMinutes, 23 * 60);
+
+    await api.registerDevicePushToken(
+      'device-1',
+      'fcm-token',
+      platform: 'linux',
+      utcOffsetMinutes: 180,
+    );
+    expect(requests, contains('PUT /api/v1/client/devices/device-1/push'));
+    // Смещение едет вместе с токеном: сервер не знает зону устройства.
+    expect(offset, 180);
+    expect(api.supportsClientDevices, isTrue);
+    expect((await api.refreshClientDevices()).single.push?.hasToken, isTrue);
+
+    await api.saveDevicePushPreferences(
+      'device-1',
+      policy: DevicePushPolicy.decisions,
+      quietHours: const DeviceQuietHours(
+        enabled: true,
+        startMinutes: 23 * 60,
+        endMinutes: 7 * 60,
+        utcOffsetMinutes: 180,
+      ),
+      expectedRevision: 1,
+    );
+    expect(requests, contains('PATCH /api/v1/client/devices/device-1/push'));
+    final patchRequest = requests.where(
+      (value) => value.startsWith('PATCH /api/v1/client/devices/device-1/push'),
+    );
+    expect(patchRequest, hasLength(1));
+
+    await api.testDevicePush('device-1');
+    expect(
+      requests,
+      contains('POST /api/v1/client/devices/device-1/push/test'),
+    );
+    await api.revokeDevicePushToken('device-1');
+    expect(requests, contains('DELETE /api/v1/client/devices/device-1/push'));
   });
 
   test('presence changes from another client arrive as a snapshot', () async {

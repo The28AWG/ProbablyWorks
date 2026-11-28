@@ -16,6 +16,8 @@ import 'package:injectable/injectable.dart' as _i526;
 import 'agent/api/agent_settings_api.dart' as _i110;
 import 'agent/api/chat_run_stopper.dart' as _i773;
 import 'agent/api/data_api.dart' as _i474;
+import 'agent/api/device_push_api.dart' as _i587;
+import 'agent/api/device_push_store.dart' as _i246;
 import 'agent/api/draft_persistence.dart' as _i9;
 import 'agent/api/hosts_api.dart' as _i907;
 import 'agent/api/local_agent_api.dart' as _i269;
@@ -64,6 +66,7 @@ import 'core/config/app_paths.dart' as _i342;
 import 'core/data/chat_draft_store.dart' as _i171;
 import 'core/data/chat_repository.dart' as _i906;
 import 'core/data/client_device_repository.dart' as _i619;
+import 'core/data/device_push_repository.dart' as _i345;
 import 'core/data/draft_persistence_module.dart' as _i855;
 import 'core/data/host_repository.dart' as _i985;
 import 'core/data/local_model_download_repository.dart' as _i914;
@@ -109,6 +112,7 @@ extension GetItInjectableX on _i174.GetIt {
     final agentCoreModule = _$AgentCoreModule();
     final pushServiceModule = _$PushServiceModule();
     final draftPersistenceModule = _$DraftPersistenceModule();
+    final devicePushModule = _$DevicePushModule();
     gh.singleton<_i1048.ActiveExecRegistry>(() => _i1048.ActiveExecRegistry());
     gh.singleton<_i378.LiveOutputBus>(() => _i378.LiveOutputBus());
     gh.singleton<_i589.InteractionBroker>(() => _i589.InteractionBroker());
@@ -226,6 +230,12 @@ extension GetItInjectableX on _i174.GetIt {
     gh.singleton<_i869.LocalModelsSource>(
       () => agentCoreModule.localModelsSource(gh<_i851.LocalModelsService>()),
     );
+    gh.lazySingleton<_i345.DevicePushRepository>(
+      () => _i345.DevicePushRepository(
+        gh<_i232.AppDatabase>(),
+        gh<_i249.SecretStore>(),
+      ),
+    );
     gh.lazySingleton<_i985.HostRepository>(
       () => _i985.HostRepository(
         gh<_i232.AppDatabase>(),
@@ -234,9 +244,6 @@ extension GetItInjectableX on _i174.GetIt {
     );
     gh.lazySingleton<_i1055.WorkspaceContextLoader>(
       () => _i1055.WorkspaceContextLoader(gh<_i384.SettingsRepository>()),
-    );
-    gh.lazySingleton<_i52.PushApi>(
-      () => _i979.LocalPushApi(gh<_i737.PushService>()),
     );
     gh.lazySingleton<_i290.McpClientManager>(
       () => _i290.McpClientManager(
@@ -257,6 +264,9 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i384.SettingsRepository>(),
         gh<_i414.HostKeyConfirmations>(),
       ),
+    );
+    gh.lazySingleton<_i246.DevicePushStore>(
+      () => devicePushModule.devicePushStore(gh<_i345.DevicePushRepository>()),
     );
     gh.lazySingleton<_i611.HostRuntimeFactory>(
       () => _i611.HostRuntimeFactory(
@@ -313,6 +323,12 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i206.DomainChangeBus>(),
       ),
     );
+    gh.lazySingleton<_i52.PushApi>(
+      () => _i979.LocalPushApi(
+        gh<_i737.PushService>(),
+        gh<_i246.DevicePushStore>(),
+      ),
+    );
     gh.singleton<_i179.LlmProvider>(
       () => agentCoreModule.llmProvider(gh<_i502.LlmProviderRegistry>()),
     );
@@ -334,6 +350,9 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i179.LlmProvider>(),
         gh<_i654.ContextBuilder>(),
       ),
+    );
+    gh.lazySingleton<_i587.DevicePushApi>(
+      () => devicePushModule.devicePushApi(gh<_i52.PushApi>()),
     );
     gh.lazySingleton<_i865.SelfToolHandler>(
       () => _i865.SelfToolHandler(
@@ -501,3 +520,5 @@ class _$AgentCoreModule extends _i200.AgentCoreModule {}
 class _$PushServiceModule extends _i725.PushServiceModule {}
 
 class _$DraftPersistenceModule extends _i855.DraftPersistenceModule {}
+
+class _$DevicePushModule extends _i725.DevicePushModule {}

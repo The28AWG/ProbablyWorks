@@ -723,6 +723,23 @@ final class ClientSessionRegistry {
     );
   }
 
+  /// Открыт ли чат именно на устройстве [deviceKey].
+  ///
+  /// Адресная доставка решает не «подавить всё», а «не будить это устройство»:
+  /// если чат виден на десктопе, телефон всё равно должен получить уведомление
+  /// по своей политике. [deviceKey] — тот же ключ, что у записи устройства.
+  bool hasVisibleChatOnDevice(String deviceKey, String? chatId) {
+    if (chatId == null) return false;
+    final at = now;
+    return _sessions.values.any(
+      (session) =>
+          ClientSessionRegistry.deviceKeyOf(session) == deviceKey &&
+          isPresent(session, at) &&
+          session.activeChatId == chatId &&
+          session.activeChatAtEnd,
+    );
+  }
+
   /// Сортировка активных сессий: недавнее взаимодействие важнее свежести
   /// heartbeat. При равенстве выигрывает более свежая сессия.
   static int _comparePresent(ClientSession a, ClientSession b) {

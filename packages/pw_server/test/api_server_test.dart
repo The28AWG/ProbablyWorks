@@ -13,6 +13,8 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/device_push_api.dart';
+import 'package:pw_agent/agent/api/device_push_store.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
@@ -23,6 +25,7 @@ import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -2697,10 +2700,14 @@ void main() {
     late String instanceId;
     late String deviceId;
     late _FakeClientDeviceStore deviceStore;
+    late _FakeDevicePushStore devicePushStore;
+    late _FakeDevicePushApi devicePushApi;
 
     setUp(() async {
       sessionNow = DateTime.utc(2026, 11, 24, 12);
       deviceStore = _FakeClientDeviceStore();
+      devicePushStore = _FakeDevicePushStore();
+      devicePushApi = _FakeDevicePushApi(devicePushStore);
       sessionServer = ApiServer(
         backend,
         _token,
@@ -2711,6 +2718,8 @@ void main() {
           now: () => sessionNow,
         ),
         clientDevices: deviceStore,
+        devicePush: devicePushStore,
+        devicePushApi: devicePushApi,
       );
       final port = await sessionServer.start();
       sessionBase = 'http://127.0.0.1:$port';
@@ -3486,6 +3495,256 @@ void main() {
       expect(device['sessionCount'], 2);
     });
 
+    test(
+      'device push registration stores a token and syncs the snapshot',
+      () async {
+        final (status, body) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/devices/client-install-1/push',
+          token: _token,
+          session: sessionId,
+          body: {'token': 'fcm-token', 'platform': 'linux'},
+        );
+        expect(status, HttpStatus.ok);
+        final push = (jsonDecode(body) as Map)['push'] as Map;
+        expect(push['hasToken'], isTrue);
+        expect(push['policy'], 'all');
+        expect(push['revision'], 1);
+
+        final (listStatus, listBody) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/client/devices',
+          token: _token,
+          session: sessionId,
+        );
+        expect(listStatus, HttpStatus.ok);
+        final device = ((jsonDecode(listBody) as Map)['devices'] as List)
+            .cast<Map>()
+            .single;
+        expect((device['push'] as Map)['hasToken'], isTrue);
+      },
+    );
+
+    test('device push policy and quiet hours use the form revision', () async {
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {'token': 'fcm-token'},
+      );
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PATCH',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {
+          'policy': 'decisions',
+          'quietHours': {
+            'enabled': true,
+            'startMinutes': 23 * 60,
+            'endMinutes': 7 * 60,
+            'utcOffsetMinutes': 180,
+          },
+          'expectedRevision': 1,
+        },
+      );
+      expect(status, HttpStatus.ok);
+      final push = (jsonDecode(body) as Map)['push'] as Map;
+      expect(push['policy'], 'decisions');
+      expect((push['quietHours'] as Map)['startMinutes'], 23 * 60);
+
+      final (conflict, conflictBody) = await _request(
+        client,
+        sessionBase,
+        'PATCH',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {'policy': 'off', 'expectedRevision': 1},
+      );
+      expect(conflict, HttpStatus.conflict);
+      expect(
+        ((jsonDecode(conflictBody) as Map)['error'] as Map)['code'],
+        'device_push_conflict',
+      );
+    });
+
+    test(
+      'device push rejects malformed values without echoing the token',
+      () async {
+        for (final token in ['   ', 'a' * 5000]) {
+          final (status, body) = await _request(
+            client,
+            sessionBase,
+            'PUT',
+            '/api/v1/client/devices/client-install-1/push',
+            token: _token,
+            session: sessionId,
+            body: {'token': token},
+          );
+          expect(status, HttpStatus.badRequest);
+          if (token.trim().isNotEmpty) {
+            expect(body.contains(token.trim()), isFalse);
+          }
+        }
+        final (policyStatus, policyBody) = await _request(
+          client,
+          sessionBase,
+          'PATCH',
+          '/api/v1/client/devices/client-install-1/push',
+          token: _token,
+          session: sessionId,
+          body: {'policy': 'some'},
+        );
+        expect(policyStatus, HttpStatus.badRequest);
+        expect(
+          ((jsonDecode(policyBody) as Map)['error'] as Map)['code'],
+          'bad_device_push_policy',
+        );
+        final (quietStatus, quietBody) = await _request(
+          client,
+          sessionBase,
+          'PATCH',
+          '/api/v1/client/devices/client-install-1/push',
+          token: _token,
+          session: sessionId,
+          body: {
+            'quietHours': {'startMinutes': 1440},
+          },
+        );
+        expect(quietStatus, HttpStatus.badRequest);
+        expect(
+          ((jsonDecode(quietBody) as Map)['error'] as Map)['code'],
+          'quiet_start_out_of_range',
+        );
+      },
+    );
+
+    test('device push test and revoke act on one device', () async {
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {'token': 'fcm-token'},
+      );
+      final (testStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/devices/client-install-1/push/test',
+        token: _token,
+        session: sessionId,
+      );
+      expect(testStatus, HttpStatus.noContent);
+      expect(devicePushApi.testedDevices, ['client-install-1']);
+
+      final (status, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+      );
+      expect(status, HttpStatus.noContent);
+      final (again, body) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+      );
+      expect(again, HttpStatus.ok);
+      final push = (jsonDecode(body) as Map)['push'] as Map;
+      expect(push['hasToken'], isFalse);
+      expect(push['revokedAt'], isA<String>());
+    });
+
+    test('device push keeps the platform and takes the zone offset', () async {
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {
+          'token': 'fcm-token',
+          'platform': 'android',
+          'utcOffsetMinutes': 180,
+        },
+      );
+      // Повтор без платформы: это обычный рефреш токена, и он не должен
+      // стирать подпись, пришедшую при первом рукопожатии.
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {'token': 'fcm-token-2'},
+      );
+      expect(status, HttpStatus.ok);
+      final push = (jsonDecode(body) as Map)['push'] as Map;
+      expect(push['platform'], 'android');
+      expect((push['quietHours'] as Map)['utcOffsetMinutes'], 180);
+
+      final (badStatus, badBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/client-install-1/push',
+        token: _token,
+        session: sessionId,
+        body: {'token': 'fcm-token', 'utcOffsetMinutes': 5000},
+      );
+      expect(badStatus, HttpStatus.badRequest);
+      expect(
+        ((jsonDecode(badBody) as Map)['error'] as Map)['code'],
+        'quiet_offset_out_of_range',
+      );
+    });
+
+    test('device push rejects an empty device id', () async {
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices//push',
+        token: _token,
+        session: sessionId,
+        body: {'token': 'fcm-token'},
+      );
+      expect(status, HttpStatus.badRequest);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'bad_device_id',
+      );
+      final (testStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/devices//push/test',
+        token: _token,
+        session: sessionId,
+      );
+      expect(testStatus, HttpStatus.badRequest);
+    });
+
     test('disconnecting a device leaves the current screen alive', () async {
       final (_, secondBody) = await _request(
         client,
@@ -3529,6 +3788,177 @@ void main() {
       expect(current, HttpStatus.ok);
     });
   });
+}
+
+/// Адресные push-настройки в памяти: без SQLite и хранилища секретов.
+final class _FakeDevicePushStore implements DevicePushStore {
+  final registrations = <String, DevicePushRegistration>{};
+  final tokens = <String, String>{};
+
+  @override
+  Future<List<DevicePushRegistration>> list() async =>
+      registrations.values.toList();
+
+  @override
+  Future<DevicePushRegistration?> get(String deviceId) async =>
+      registrations[deviceId];
+
+  @override
+  Future<DevicePushRegistration> registerToken({
+    required String deviceId,
+    required String token,
+    required String platform,
+    int? utcOffsetMinutes,
+    required DateTime at,
+  }) async {
+    final existing = registrations[deviceId];
+    final registration = DevicePushRegistration(
+      deviceId: deviceId,
+      policy: existing?.policy ?? DevicePushPolicy.all,
+      quietHours: DeviceQuietHours(
+        enabled: existing?.quietHours.enabled ?? false,
+        startMinutes: existing?.quietHours.startMinutes ?? 22 * 60,
+        endMinutes: existing?.quietHours.endMinutes ?? 8 * 60,
+        utcOffsetMinutes:
+            utcOffsetMinutes ?? existing?.quietHours.utcOffsetMinutes ?? 0,
+      ),
+      hasToken: true,
+      revision: (existing?.revision ?? 0) + 1,
+      platform: platform.isEmpty ? (existing?.platform ?? '') : platform,
+      tokenUpdatedAt: at,
+      updatedAt: at,
+    );
+    registrations[deviceId] = registration;
+    tokens[deviceId] = token;
+    return registration;
+  }
+
+  @override
+  Future<DevicePushRegistration> savePreferences({
+    required String deviceId,
+    required DevicePushPolicy policy,
+    required DeviceQuietHours quietHours,
+    required DateTime at,
+    int? expectedRevision,
+  }) async {
+    final existing = registrations[deviceId];
+    if (expectedRevision != null &&
+        expectedRevision != (existing?.revision ?? 0)) {
+      throw const AgentApiException(
+        409,
+        'device_push_conflict',
+        'device push settings were changed by another client',
+      );
+    }
+    final registration = DevicePushRegistration(
+      deviceId: deviceId,
+      policy: policy,
+      quietHours: quietHours,
+      hasToken: existing?.hasToken ?? false,
+      revision: (existing?.revision ?? 0) + 1,
+      platform: existing?.platform ?? '',
+      tokenUpdatedAt: existing?.tokenUpdatedAt,
+      revokedAt: existing?.revokedAt,
+      updatedAt: at,
+    );
+    registrations[deviceId] = registration;
+    return registration;
+  }
+
+  @override
+  Future<DevicePushRegistration?> revokeToken({
+    required String deviceId,
+    required DateTime at,
+  }) async {
+    final existing = registrations[deviceId];
+    if (existing == null) return null;
+    final registration = existing.copyWith(
+      hasToken: false,
+      revision: existing.revision + 1,
+      revokedAt: at,
+      updatedAt: at,
+    );
+    registrations[deviceId] = registration;
+    tokens.remove(deviceId);
+    return registration;
+  }
+
+  @override
+  Future<List<DevicePushTarget>> targets() async => [
+    for (final entry in registrations.entries)
+      if (entry.value.hasToken && tokens[entry.key] != null)
+        DevicePushTarget(registration: entry.value, token: tokens[entry.key]!),
+  ];
+
+  @override
+  Future<String?> tokenFor(String deviceId) async => tokens[deviceId];
+}
+
+/// API адресного push в памяти: сервер проверяет маршруты и конфликты.
+final class _FakeDevicePushApi implements DevicePushApi {
+  _FakeDevicePushApi(this.store);
+
+  final _FakeDevicePushStore store;
+  final testedDevices = <String>[];
+
+  @override
+  bool get supportsDevicePush => true;
+
+  @override
+  Future<DevicePushRegistration?> devicePush(String deviceId) =>
+      store.get(deviceId);
+
+  @override
+  Future<void> registerDevicePushToken(
+    String deviceId,
+    String token, {
+    String platform = '',
+    int? utcOffsetMinutes,
+  }) async {
+    await store.registerToken(
+      deviceId: deviceId,
+      token: token,
+      platform: platform,
+      utcOffsetMinutes: utcOffsetMinutes,
+      at: DateTime.utc(2026, 11, 24, 12),
+    );
+  }
+
+  @override
+  Future<void> saveDevicePushPreferences(
+    String deviceId, {
+    required DevicePushPolicy policy,
+    required DeviceQuietHours quietHours,
+    int? expectedRevision,
+  }) async {
+    await store.savePreferences(
+      deviceId: deviceId,
+      policy: policy,
+      quietHours: quietHours,
+      expectedRevision: expectedRevision,
+      at: DateTime.utc(2026, 11, 24, 12),
+    );
+  }
+
+  @override
+  Future<void> revokeDevicePushToken(String deviceId) async {
+    await store.revokeToken(
+      deviceId: deviceId,
+      at: DateTime.utc(2026, 11, 24, 12),
+    );
+  }
+
+  @override
+  Future<void> testDevicePush(String deviceId) async {
+    if (await store.tokenFor(deviceId) == null) {
+      throw const AgentApiException(
+        409,
+        'device_push_not_configured',
+        'device push token is not registered',
+      );
+    }
+    testedDevices.add(deviceId);
+  }
 }
 
 /// Реестр устройств в памяти: тесты сервера не поднимают SQLite.

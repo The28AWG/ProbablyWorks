@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:pw_agent/agent/api/push_api.dart';
+import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/core/data/device_push_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
 import 'package:pw_agent/core/db/db_connection.dart';
@@ -148,5 +150,217 @@ void main() {
       chatId: 'c1',
     );
     expect(client.requests, hasLength(1));
+  });
+
+  test(
+    'uses the legacy broadcast until a device token is registered',
+    () async {
+      final devices = DevicePushRepository(db, secrets);
+      final notifier = PushAppNotifier(
+        () => push,
+        pushDevices: () => devices,
+        isPaused: () => false,
+      );
+
+      await notifier.notify(kind: AgentNoticeKind.turnFinished, chatTitle: 'X');
+
+      final body =
+          jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+      expect(body.containsKey('deviceTokens'), isFalse);
+    },
+  );
+
+  test('preferences without a token keep the legacy broadcast', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.savePreferences(
+      deviceId: 'phone',
+      policy: DevicePushPolicy.decisions,
+      quietHours: const DeviceQuietHours(),
+      at: at,
+    );
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      isPaused: () => false,
+    );
+
+    await notifier.notify(kind: AgentNoticeKind.turnFinished, chatTitle: 'X');
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body.containsKey('deviceTokens'), isFalse);
+  });
+
+  test('routes each event only to devices whose policy accepts it', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'desktop',
+      token: 'desktop-token',
+      platform: 'linux',
+      at: at,
+    );
+    await devices.registerToken(
+      deviceId: 'phone',
+      token: 'phone-token',
+      platform: 'android',
+      at: at,
+    );
+    await devices.savePreferences(
+      deviceId: 'phone',
+      policy: DevicePushPolicy.decisions,
+      quietHours: const DeviceQuietHours(),
+      at: at,
+      expectedRevision: 1,
+    );
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.turnFinished,
+      chatTitle: 'Done',
+    );
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+    );
+
+    final completion =
+        jsonDecode(client.requests.first.body) as Map<String, dynamic>;
+    expect(completion['deviceTokens'], ['desktop-token']);
+    final approval =
+        jsonDecode(client.requests.last.body) as Map<String, dynamic>;
+    expect(approval['deviceTokens'], ['desktop-token', 'phone-token']);
+  });
+
+  test(
+    'a quiet device is skipped while another device still receives',
+    () async {
+      final at = DateTime.utc(2026, 11, 28, 23, 30);
+      final devices = DevicePushRepository(db, secrets);
+      for (final id in ['desktop', 'phone']) {
+        await devices.registerToken(
+          deviceId: id,
+          token: '$id-token',
+          platform: id,
+          at: at,
+        );
+      }
+      await devices.savePreferences(
+        deviceId: 'phone',
+        policy: DevicePushPolicy.all,
+        quietHours: const DeviceQuietHours(
+          enabled: true,
+          startMinutes: 22 * 60,
+          endMinutes: 8 * 60,
+        ),
+        at: at,
+        expectedRevision: 1,
+      );
+      final notifier = PushAppNotifier(
+        () => push,
+        pushDevices: () => devices,
+        isPaused: () => false,
+        now: () => at,
+      );
+
+      await notifier.notify(
+        kind: AgentNoticeKind.approvalNeeded,
+        chatTitle: 'Approve',
+      );
+
+      final body =
+          jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+      expect(body['deviceTokens'], ['desktop-token']);
+    },
+  );
+
+  test(
+    'a device that already sees the chat is skipped, others are not',
+    () async {
+      final at = DateTime.utc(2026, 11, 28, 12);
+      final sessions = ClientSessionRegistry(
+        ttl: const Duration(minutes: 30),
+        sweepInterval: const Duration(hours: 1),
+        now: () => at,
+      );
+      addTearDown(sessions.dispose);
+      final session = sessions.handshake(
+        info: const ClientSessionInfo(
+          deviceId: 'phone-device',
+          clientId: 'phone',
+          app: 'ProbablyWorks',
+          package: 'probably_works',
+          version: '1.0.0',
+          build: '1',
+          platform: 'android',
+        ),
+      );
+      sessions.updatePresence(
+        session.id,
+        focused: true,
+        activeChatId: 'c1',
+        visibility: 'foreground',
+        visibilitySpecified: true,
+        lastInteractionAt: at,
+        interactionSpecified: true,
+      );
+      final devices = DevicePushRepository(db, secrets);
+      for (final id in ['desktop', 'phone']) {
+        await devices.registerToken(
+          deviceId: id,
+          token: '$id-token',
+          platform: id,
+          at: at,
+        );
+      }
+      final notifier = PushAppNotifier(
+        () => push,
+        clientSessions: sessions,
+        pushDevices: () => devices,
+        isPaused: () => false,
+        now: () => at,
+      );
+
+      await notifier.notify(
+        kind: AgentNoticeKind.turnFinished,
+        chatTitle: 'Chat',
+        chatId: 'c1',
+      );
+
+      final body =
+          jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+      expect(body['deviceTokens'], ['desktop-token']);
+    },
+  );
+
+  test('cancel reaches every registered device', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    for (final id in ['desktop', 'phone']) {
+      await devices.registerToken(
+        deviceId: id,
+        token: '$id-token',
+        platform: id,
+        at: at,
+      );
+    }
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      isPaused: () => false,
+    );
+
+    await notifier.cancel('local:approvalNeeded:a1');
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['event'], 'cancel');
+    expect(body['deviceTokens'], ['desktop-token', 'phone-token']);
   });
 }

@@ -34,12 +34,13 @@ part 'app_database.g.dart';
     LocalModels,
     LocalModelDownloads,
     ClientDevices,
+    DevicePushRegistrations,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 32;
+  static const currentSchemaVersion = 33;
 
   static const _uuid = Uuid();
 
@@ -233,6 +234,9 @@ class AppDatabase extends _$AppDatabase {
       // Версия 32: реестр устройств. Сессии остаются runtime-состоянием, а
       // имя и последняя активность устройства должны переживать перезапуск.
       if (from < 32) await m.createTable(clientDevices);
+      // Версия 33: push-политики устройств. Токен хранится в SecretStore, а
+      // здесь — предпочтения и ревизия, чтобы адресность переживала restart.
+      if (from < 33) await m.createTable(devicePushRegistrations);
     },
   );
 

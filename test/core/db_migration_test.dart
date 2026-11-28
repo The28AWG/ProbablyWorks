@@ -220,6 +220,21 @@ AppDatabase _openReadV31() => AppDatabase(
   ),
 );
 
+/// База v32 с чатом: проверяет появление адресных push-настроек устройств.
+AppDatabase _openReadV32() => AppDatabase(
+  NativeDatabase.memory(
+    setup: (raw) {
+      raw
+        ..execute(_chatsV4)
+        ..execute(
+          'INSERT INTO chats (id, host_id, title, created_at, updated_at) '
+          "VALUES ('c1', 'local', 'chat', 0, 0)",
+        )
+        ..execute('PRAGMA user_version = 32');
+    },
+  ),
+);
+
 /// База v17 с сообщениями и (опционально) старым FTS-индексом.
 AppDatabase _openSearchV17({bool withIndex = true}) => AppDatabase(
   NativeDatabase.memory(
@@ -1004,6 +1019,38 @@ void main() {
         'app_version',
         'first_seen_at',
         'last_seen_at',
+      ]),
+    );
+    final chats = await db
+        .customSelect('SELECT COUNT(*) AS n FROM chats')
+        .get();
+    expect(chats.single.read<int>('n'), 1);
+  });
+
+  test('v32 → v33 creates device push registrations', () async {
+    final db = _openReadV32();
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect(
+          "SELECT name FROM pragma_table_info('device_push_registrations')",
+        )
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(
+      columns,
+      containsAll([
+        'client_id',
+        'policy',
+        'quiet_hours_enabled',
+        'quiet_start_minutes',
+        'quiet_end_minutes',
+        'utc_offset_minutes',
+        'revision',
+        'platform',
+        'token_updated_at',
+        'revoked_at',
+        'updated_at',
       ]),
     );
     final chats = await db

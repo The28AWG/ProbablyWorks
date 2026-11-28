@@ -144,6 +144,91 @@ void main() {
     expect(body['ttlSeconds'], 3600);
   });
 
+  test('addresses delivery to the selected device tokens', () async {
+    final client = _FakeClient(204);
+    final push = PushService.withClient(settings, secrets, client);
+    await push.save(
+      const PushSettings(enabled: true, relayUrl: 'https://relay.test'),
+      token: 'relay-token',
+    );
+
+    await push.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Fix login',
+      chatId: 'c1',
+      deviceTokens: ['phone-token', 'desktop-token', 'phone-token'],
+    );
+    await push.cancel(
+      'local:approvalNeeded:a1',
+      deviceTokens: ['desktop-token'],
+    );
+
+    final notice =
+        jsonDecode(client.requests.first.body) as Map<String, dynamic>;
+    expect(notice['deviceTokens'], ['desktop-token', 'phone-token']);
+    final cancel =
+        jsonDecode(client.requests.last.body) as Map<String, dynamic>;
+    expect(cancel['deviceTokens'], ['desktop-token']);
+  });
+
+  test('does not call the relay when there are no addressed devices', () async {
+    final client = _FakeClient(204);
+    final push = PushService.withClient(settings, secrets, client);
+    await push.save(
+      const PushSettings(enabled: true, relayUrl: 'https://relay.test'),
+      token: 'relay-token',
+    );
+
+    await push.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Fix login',
+      deviceTokens: const [],
+    );
+    await push.cancel('local:approvalNeeded:a1', deviceTokens: const []);
+    await expectLater(
+      push.test(deviceTokens: const []),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'device_push_not_configured',
+        ),
+      ),
+    );
+
+    expect(client.requests, isEmpty);
+  });
+
+  test('treats blank device tokens as no recipients', () async {
+    final client = _FakeClient(204);
+    final push = PushService.withClient(settings, secrets, client);
+    await push.save(
+      const PushSettings(enabled: true, relayUrl: 'https://relay.test'),
+      token: 'relay-token',
+    );
+
+    // Строка из пробелов — не адрес: пустой массив в payload означал бы для
+    // relay «доставлять некому», а отсутствие ключа — общий режим.
+    await push.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Fix login',
+      deviceTokens: const ['   '],
+    );
+    await push.cancel('local:approvalNeeded:a1', deviceTokens: const ['  ']);
+    await expectLater(
+      push.test(deviceTokens: const [' ']),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'device_push_not_configured',
+        ),
+      ),
+    );
+
+    expect(client.requests, isEmpty);
+  });
+
   test('cancel addresses the notification by notice id', () async {
     final client = _FakeClient(204);
     final push = PushService.withClient(settings, secrets, client);

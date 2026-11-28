@@ -13,6 +13,7 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -24,6 +25,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -74,6 +76,7 @@ class RemoteAgentApi
         StateEventsApi,
         ClientSessionApi,
         ClientDevicesApi,
+        DevicePushApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -338,6 +341,13 @@ class RemoteAgentApi
   /// `/client/devices`. Старый демон поле не присылает и отвечает 404, поэтому
   /// до первого успешного ответа действия с устройствами скрыты.
   var _supportsClientDevices = false;
+
+  /// Поддерживает ли сервер адресные push-настройки устройств.
+  ///
+  /// Старый демон не знает маршрутов `/client/devices/{id}/push`. Признак
+  /// появляется после первого успешного ответа; до него раздел скрыт.
+  var _supportsDevicePush = false;
+
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
 
@@ -696,6 +706,9 @@ class RemoteAgentApi
   bool get supportsClientDevices => _supportsClientDevices;
 
   @override
+  bool get supportsDevicePush => _supportsDevicePush;
+
+  @override
   Stream<SharedResource> get sharedStateChanges =>
       _stateChanges.stream.expand((area) {
         // После обрыва перечитываем все ресурсы: часть событий могла не дойти.
@@ -830,6 +843,145 @@ class RemoteAgentApi
     await _refreshClientDevicesQuietly();
   }
 
+  @override
+  Future<DevicePushRegistration?> devicePush(String deviceId) async {
+    try {
+      final json = await _get(
+        '/client/devices/${Uri.encodeComponent(deviceId)}/push',
+      );
+      _supportsDevicePush = true;
+      return _devicePushFromEnvelope(json);
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDevicePush = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> registerDevicePushToken(
+    String deviceId,
+    String token, {
+    String platform = '',
+    int? utcOffsetMinutes,
+  }) async {
+    try {
+      await _send(
+        'PUT',
+        '/client/devices/${Uri.encodeComponent(deviceId)}/push',
+        body: {
+          'token': token,
+          'platform': platform,
+          // Смещение зоны едет вместе с токеном: сервер не знает, где стоит
+          // устройство, и иначе считал бы тихие часы в чужом времени.
+          'utcOffsetMinutes': ?utcOffsetMinutes,
+        },
+      );
+      _supportsDevicePush = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDevicePush = false;
+      rethrow;
+    }
+    await _refreshClientDevicesQuietly();
+  }
+
+  @override
+  Future<void> saveDevicePushPreferences(
+    String deviceId, {
+    required DevicePushPolicy policy,
+    required DeviceQuietHours quietHours,
+    int? expectedRevision,
+  }) async {
+    try {
+      await _send(
+        'PATCH',
+        '/client/devices/${Uri.encodeComponent(deviceId)}/push',
+        body: {
+          'policy': policy.wireName,
+          'quietHours': {
+            'enabled': quietHours.enabled,
+            'startMinutes': quietHours.startMinutes,
+            'endMinutes': quietHours.endMinutes,
+            'utcOffsetMinutes': quietHours.utcOffsetMinutes,
+          },
+          'expectedRevision': ?expectedRevision,
+        },
+      );
+      _supportsDevicePush = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDevicePush = false;
+      rethrow;
+    }
+    await _refreshClientDevicesQuietly();
+  }
+
+  @override
+  Future<void> revokeDevicePushToken(String deviceId) async {
+    try {
+      await _send(
+        'DELETE',
+        '/client/devices/${Uri.encodeComponent(deviceId)}/push',
+      );
+      _supportsDevicePush = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDevicePush = false;
+      rethrow;
+    }
+    await _refreshClientDevicesQuietly();
+  }
+
+  @override
+  Future<void> testDevicePush(String deviceId) async {
+    try {
+      await _send(
+        'POST',
+        '/client/devices/${Uri.encodeComponent(deviceId)}/push/test',
+      );
+      _supportsDevicePush = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDevicePush = false;
+      rethrow;
+    }
+  }
+
+  /// Достаёт настройки из конверта `{deviceId, push}`.
+  DevicePushRegistration? _devicePushFromEnvelope(Map<String, dynamic> json) =>
+      _devicePushRegistration(
+        json['push'],
+        deviceId: '${json['deviceId'] ?? ''}',
+      );
+
+  /// Разбирает объект push-настроек из снимка устройства или конверта.
+  static DevicePushRegistration? _devicePushRegistration(
+    Object? raw, {
+    required String deviceId,
+  }) {
+    if (raw is! Map) return null;
+    final quiet = raw['quietHours'];
+    return DevicePushRegistration(
+      deviceId: '${raw['deviceId'] ?? deviceId}',
+      policy: DevicePushPolicy.parse(raw['policy']),
+      quietHours: quiet is Map
+          ? DeviceQuietHours(
+              enabled: quiet['enabled'] == true,
+              startMinutes: quiet['startMinutes'] is num
+                  ? (quiet['startMinutes'] as num).toInt()
+                  : 22 * 60,
+              endMinutes: quiet['endMinutes'] is num
+                  ? (quiet['endMinutes'] as num).toInt()
+                  : 8 * 60,
+              utcOffsetMinutes: quiet['utcOffsetMinutes'] is num
+                  ? (quiet['utcOffsetMinutes'] as num).toInt()
+                  : 0,
+            )
+          : const DeviceQuietHours(),
+      hasToken: raw['hasToken'] == true,
+      revision: raw['revision'] is num ? (raw['revision'] as num).toInt() : 0,
+      platform: '${raw['platform'] ?? ''}',
+      tokenUpdatedAt: _date(raw['tokenUpdatedAt']),
+      revokedAt: _date(raw['revokedAt']),
+    );
+  }
+
   /// Ошибка означает, что подключённый сервер не знает маршруты устройств.
   ///
   /// `404 device_not_found` сюда не входит: это ответ нового сервера на
@@ -857,6 +1009,12 @@ class RemoteAgentApi
     if (raw is! List) return;
     // Поле присылает только новый сервер, даже когда список пуст.
     _supportsClientDevices = true;
+    // Ключ `push` в строке устройства появился вместе с адресными
+    // настройками. Даже `null` означает новый сервер: старый поля не
+    // присылает вовсе.
+    if (raw.any((item) => item is Map && item.containsKey('push'))) {
+      _supportsDevicePush = true;
+    }
     final devices = [
       for (final item in raw)
         if (item is Map) _clientDeviceView(Map<String, dynamic>.from(item)),
@@ -2251,6 +2409,7 @@ class RemoteAgentApi
     // Реестр устройств тоже принадлежит прошлому экземпляру: новый сервер
     // может не иметь маршрутов, а старый список не должен всплыть до сверки.
     _supportsClientDevices = false;
+    _supportsDevicePush = false;
     _clientDevices = const [];
     _notifyReconnect();
   }
@@ -3191,6 +3350,10 @@ ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
     online: item['online'] == true,
     sessionCount: _int(item, 'sessionCount'),
     current: item['current'] == true,
+    push: RemoteAgentApi._devicePushRegistration(
+      item['push'],
+      deviceId: '${item['id'] ?? ''}',
+    ),
   );
 }
 
@@ -3215,11 +3378,28 @@ bool _sameClientDevices(
         a.lastSeenAt != b.lastSeenAt ||
         a.online != b.online ||
         a.sessionCount != b.sessionCount ||
-        a.current != b.current) {
+        a.current != b.current ||
+        !_sameDevicePush(a.push, b.push)) {
       return false;
     }
   }
   return true;
+}
+
+/// Совпадают ли push-настройки устройства для подавления лишних событий.
+bool _sameDevicePush(
+  DevicePushRegistration? left,
+  DevicePushRegistration? right,
+) {
+  if (identical(left, right)) return true;
+  if (left == null || right == null) return false;
+  return left.policy == right.policy &&
+      left.hasToken == right.hasToken &&
+      left.revision == right.revision &&
+      left.quietHours.enabled == right.quietHours.enabled &&
+      left.quietHours.startMinutes == right.quietHours.startMinutes &&
+      left.quietHours.endMinutes == right.quietHours.endMinutes &&
+      left.quietHours.utcOffsetMinutes == right.quietHours.utcOffsetMinutes;
 }
 
 TurnSnapshot _turnSnapshot(Map<String, dynamic> json) => TurnSnapshot(

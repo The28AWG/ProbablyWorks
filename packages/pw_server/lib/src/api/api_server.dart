@@ -14,6 +14,8 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/device_push_api.dart';
+import 'package:pw_agent/agent/api/device_push_store.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -24,6 +26,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -80,6 +83,8 @@ final class ApiServer {
     ApiRateLimiter? rateLimiter,
     ClientSessionRegistry? clientSessions,
     this.clientDevices,
+    this.devicePush,
+    this.devicePushApi,
     this.domainChanges,
     String? instanceId,
   }) : _address = address ?? InternetAddress.loopbackIPv4,
@@ -174,12 +179,30 @@ final class ApiServer {
   /// а имя устройства остаётся подсказкой из заголовков.
   final ClientDeviceStore? clientDevices;
 
+  /// Адресные push-настройки устройств.
+  ///
+  /// `null` в узких тестах сервера и старой сборке: снимок устройств не несёт
+  /// push-поля, а маршруты настроек отвечают `not_supported`.
+  final DevicePushStore? devicePush;
+
+  /// Операции над адресным push: регистрация, политика, тест.
+  ///
+  /// Отдельно от [devicePush], потому что тест требует [PushService], а не
+  /// только базы. `null` — маршруты записи недоступны.
+  final DevicePushApi? devicePushApi;
+
   /// Снимок реестра для синхронной сборки JSON и SSE.
   ///
   /// Обращаться к базе из обработчика каждого события нельзя: `clientSessions`
   /// собирается синхронно, а база асинхронна. Кэш обновляется при старте,
   /// рукопожатии и переименовании.
   final _deviceCache = <String, ClientDevice>{};
+
+  /// Снимок push-настроек устройств для синхронной сборки JSON и SSE.
+  ///
+  /// Как и [_deviceCache], обновляется при старте и после изменений. Токен в
+  /// этот кэш не попадает: только политика, тихие часы, ревизия и `hasToken`.
+  final _devicePushCache = <String, DevicePushRegistration>{};
 
   final ApiAccessLog? accessLog;
 
@@ -1054,6 +1077,16 @@ final class ApiServer {
         request.method == 'DELETE') {
       return _deleteClientDeviceSessions(request, rest[1]);
     }
+    if (rest.length == 3 && rest.first == 'devices' && rest[2] == 'push') {
+      return _routeDevicePush(request, rest[1]);
+    }
+    if (rest.length == 4 &&
+        rest.first == 'devices' &&
+        rest[2] == 'push' &&
+        rest[3] == 'test' &&
+        request.method == 'POST') {
+      return _testDevicePush(request, rest[1]);
+    }
     if (rest.length == 1 &&
         rest.first == 'subscriptions' &&
         request.method == 'PUT') {
@@ -1382,6 +1415,228 @@ final class ApiServer {
       if (ClientSessionRegistry.deviceKeyOf(session) == deviceId) session,
   ];
 
+  /// Чтение и изменение push-настроек одного устройства.
+  ///
+  /// Токен регистрируется телом `PUT`; политика и тихие часы приходят
+  /// отдельным `PATCH`, чтобы повторная регистрация токена при старте не
+  /// перетирала выбор пользователя. Пустой `id` в пути — ошибка запроса, а не
+  /// пустая запись: хранилище на пустой ключ ответило бы необработанным
+  /// `ArgumentError` и 500.
+  Future<void> _routeDevicePush(HttpRequest request, String deviceId) async {
+    final api = _requireDevicePushApi();
+    final id = _devicePushId(deviceId);
+    if (request.method == 'GET') {
+      return _json(
+        request.response,
+        HttpStatus.ok,
+        _devicePushEnvelope(id, await api.devicePush(id)),
+      );
+    }
+    if (request.method == 'PUT') {
+      final body = await _body(request);
+      final rawToken = body['token'];
+      if (rawToken is! String) {
+        throw const AgentApiException(
+          HttpStatus.badRequest,
+          'bad_push_token',
+          'token must be a string',
+        );
+      }
+      final problem = DevicePushRegistration.validateToken(rawToken);
+      if (problem != null) {
+        throw AgentApiException(
+          HttpStatus.badRequest,
+          problem,
+          'push token is not valid',
+        );
+      }
+      await api.registerDevicePushToken(
+        id,
+        rawToken,
+        // Пустая подпись сохраняет платформу, уже известную устройству:
+        // повторная регистрация без поля не должна её стирать.
+        platform: body['platform'] is String ? body['platform'] as String : '',
+        utcOffsetMinutes: _devicePushOffset(body['utcOffsetMinutes']),
+      );
+      await _afterDevicePushChanged(id);
+      return _json(
+        request.response,
+        HttpStatus.ok,
+        _devicePushEnvelope(id, await api.devicePush(id)),
+      );
+    }
+    if (request.method == 'PATCH') {
+      final body = await _body(request);
+      final existing = await api.devicePush(id);
+      final current = existing ?? DevicePushRegistration(deviceId: id);
+      final rawPolicy = body['policy'];
+      final policy = rawPolicy == null
+          ? current.policy
+          : _devicePushPolicy(rawPolicy);
+      final quiet = _deviceQuietHours(body['quietHours'], current.quietHours);
+      await api.saveDevicePushPreferences(
+        id,
+        policy: policy,
+        quietHours: quiet,
+        expectedRevision: _revisionOf(body),
+      );
+      await _afterDevicePushChanged(id);
+      return _json(
+        request.response,
+        HttpStatus.ok,
+        _devicePushEnvelope(id, await api.devicePush(id)),
+      );
+    }
+    if (request.method == 'DELETE') {
+      await api.revokeDevicePushToken(id);
+      await _afterDevicePushChanged(id);
+      return _json(request.response, HttpStatus.noContent, {});
+    }
+    throw const AgentApiException(
+      HttpStatus.methodNotAllowed,
+      'method_not_allowed',
+      'device push supports GET, PUT, PATCH and DELETE',
+    );
+  }
+
+  /// Проверяет идентификатор устройства из пути.
+  ///
+  /// Пустая строка после декодирования означает битый URL, а не «устройство
+  /// без имени»: репозиторий отвергает такой ключ необработанным
+  /// `ArgumentError`.
+  String _devicePushId(String deviceId) {
+    final id = deviceId.trim();
+    if (id.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_device_id',
+        'device id must not be empty',
+      );
+    }
+    return id;
+  }
+
+  /// Необязательное смещение зоны устройства из тела `PUT`.
+  ///
+  /// Приходит вместе с токеном от устройства, которое знает свою зону.
+  /// Отсутствие поля — не ошибка: тогда сохраняется прежнее смещение.
+  int? _devicePushOffset(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! num) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_quiet_offset',
+        'utcOffsetMinutes must be a number',
+      );
+    }
+    final offset = raw.toInt();
+    if (offset.abs() > DeviceQuietHours.maxOffsetMinutes) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'quiet_offset_out_of_range',
+        'quiet hours offset is out of range',
+      );
+    }
+    return offset;
+  }
+
+  /// Тестовое уведомление только этому устройству.
+  Future<void> _testDevicePush(HttpRequest request, String deviceId) async {
+    await _requireDevicePushApi().testDevicePush(_devicePushId(deviceId));
+    _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Обновляет кэш и рассылает изменение настроек устройства.
+  ///
+  /// Снимок присутствия несёт push-поля, поэтому открытый список устройств
+  /// обновляется без отдельного запроса. `push` в общем bus нужен разделу
+  /// настроек другого окна.
+  Future<void> _afterDevicePushChanged(String deviceId) async {
+    final api = devicePushApi;
+    if (api == null) return;
+    final updated = await api.devicePush(deviceId);
+    if (updated == null) {
+      _devicePushCache.remove(deviceId);
+    } else {
+      _devicePushCache[deviceId] = updated;
+    }
+    domainChanges?.publish(SharedResource.push);
+    _clientSessions.notifyChanged();
+  }
+
+  Map<String, Object?> _devicePushEnvelope(
+    String deviceId,
+    DevicePushRegistration? registration,
+  ) => {'deviceId': deviceId, 'push': _devicePushJson(registration)};
+
+  DevicePushPolicy _devicePushPolicy(Object? value) => switch (value) {
+    'all' => DevicePushPolicy.all,
+    'decisions' => DevicePushPolicy.decisions,
+    'off' => DevicePushPolicy.off,
+    _ => throw const AgentApiException(
+      HttpStatus.badRequest,
+      'bad_device_push_policy',
+      'policy must be all, decisions or off',
+    ),
+  };
+
+  /// Разбирает тихие часы из необязательного вложенного объекта.
+  ///
+  /// Отсутствующее поле сохраняет текущее значение: `PATCH` может менять
+  /// только политику или только окно, не пересылая остальную форму.
+  DeviceQuietHours _deviceQuietHours(Object? raw, DeviceQuietHours current) {
+    if (raw == null) return current;
+    if (raw is! Map) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_quiet_hours',
+        'quietHours must be an object',
+      );
+    }
+    final enabled = raw['enabled'] is bool
+        ? raw['enabled'] as bool
+        : current.enabled;
+    final start = raw['startMinutes'] is num
+        ? (raw['startMinutes'] as num).toInt()
+        : current.startMinutes;
+    final end = raw['endMinutes'] is num
+        ? (raw['endMinutes'] as num).toInt()
+        : current.endMinutes;
+    final offset = raw['utcOffsetMinutes'] is num
+        ? (raw['utcOffsetMinutes'] as num).toInt()
+        : current.utcOffsetMinutes;
+    final problem = DeviceQuietHours.validate(
+      startMinutes: start,
+      endMinutes: end,
+      utcOffsetMinutes: offset,
+    );
+    if (problem != null) {
+      throw AgentApiException(
+        HttpStatus.badRequest,
+        problem,
+        'quiet hours are not valid',
+      );
+    }
+    return DeviceQuietHours(
+      enabled: enabled,
+      startMinutes: start,
+      endMinutes: end,
+      utcOffsetMinutes: offset,
+    );
+  }
+
+  DevicePushApi _requireDevicePushApi() {
+    final api = devicePushApi;
+    if (api == null) {
+      throw const AgentApiException(
+        HttpStatus.notImplemented,
+        'not_supported',
+        'device push API is not available',
+      );
+    }
+    return api;
+  }
+
   /// Подписка экрана на тяжёлые события открытых чатов.
   ///
   /// Клиент присылает список при открытии и закрытии чата. Пока список не
@@ -1427,14 +1682,29 @@ final class ApiServer {
   /// рабочими, а имя устройства будет браться из заголовка клиента.
   Future<void> _loadDevices() async {
     final store = clientDevices;
-    if (store == null) return;
+    if (store != null) {
+      try {
+        final devices = await store.list();
+        _deviceCache
+          ..clear()
+          ..addEntries(devices.map((device) => MapEntry(device.id, device)));
+      } on Object catch (error) {
+        AppLog.root.warning('cannot load client devices', error);
+      }
+    }
+    // Push-настройки грузятся независимо от реестра устройств: у них своя
+    // таблица, и узкая сборка без реестра всё равно должна отдавать снимок.
+    final pushStore = devicePush;
+    if (pushStore == null) return;
     try {
-      final devices = await store.list();
-      _deviceCache
+      final registrations = await pushStore.list();
+      _devicePushCache
         ..clear()
-        ..addEntries(devices.map((device) => MapEntry(device.id, device)));
+        ..addEntries(
+          registrations.map((item) => MapEntry(item.deviceId, item)),
+        );
     } on Object catch (error) {
-      AppLog.root.warning('cannot load client devices', error);
+      AppLog.root.warning('cannot load device push settings', error);
     }
   }
 
@@ -1507,7 +1777,11 @@ final class ApiServer {
           .putIfAbsent(ClientSessionRegistry.deviceKeyOf(session), () => [])
           .add(session);
     }
-    final keys = {..._deviceCache.keys, ...byDevice.keys};
+    final keys = {
+      ..._deviceCache.keys,
+      ...byDevice.keys,
+      ..._devicePushCache.keys,
+    };
     final items = [
       for (final key in keys)
         _clientDeviceJson(
@@ -1560,8 +1834,17 @@ final class ApiServer {
       _ when sessionName.isNotEmpty => sessionName,
       _ => fallbackName,
     };
-    var lastSeenAt = cached?.lastSeenAt ?? firstSession?.createdAt ?? now;
-    var firstSeenAt = cached?.firstSeenAt ?? firstSession?.createdAt ?? now;
+    // Устройство, известное только по push-настройкам, не должно выглядеть
+    // «только что активным»: время активности — когда их заводили, иначе
+    // запись из чужого запроса всплывала бы вверху списка как живая.
+    final push = _devicePushCache[key];
+    var lastSeenAt =
+        cached?.lastSeenAt ?? firstSession?.createdAt ?? push?.updatedAt ?? now;
+    var firstSeenAt =
+        cached?.firstSeenAt ??
+        firstSession?.createdAt ??
+        push?.updatedAt ??
+        now;
     for (final session in sessions) {
       if (session.lastSeenAt.isAfter(lastSeenAt)) {
         lastSeenAt = session.lastSeenAt;
@@ -1581,6 +1864,28 @@ final class ApiServer {
       'online': sessions.any((session) => !session.isExpiredAt(now)),
       'sessionCount': sessions.length,
       'current': sessions.any((session) => session.id == currentSessionId),
+      // null — push-настройки устройства ещё не заводились. Клиент тогда не
+      // показывает политику и не притворяется, что токен есть.
+      'push': _devicePushJson(push),
+    };
+  }
+
+  /// Снимок адресных push-настроек устройства без самого токена.
+  Map<String, Object?>? _devicePushJson(DevicePushRegistration? registration) {
+    if (registration == null) return null;
+    return {
+      'policy': registration.policy.wireName,
+      'hasToken': registration.hasToken,
+      'revision': registration.revision,
+      'platform': registration.platform,
+      'tokenUpdatedAt': registration.tokenUpdatedAt?.toUtc().toIso8601String(),
+      'revokedAt': registration.revokedAt?.toUtc().toIso8601String(),
+      'quietHours': {
+        'enabled': registration.quietHours.enabled,
+        'startMinutes': registration.quietHours.startMinutes,
+        'endMinutes': registration.quietHours.endMinutes,
+        'utcOffsetMinutes': registration.quietHours.utcOffsetMinutes,
+      },
     };
   }
 

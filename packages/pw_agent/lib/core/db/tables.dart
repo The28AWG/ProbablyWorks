@@ -331,6 +331,53 @@ class ClientDevices extends Table {
   Set<Column<Object>> get primaryKey => {clientId};
 }
 
+/// Push-настройки устройства: политика, тихие часы и факт наличия токена.
+///
+/// Сессии остаются runtime-состоянием, а адресность уведомлений должна
+/// переживать перезапуск: иначе после каждого старта телефон снова получал бы
+/// всё, а планшет — лишнее. Сам токен в таблице не лежит: он в
+/// [SecretStore], а здесь только время его регистрации и отзыва.
+@DataClassName('DevicePushRegistrationRow')
+class DevicePushRegistrations extends Table {
+  /// `clientId` установки или запасной `deviceId` старого клиента.
+  TextColumn get clientId => text()();
+
+  /// `all`, `decisions` или `off` — что устройство хочет получать.
+  TextColumn get policy => text().withDefault(const Constant('all'))();
+
+  BoolColumn get quietHoursEnabled =>
+      boolean().withDefault(const Constant(false))();
+
+  /// Начало тихого окна в локальном времени устройства, минуты от полуночи.
+  IntColumn get quietStartMinutes =>
+      integer().withDefault(const Constant(22 * 60))();
+
+  /// Конец тихого окна в локальном времени устройства, минуты от полуночи.
+  IntColumn get quietEndMinutes =>
+      integer().withDefault(const Constant(8 * 60))();
+
+  /// Смещение локального времени устройства от UTC в минутах.
+  IntColumn get utcOffsetMinutes => integer().withDefault(const Constant(0))();
+
+  /// Ревизия формы для защиты от устаревших окон.
+  IntColumn get revision => integer().withDefault(const Constant(0))();
+
+  /// Платформа, с которой регистрировали токен.
+  TextColumn get platform => text().withDefault(const Constant(''))();
+
+  /// Когда токен зарегистрировали или заменили.
+  DateTimeColumn get tokenUpdatedAt => dateTime().nullable()();
+
+  /// Когда токен отозвали. Новый токен снимает отметку.
+  DateTimeColumn get revokedAt => dateTime().nullable()();
+
+  /// Когда запись последний раз менялась.
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {clientId};
+}
+
 @DataClassName('MessageRow')
 @TableIndex(
   name: 'messages_chat_client_message_id',

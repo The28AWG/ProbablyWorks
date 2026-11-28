@@ -1,3 +1,5 @@
+import 'package:pw_agent/agent/domain/device_push.dart';
+
 /// Видимость приложения на клиенте в момент heartbeat.
 ///
 /// `foreground` — окно на экране, `background` — приложение свёрнуто или
@@ -224,6 +226,7 @@ final class ClientDeviceView {
     this.online = false,
     this.sessionCount = 0,
     this.current = false,
+    this.push,
   });
 
   /// `clientId` установки или запасной `deviceId` старого клиента.
@@ -246,6 +249,11 @@ final class ClientDeviceView {
 
   /// Это устройство текущего экрана.
   final bool current;
+
+  /// Адресные push-настройки устройства. `null` — старый сервер или запись
+  /// ещё не заводилась; тогда раздел настроек показывает значения по
+  /// умолчанию, но не обещает, что токен уже есть.
+  final DevicePushRegistration? push;
 
   /// Подпись устройства: имя пользователя или приложение и платформа.
   ///

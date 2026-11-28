@@ -133,7 +133,11 @@ final class PushService {
 
   /// Проверяет доставку тестового уведомления. Без настроек ничего не делает
   /// и возвращает понятную ошибку.
-  Future<void> test() async {
+  ///
+  /// [deviceTokens] адресуют тест одному устройству. Пустой список означает,
+  /// что доставлять некуда: это не повод отправлять общий push, иначе тест
+  /// телефона всплыл бы на всех устройствах.
+  Future<void> test({Iterable<String>? deviceTokens}) async {
     final settings = await load();
     if (!settings.configured) {
       throw const AgentApiException(
@@ -142,7 +146,22 @@ final class PushService {
         'configure push relay URL and token first',
       );
     }
-    await _send(settings, kind: AgentNoticeKind.turnFinished, title: 'Test');
+    // Проверяем уже очищенный список: строка из одних пробелов тоже не адрес,
+    // и молча «успешный» тест без запроса ввёл бы в заблуждение.
+    final tokens = _wireTokens(deviceTokens);
+    if (tokens != null && tokens.isEmpty) {
+      throw const AgentApiException(
+        409,
+        'device_push_not_configured',
+        'device push token is not registered',
+      );
+    }
+    await _send(
+      settings,
+      kind: AgentNoticeKind.turnFinished,
+      title: 'Test',
+      deviceTokens: tokens,
+    );
   }
 
   /// Отправляет уведомление, если push настроен. Ошибки не ломают ход агента.
@@ -151,6 +170,12 @@ final class PushService {
   /// обновляет уже показанное уведомление, а [cancel] убирает его. [groupKey]
   /// объединяет карточки одного чата и типа в одну группу, `collapseKey`
   /// оставляет в группе одну строку на карточку при повторной доставке.
+  ///
+  /// [deviceTokens] делают доставку адресной: relay получает только токены
+  /// выбранных устройств и не решает сам, кого будить. `null` сохраняет
+  /// прежний общий режим для старых клиентов без реестра устройств. Пустой
+  /// список означает, что после политик и тихих часов не осталось ни одного
+  /// получателя, и запрос не отправляется вовсе.
   Future<void> notify({
     required AgentNoticeKind kind,
     required String chatTitle,
@@ -160,9 +185,14 @@ final class PushService {
     String? approvalId,
     String? questionId,
     String? noticeId,
+    Iterable<String>? deviceTokens,
   }) async {
     final settings = await load();
     if (!settings.configured) return;
+    // Адресаты очищаются здесь, а не в `_send`: список из одних пробелов тоже
+    // означает «получателей нет», и запрос не нужен.
+    final tokens = _wireTokens(deviceTokens);
+    if (tokens != null && tokens.isEmpty) return;
     try {
       await _send(
         settings,
@@ -174,6 +204,7 @@ final class PushService {
         approvalId: approvalId,
         questionId: questionId,
         noticeId: noticeId,
+        deviceTokens: tokens,
       );
     } on Object catch (error) {
       AppLog.root.warning('push delivery failed', error);
@@ -186,11 +217,28 @@ final class PushService {
   /// могли закрыть на другом устройстве, и relay должен снять ровно ту строку,
   /// которую показал. Ошибка отмены не ломает ход агента: устаревшее
   /// уведомление просто останется до следующего действия.
-  Future<void> cancel(String noticeId, {String? profileId}) async {
+  ///
+  /// [deviceTokens] рассылают отмену всем устройствам с активным токеном:
+  /// карточка могла быть доставлена на несколько устройств, а неизвестный
+  /// `noticeId` на устройстве без уведомления ничего не делает.
+  Future<void> cancel(
+    String noticeId, {
+    String? profileId,
+    Iterable<String>? deviceTokens,
+  }) async {
     final settings = await load();
     if (!settings.configured) return;
+    // У отмены та же логика, что у доставки: очищенный пустой список —
+    // «снимать не с кого», и запрос в relay не нужен.
+    final tokens = _wireTokens(deviceTokens);
+    if (tokens != null && tokens.isEmpty) return;
     try {
-      await _sendCancel(settings, noticeId: noticeId, profileId: profileId);
+      await _sendCancel(
+        settings,
+        noticeId: noticeId,
+        profileId: profileId,
+        deviceTokens: tokens,
+      );
     } on Object catch (error) {
       AppLog.root.warning('push cancel failed', error);
     }
@@ -226,6 +274,7 @@ final class PushService {
     String? approvalId,
     String? questionId,
     String? noticeId,
+    List<String>? deviceTokens,
   }) async {
     final token = await _readToken();
     final groupKey = agentNoticeGroupKey(
@@ -233,7 +282,7 @@ final class PushService {
       scope: profileId,
       chatId: chatId,
     );
-    final request = _request(settings, token, {
+    final payload = <String, Object?>{
       'event': kind.name,
       // Бейдж на устройстве-получателе должен совпасть с открытыми окнами,
       // поэтому сумму считает агент. null — счётчика нет (узкая сборка или
@@ -258,8 +307,29 @@ final class PushService {
       'actions': _actionsOf(kind),
       'replyInput': kind == AgentNoticeKind.questionAsked,
       'sentAt': DateTime.now().toUtc().toIso8601String(),
-    });
-    await _deliver(request);
+    };
+    // Список уже очищен вызывающей стороной. Пустой массив не уходит: для
+    // relay он означал бы «доставлять некому», а отсутствие ключа — общий
+    // режим.
+    if (deviceTokens != null && deviceTokens.isNotEmpty) {
+      payload['deviceTokens'] = deviceTokens;
+    }
+    await _deliver(_request(settings, token, payload));
+  }
+
+  /// Приводит адресатов к стабильному виду и убирает повторы.
+  ///
+  /// Возвращает `null`, если адресности нет: тогда `deviceTokens` не попадает
+  /// в payload вовсе, и старый relay не увидит пустой список, решив, что
+  /// доставлять некому. Пустой `List` означает, что адресность была, но после
+  /// очистки не осталось ни одного адресата; вызывающая сторона такой список
+  /// не отправляет, а в payload он не попадает.
+  static List<String>? _wireTokens(Iterable<String>? tokens) {
+    if (tokens == null) return null;
+    return {
+      for (final token in tokens)
+        if (token.trim().isNotEmpty) token.trim(),
+    }.toList()..sort();
   }
 
   /// Отправляет отмену отдельным событием `cancel`.
@@ -271,16 +341,19 @@ final class PushService {
     PushSettings settings, {
     required String noticeId,
     String? profileId,
+    List<String>? deviceTokens,
   }) async {
     final token = await _readToken();
-    await _deliver(
-      _request(settings, token, {
-        'event': 'cancel',
-        'noticeId': noticeId,
-        'profileId': profileId,
-        'sentAt': DateTime.now().toUtc().toIso8601String(),
-      }),
-    );
+    final payload = <String, Object?>{
+      'event': 'cancel',
+      'noticeId': noticeId,
+      'profileId': profileId,
+      'sentAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    if (deviceTokens != null && deviceTokens.isNotEmpty) {
+      payload['deviceTokens'] = deviceTokens;
+    }
+    await _deliver(_request(settings, token, payload));
   }
 
   Future<String> _readToken() async {

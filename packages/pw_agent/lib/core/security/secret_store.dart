@@ -40,6 +40,12 @@ const apiTokenKey = 'api.token';
 /// файл. Поэтому он живёт отдельно от `provider.<id>.apiKey`.
 const huggingFaceTokenKey = 'huggingface.token';
 
+/// Push-токен одного устройства.
+///
+/// Токен — не API-токен и не даёт доступа к агенту, но он адресует доставку,
+/// поэтому хранится в защищённом хранилище рядом с остальными секретами.
+String devicePushTokenKey(String deviceId) => 'push.device.$deviceId';
+
 String hostPasswordKey(String hostId) => 'host.$hostId.password';
 String hostPassphraseKey(String hostId) => 'host.$hostId.passphrase';
 
