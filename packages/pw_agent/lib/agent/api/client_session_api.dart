@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 
 /// Видимость приложения на клиенте в момент heartbeat.
@@ -47,6 +48,7 @@ final class ClientSessionView {
     this.activeChatAtEnd = true,
     this.active = false,
     this.attention = true,
+    this.capabilities,
   });
 
   final String id;
@@ -107,6 +109,10 @@ final class ClientSessionView {
   /// приходил на все устройства сразу. Для старого сервера значение `true` у
   /// всех сессий сохраняет прежнее поведение.
   final bool attention;
+
+  /// Манифест возможностей из рукопожатия. `null` — старый клиент или сервер
+  /// без поля. Это описание интерфейса, а не доверие устройства.
+  final DeviceCapabilities? capabilities;
 
   /// Ключ группировки вкладок и окон в одно устройство.
   ///
@@ -227,6 +233,7 @@ final class ClientDeviceView {
     this.sessionCount = 0,
     this.current = false,
     this.push,
+    this.capabilities,
   });
 
   /// `clientId` установки или запасной `deviceId` старого клиента.
@@ -254,6 +261,11 @@ final class ClientDeviceView {
   /// ещё не заводилась; тогда раздел настроек показывает значения по
   /// умолчанию, но не обещает, что токен уже есть.
   final DevicePushRegistration? push;
+
+  /// Последний известный манифест возможностей устройства.
+  ///
+  /// `null` — старый клиент, запись до появления манифеста или старый сервер.
+  final DeviceCapabilities? capabilities;
 
   /// Подпись устройства: имя пользователя или приложение и платформа.
   ///

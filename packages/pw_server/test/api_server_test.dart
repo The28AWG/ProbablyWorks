@@ -25,6 +25,7 @@ import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -2814,6 +2815,391 @@ void main() {
       );
     });
 
+    test('handshake keeps the manifests of different devices', () async {
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'phone-install',
+          'x-client-platform': 'android',
+        },
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(
+            approvalActions: true,
+            maxPayload: 4096,
+          ).toJson(),
+        },
+      );
+      expect(status, HttpStatus.ok);
+      final handshake = jsonDecode(body) as Map;
+      expect(handshake['capabilities'], {
+        'diffView': false,
+        'terminal': false,
+        'camera': false,
+        'voice': false,
+        'approvalActions': true,
+        'readState': false,
+        'handoff': false,
+        'maxPayload': 4096,
+      });
+      expect(
+        deviceStore.devices['phone-install']?.capabilities?.maxPayload,
+        4096,
+      );
+      expect(
+        deviceStore.devices['phone-install']?.capabilities?.diffView,
+        isFalse,
+      );
+
+      final (listStatus, listBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/sessions',
+        token: _token,
+        session: sessionId,
+      );
+      expect(listStatus, HttpStatus.ok);
+      final sessions = (jsonDecode(listBody) as Map)['sessions'] as List;
+      final phone = sessions.cast<Map>().firstWhere(
+        (item) => item['clientId'] == 'phone-install',
+      );
+      expect((phone['capabilities'] as Map)['maxPayload'], 4096);
+      expect((phone['capabilities'] as Map)['diffView'], isFalse);
+    });
+
+    test('a manifest without approval actions cannot approve', () async {
+      final (handshakeStatus, handshakeBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'kiosk-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities().toJson(),
+        },
+      );
+      expect(handshakeStatus, HttpStatus.ok);
+      final limited = (jsonDecode(handshakeBody) as Map)['sessionId'] as String;
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a1/decision',
+        token: _token,
+        session: limited,
+        body: {'action': 'allowOnce'},
+      );
+
+      expect(status, HttpStatus.forbidden);
+      final error = (jsonDecode(body) as Map)['error'] as Map;
+      expect(error['code'], 'capability_not_supported');
+      expect(backend.decisions, isEmpty);
+    });
+
+    test('a manifest without diff view keeps diff out of SSE', () async {
+      final (handshakeStatus, handshakeBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'phone-sse-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(approvalActions: true)
+              .toJson(),
+        },
+      );
+      expect(handshakeStatus, HttpStatus.ok);
+      final limited = (jsonDecode(handshakeBody) as Map)['sessionId'] as String;
+
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events?chatId=c1'),
+      );
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+        ..set('x-client-session', limited);
+      final response = await request.close();
+      final lines = StreamIterator(
+        response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-diff',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'ask',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+      );
+      Map<String, dynamic>? approval;
+      while (await lines.moveNext()) {
+        if (!lines.current.startsWith('data:')) continue;
+        final data = jsonDecode(
+          lines.current.replaceFirst('data:', '').trim(),
+        ) as Map<String, dynamic>;
+        if (data['id'] == 'a-diff') {
+          approval = data;
+          break;
+        }
+      }
+      await lines.cancel();
+      expect(approval, isNotNull);
+      expect(approval!.containsKey('diff'), isFalse);
+      expect(approval['summary'], 'file.txt');
+    });
+
+    test(
+      'a manifest without diff view strips diff from REST snapshots',
+      () async {
+        final (handshakeStatus, handshakeBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'phone-rest-install'},
+          body: {
+            'protocol': 1,
+            'capabilities': const DeviceCapabilities(approvalActions: true)
+                .toJson(),
+          },
+        );
+        expect(handshakeStatus, HttpStatus.ok);
+        final limited =
+            (jsonDecode(handshakeBody) as Map)['sessionId'] as String;
+
+        final attention = AttentionSnapshot(
+          revision: 1,
+          items: [
+            ChatAttention(
+              chatId: 'c1',
+              hostId: 'local',
+              title: 'Test chat',
+              reasons: const {ChatAttentionReason.approval},
+              approvals: const [
+                ApprovalRequest(
+                  id: 'a-inbox-diff',
+                  chatId: 'c1',
+                  toolName: 'write_file',
+                  summary: 'inbox.txt',
+                  reason: 'ask',
+                  diff: '@@ -1 +1 @@\n-old\n+new',
+                ),
+              ],
+              questions: const [],
+              editFileChanges: const [],
+              unreadCount: 0,
+              lastReadSeq: 0,
+              lastMessageSeq: 0,
+              running: false,
+              updatedAt: DateTime.utc(2026, 11, 24, 12),
+            ),
+          ],
+        );
+        backend.attentionValue = attention;
+
+        // Старый клиент без манифеста по-прежнему получает diff целиком.
+        final (legacyChatStatus, legacyChatBody) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/chats/c1',
+          token: _token,
+          session: sessionId,
+        );
+        expect(legacyChatStatus, HttpStatus.ok);
+        final legacyChatApproval =
+            (((jsonDecode(legacyChatBody) as Map)['approvals'] as List).single
+                as Map);
+        expect(legacyChatApproval.containsKey('diff'), isTrue);
+
+        // Явный манифест без diffView убирает diff и из снимка чата, и из
+        // входящих: оба маршрута сериализуют те же карточки, что и SSE.
+        final (chatStatus, chatBody) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/chats/c1',
+          token: _token,
+          session: limited,
+        );
+        expect(chatStatus, HttpStatus.ok);
+        final chatApproval =
+            (((jsonDecode(chatBody) as Map)['approvals'] as List).single
+                as Map);
+        expect(chatApproval.containsKey('diff'), isFalse);
+
+        final (attentionStatus, attentionBody) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/attention',
+          token: _token,
+          session: limited,
+        );
+        expect(attentionStatus, HttpStatus.ok);
+        final attentionApproval =
+            ((((jsonDecode(attentionBody) as Map)['items'] as List).single
+                            as Map)['approvals']
+                        as List)
+                    .single
+                as Map;
+        expect(attentionApproval.containsKey('diff'), isFalse);
+        expect(attentionApproval['summary'], 'inbox.txt');
+      },
+    );
+
+    test('a manifest without diff view strips diff from inbox SSE', () async {
+      final (handshakeStatus, handshakeBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'phone-inbox-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(approvalActions: true)
+              .toJson(),
+        },
+      );
+      expect(handshakeStatus, HttpStatus.ok);
+      final limited = (jsonDecode(handshakeBody) as Map)['sessionId'] as String;
+
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events'),
+      );
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+        ..set('x-client-session', limited);
+      final response = await request.close();
+      final lines = StreamIterator(
+        response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+
+      backend.emitAttention(
+        AttentionSnapshot(
+          revision: 2,
+          items: [
+            ChatAttention(
+              chatId: 'c1',
+              hostId: 'local',
+              title: 'Test chat',
+              reasons: const {ChatAttentionReason.approval},
+              approvals: const [
+                ApprovalRequest(
+                  id: 'a-inbox-sse-diff',
+                  chatId: 'c1',
+                  toolName: 'write_file',
+                  summary: 'sse.txt',
+                  reason: 'ask',
+                  diff: '@@ -1 +1 @@\n-old\n+new',
+                ),
+              ],
+              questions: const [],
+              editFileChanges: const [],
+              unreadCount: 0,
+              lastReadSeq: 0,
+              lastMessageSeq: 0,
+              running: false,
+              updatedAt: DateTime.utc(2026, 11, 24, 12),
+            ),
+          ],
+        ),
+      );
+
+      String? event;
+      Map<String, dynamic>? approval;
+      while (await lines.moveNext()) {
+        if (lines.current.startsWith('event:')) {
+          event = lines.current;
+          continue;
+        }
+        if (!lines.current.startsWith('data:')) continue;
+        final data = jsonDecode(
+          lines.current.replaceFirst('data:', '').trim(),
+        ) as Map<String, dynamic>;
+        if (event != 'event: chatStatusChanged') continue;
+        final items = data['items'] as List;
+        approval =
+            ((items.single as Map)['approvals'] as List).single
+                as Map<String, dynamic>;
+        break;
+      }
+      await lines.cancel();
+      expect(approval, isNotNull);
+      expect(approval!.containsKey('diff'), isFalse);
+      expect(approval['summary'], 'sse.txt');
+    });
+
+    test('device snapshot uses the freshest session manifest', () async {
+      final (firstStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'dual-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(approvalActions: true)
+              .toJson(),
+        },
+      );
+      expect(firstStatus, HttpStatus.ok);
+
+      sessionNow = sessionNow.add(const Duration(seconds: 30));
+      final (secondStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'dual-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(
+            approvalActions: true,
+            diffView: true,
+          ).toJson(),
+        },
+      );
+      expect(secondStatus, HttpStatus.ok);
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices',
+        token: _token,
+        session: sessionId,
+      );
+      expect(status, HttpStatus.ok);
+      final device = ((jsonDecode(body) as Map)['devices'] as List)
+          .cast<Map>()
+          .firstWhere((item) => item['id'] == 'dual-install');
+      expect((device['capabilities'] as Map)['diffView'], isTrue);
+    });
+
     test('previous session id is reused only with its secret', () async {
       final (withoutSecretStatus, withoutSecretBody) = await _request(
         client,
@@ -3976,6 +4362,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
     required String app,
     required String appVersion,
     required DateTime lastSeenAt,
+    DeviceCapabilities? capabilities,
   }) async {
     final existing = devices[id];
     final fallback = ClientDevice.fallbackName(app: app, platform: platform);
@@ -4001,6 +4388,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       lastSeenAt: existing != null && existing.lastSeenAt.isAfter(lastSeenAt)
           ? existing.lastSeenAt
           : lastSeenAt,
+      capabilities: capabilities ?? existing?.capabilities,
     );
     devices[id] = device;
     return device;
@@ -4019,6 +4407,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       appVersion: existing.appVersion,
       firstSeenAt: existing.firstSeenAt,
       lastSeenAt: existing.lastSeenAt,
+      capabilities: existing.capabilities,
     );
     devices[id] = renamed;
     return renamed;
@@ -4037,6 +4426,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       appVersion: existing.appVersion,
       firstSeenAt: existing.firstSeenAt,
       lastSeenAt: lastSeenAt,
+      capabilities: existing.capabilities,
     );
   }
 }
@@ -4466,6 +4856,7 @@ final class _FakeBackend
       toolName: 'run_command',
       summary: 'ls',
       reason: 'ask',
+      diff: '@@ -1 +1 @@\n-old\n+new',
     ),
   ];
 

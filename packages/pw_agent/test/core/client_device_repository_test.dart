@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/core/data/client_device_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
 import 'package:pw_agent/core/db/db_connection.dart';
@@ -52,6 +53,36 @@ void main() {
     );
 
     expect(device.name, 'ProbablyWorks · linux');
+  });
+
+  test('keeps the manifest and does not erase it for an old client', () async {
+    const manifest = DeviceCapabilities(
+      approvalActions: true,
+      maxPayload: 4096,
+    );
+    await repository.recordSeen(
+      id: 'phone',
+      name: 'Phone',
+      platform: 'android',
+      app: 'ProbablyWorks',
+      appVersion: '2.0.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 10),
+      capabilities: manifest,
+    );
+    expect((await repository.list()).single.capabilities, manifest);
+
+    // Старый клиент не присылает поле: последний известный манифест остаётся,
+    // иначе push потерял бы сведения о возможностях после отката версии.
+    final after = await repository.recordSeen(
+      id: 'phone',
+      name: 'Phone',
+      platform: 'android',
+      app: 'ProbablyWorks',
+      appVersion: '1.9.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 12),
+    );
+    expect(after.capabilities?.encode(), manifest.encode());
+    expect((await repository.list()).single.capabilities?.maxPayload, 4096);
   });
 
   test('a custom name survives a later handshake', () async {

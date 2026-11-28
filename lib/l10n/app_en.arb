@@ -713,6 +713,10 @@
   "@approvalAllowAllOnce": {
     "description": "Bulk action that approves every visible approval card once."
   },
+  "approvalDeviceUnsupported": "This device cannot approve. Continue on a device that can show approval actions.",
+  "@approvalDeviceUnsupported": {
+    "description": "Shown instead of approval buttons when the device manifest has approvalActions=false."
+  },
   "questionTitle": "The agent asks",
   "@questionTitle": {
     "description": "Title of the card in which the agent asks the user a question."

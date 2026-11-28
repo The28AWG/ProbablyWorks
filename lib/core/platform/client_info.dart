@@ -1,6 +1,7 @@
 import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 
 /// Сведения о клиенте, которые уходят в HTTP-заголовках удалённого API.
 ///
@@ -13,6 +14,7 @@ final class ClientInfo {
     required this.buildNumber,
     this.clientId,
     this.deviceName = '',
+    this.capabilities = DeviceCapabilities.desktop,
   });
 
   factory ClientInfo.fromPackageInfo(
@@ -25,13 +27,17 @@ final class ClientInfo {
     buildNumber: _safe(info.buildNumber, fallback: fallbackBuildNumber),
     clientId: _safeId(clientId),
     deviceName: _safeName(deviceName),
+    capabilities: platformCapabilities(),
   );
 
   /// Запасной вариант, если платформа не отдала PackageInfo.
-  const ClientInfo.fallback({this.clientId, this.deviceName = ''})
-    : packageName = fallbackPackageName,
-      version = fallbackVersion,
-      buildNumber = fallbackBuildNumber;
+  const ClientInfo.fallback({
+    this.clientId,
+    this.deviceName = '',
+    this.capabilities = DeviceCapabilities.desktop,
+  }) : packageName = fallbackPackageName,
+       version = fallbackVersion,
+       buildNumber = fallbackBuildNumber;
 
   /// Название приложения в заголовках и интерфейсе.
   ///
@@ -59,6 +65,27 @@ final class ClientInfo {
   /// живёт на агенте и важнее заголовка. Заголовок нужен только для первого
   /// появления и для клиентов, которые ещё не умеют переименование.
   final String deviceName;
+
+  /// Манифест возможностей, который уходит в рукопожатии.
+  ///
+  /// Это описание интерфейса, а не доверие: сервер использует его только для
+  /// того, чтобы не присылать телефону diff и действия, которых тот не
+  /// показывает.
+  final DeviceCapabilities capabilities;
+
+  /// Возможности текущей платформы.
+  ///
+  /// Телефон получает компактный манифест без diff и терминала: сервер не
+  /// тратит его трафик на то, чего экран не покажет. Браузер и desktop
+  /// сохраняют полный diff; терминал есть только там, где приложение умеет
+  /// открыть локальный PTY.
+  static DeviceCapabilities platformCapabilities() {
+    if (kIsWeb) return DeviceCapabilities.web;
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.android || TargetPlatform.iOS => DeviceCapabilities.mobile,
+      _ => DeviceCapabilities.desktop,
+    };
+  }
 
   Map<String, String> get headers => {
     'x-client-app': appName,

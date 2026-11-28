@@ -25,6 +25,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -86,6 +87,7 @@ class RemoteAgentApi
     required this.token,
     http.Client? client,
     this.clientHeaders = const {},
+    this.capabilities,
     this.timeout = const Duration(seconds: 30),
     this.reconnectBaseDelay = const Duration(seconds: 3),
     this.reconnectMaxDelay = const Duration(seconds: 60),
@@ -117,6 +119,14 @@ class RemoteAgentApi
 
   /// Заголовки с информацией о клиенте: приложение, версия, сборка, платформа.
   final Map<String, String> clientHeaders;
+
+  /// Манифест возможностей, который уходит в рукопожатии.
+  ///
+  /// `null` — старый клиент без манифеста: сервер сохраняет для него полный
+  /// diff и все действия. Новый клиент объявляет поверхности, которые реально
+  /// показывает, чтобы не получать лишнее.
+  final DeviceCapabilities? capabilities;
+
   final Duration timeout;
 
   /// Начальная и максимальная пауза перед повторным открытием SSE.
@@ -2333,6 +2343,7 @@ class RemoteAgentApi
         'protocol': 1,
         'previousSessionId': ?previous,
         'previousSessionSecret': ?previousSecret,
+        if (capabilities != null) 'capabilities': capabilities!.toJson(),
       },
       session: null,
     );
@@ -3332,6 +3343,7 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
     activeChatAtEnd: item['activeChatAtEnd'] != false,
     online: item['online'] != false,
     current: item['current'] == true,
+    capabilities: DeviceCapabilities.fromJson(item['capabilities']),
   );
 }
 
@@ -3354,6 +3366,7 @@ ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
       item['push'],
       deviceId: '${item['id'] ?? ''}',
     ),
+    capabilities: DeviceCapabilities.fromJson(item['capabilities']),
   );
 }
 
@@ -3379,6 +3392,7 @@ bool _sameClientDevices(
         a.online != b.online ||
         a.sessionCount != b.sessionCount ||
         a.current != b.current ||
+        a.capabilities != b.capabilities ||
         !_sameDevicePush(a.push, b.push)) {
       return false;
     }

@@ -50,6 +50,7 @@ class ChatState extends Equatable {
     this.messageEditsId = 0,
     this.unsaved = false,
     this.chatDeleted = false,
+    this.capabilities = DeviceCapabilities.legacy,
   });
 
   final String? chatId;
@@ -93,6 +94,13 @@ class ChatState extends Equatable {
   final List<ApprovalRequest> approvals;
   final List<UserQuestion> questions;
   final List<EditFileChangesRequest> editFileChanges;
+
+  /// Возможности текущего устройства.
+  ///
+  /// Док скрывает diff и действия, которых нет на экране. Это не проверка
+  /// прав: сервер отдельно отклоняет approve с устройства без
+  /// `approvalActions`.
+  final DeviceCapabilities capabilities;
 
   /// Конфликт черновика или правок, который ждёт решения пользователя.
   final DraftConflict? draftConflict;
@@ -312,6 +320,7 @@ class ChatState extends Equatable {
     int? messageEditsId,
     bool? unsaved,
     bool? chatDeleted,
+    DeviceCapabilities? capabilities,
   }) => ChatState(
     chatId: chatId ?? this.chatId,
     chat: chat ?? this.chat,
@@ -369,6 +378,7 @@ class ChatState extends Equatable {
     messageEditsId: messageEditsId ?? this.messageEditsId,
     unsaved: unsaved ?? this.unsaved,
     chatDeleted: chatDeleted ?? this.chatDeleted,
+    capabilities: capabilities ?? this.capabilities,
   );
 
   @override
@@ -387,6 +397,7 @@ class ChatState extends Equatable {
     approvals,
     questions,
     editFileChanges,
+    capabilities,
     draftConflict,
     clientSessions,
     otherSessions,

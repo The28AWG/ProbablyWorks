@@ -324,6 +324,13 @@ class ClientDevices extends Table {
   TextColumn get app => text().withDefault(const Constant(''))();
   TextColumn get appVersion => text().withDefault(const Constant(''))();
 
+  /// Последний манифест возможностей устройства в JSON.
+  ///
+  /// Пустая строка — старый клиент или запись до появления манифеста. Это
+  /// описание интерфейса, а не граница доступа; оно нужно, чтобы адресный push
+  /// не отправлял телефону действия и объём, которых тот не показывает.
+  TextColumn get capabilities => text().withDefault(const Constant(''))();
+
   DateTimeColumn get firstSeenAt => dateTime()();
   DateTimeColumn get lastSeenAt => dateTime()();
 

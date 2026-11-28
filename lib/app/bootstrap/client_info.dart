@@ -24,7 +24,11 @@ Future<ClientInfo> loadClientInfo({ClientSettings? settings}) async {
     );
   } on Object catch (error) {
     AppLog.root.warning('cannot read package info', error);
-    return ClientInfo.fallback(clientId: clientId, deviceName: deviceName);
+    return ClientInfo.fallback(
+      clientId: clientId,
+      deviceName: deviceName,
+      capabilities: ClientInfo.platformCapabilities(),
+    );
   }
 }
 

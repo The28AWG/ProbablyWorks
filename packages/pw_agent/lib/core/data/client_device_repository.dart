@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:injectable/injectable.dart';
 import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/core/db/app_database.dart';
 
 /// Реестр устройств поверх SQLite.
@@ -39,6 +40,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     required String app,
     required String appVersion,
     required DateTime lastSeenAt,
+    DeviceCapabilities? capabilities,
   }) {
     final key = id.trim();
     if (key.isEmpty) {
@@ -77,6 +79,11 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         final row? when row.lastSeenAt.isAfter(lastSeenAt) => row.lastSeenAt,
         _ => lastSeenAt,
       };
+      // Старый клиент не присылает манифест: не стираем последний известный.
+      // Иначе откат приложения на старую версию отнял бы у push сведения о
+      // возможностях устройства до следующего обновления.
+      final nextCapabilities =
+          capabilities?.encode() ?? existing?.capabilities ?? '';
       if (existing == null) {
         await _db
             .into(table)
@@ -87,6 +94,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
                 platform: Value(nextPlatform),
                 app: Value(nextApp),
                 appVersion: Value(nextVersion),
+                capabilities: Value(nextCapabilities),
                 firstSeenAt: lastSeenAt,
                 lastSeenAt: nextLastSeen,
               ),
@@ -100,6 +108,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
             platform: Value(nextPlatform),
             app: Value(nextApp),
             appVersion: Value(nextVersion),
+            capabilities: Value(nextCapabilities),
             lastSeenAt: Value(nextLastSeen),
           ),
         );
@@ -113,6 +122,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         appVersion: nextVersion,
         firstSeenAt: existing?.firstSeenAt ?? lastSeenAt,
         lastSeenAt: nextLastSeen,
+        capabilities: DeviceCapabilities.fromEncoded(nextCapabilities),
       );
     });
   }
@@ -147,6 +157,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         appVersion: existing.appVersion,
         firstSeenAt: existing.firstSeenAt,
         lastSeenAt: existing.lastSeenAt,
+        capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
       );
     });
   }
@@ -176,5 +187,6 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     appVersion: row.appVersion,
     firstSeenAt: row.firstSeenAt,
     lastSeenAt: row.lastSeenAt,
+    capabilities: DeviceCapabilities.fromEncoded(row.capabilities),
   );
 }

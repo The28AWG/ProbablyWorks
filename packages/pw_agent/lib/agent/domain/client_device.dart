@@ -1,4 +1,5 @@
 import 'package:characters/characters.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 
 /// Долгоживущая запись устройства, известного агенту.
 ///
@@ -17,6 +18,7 @@ final class ClientDevice {
     required this.firstSeenAt,
     required this.lastSeenAt,
     this.nameCustom = false,
+    this.capabilities,
   });
 
   /// `clientId` установки или запасной `deviceId`.
@@ -39,7 +41,18 @@ final class ClientDevice {
   /// максимум из этой отметки и живых сессий.
   final DateTime lastSeenAt;
 
+  /// Последний присланный манифест возможностей.
+  ///
+  /// `null` — старый клиент или запись, созданная до появления манифеста.
+  /// Хранится, чтобы адресный push учитывал возможности даже тогда, когда у
+  /// устройства нет живой сессии. Это описание интерфейса, а не доверие.
+  final DeviceCapabilities? capabilities;
+
   /// Копия записи с изменёнными полями.
+  ///
+  /// [capabilities] нельзя сбросить в `null`: манифест обновляется только
+  /// новым рукопожатием, а старый клиент не должен стирать последний известный
+  /// набор.
   ClientDevice copyWith({
     String? id,
     String? name,
@@ -49,6 +62,7 @@ final class ClientDevice {
     String? appVersion,
     DateTime? firstSeenAt,
     DateTime? lastSeenAt,
+    DeviceCapabilities? capabilities,
   }) => ClientDevice(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -58,6 +72,7 @@ final class ClientDevice {
     appVersion: appVersion ?? this.appVersion,
     firstSeenAt: firstSeenAt ?? this.firstSeenAt,
     lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+    capabilities: capabilities ?? this.capabilities,
   );
 
   /// Предел длины имени. Ограничение защищает заголовки, журнал и интерфейс

@@ -183,10 +183,12 @@ Future<bool> _bootstrapDaemon(
     ..registerSingleton<LiveOutputBus>(LiveOutputBus())
     ..registerSingleton<HostKeyConfirmations>(HostKeyConfirmations())
     ..registerSingleton<ChatDraftStore>(ChatDraftStore.unbound());
+  final clientInfo = getIt<ClientInfo>();
   final remote = RemoteAgentApi(
     baseUri: Uri.parse('http://127.0.0.1:${daemon.port}'),
     token: daemon.token,
-    clientHeaders: getIt<ClientInfo>().headers,
+    clientHeaders: clientInfo.headers,
+    capabilities: clientInfo.capabilities,
   )..startEvents();
   getIt<LocalAgentApisProvider>().set(
     LocalAgentApis(

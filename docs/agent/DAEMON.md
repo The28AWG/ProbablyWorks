@@ -196,13 +196,41 @@ POST /api/v1/client/handshake
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"protocol": 1, "previousSessionId": "...", "previousSessionSecret": "..."}
+{
+  "protocol": 1,
+  "previousSessionId": "...",
+  "previousSessionSecret": "...",
+  "capabilities": {
+    "diffView": true,
+    "terminal": true,
+    "camera": false,
+    "voice": false,
+    "approvalActions": true,
+    "readState": false,
+    "handoff": false,
+    "maxPayload": 0
+  }
+}
 ```
 
 Ответ содержит `sessionId`, `resumeSecret`, `instanceId`, отпечаток
 `deviceId`, стабильный `clientId`, `deviceName`, срок `expiresAt`, интервал
-heartbeat и текущую `presenceRevision`. Дальше клиент передаёт
-`X-Client-Session: <sessionId>` на всех запросах, включая SSE.
+heartbeat, текущую `presenceRevision` и принятый `capabilities`. Дальше клиент
+передаёт `X-Client-Session: <sessionId>` на всех запросах, включая SSE.
+
+`capabilities` — необязательный манифест возможностей устройства. Поле
+описывает интерфейс, а не доверие и не права: сервер использует его, чтобы не
+присылать телефону полный diff и кнопки, которых тот не показывает. Старый
+клиент поле не присылает, и сервер сохраняет прежнее поведение. Явно
+присланный объект читается строго: отсутствующее поле означает `false`,
+`maxPayload` — предел одного payload адресного push в байтах (`0` — без
+заявленного предела); сокращение payload под этот предел best-effort.
+Сервер применяет манифест к адресному push (набор действий и необязательное
+описание), к SSE-событиям подтверждения и REST-снимкам чата и входящих (diff
+не отправляется без `diffView`) и к решению подтверждения: запрос от
+устройства с `approvalActions=false` получает `403 capability_not_supported`.
+Сервер хранит последний манифест в реестре устройства, поэтому адресный push
+учитывает его и без живой сессии.
 
 `X-Client-Name` — необязательная подсказка имени устройства. HTTP-заголовок
 не несёт произвольный Unicode, поэтому клиент кодирует имя как компонент URL
@@ -259,7 +287,8 @@ heartbeat и текущую `presenceRevision`. Дальше клиент пер
 - `GET /client/sessions` возвращает все клиентские сессии и помечает текущую;
   `id` и `currentSessionId` — короткие fingerprint, а `resumeSecret` в список
   не попадает. У сессии есть `visibility`, `lastInteractionAt`,
-  `activeChatAtEnd`, `active` (экран действительно активен) и `attention`
+  `activeChatAtEnd`, `active` (экран действительно активен), `capabilities`
+  (присланный манифест или `null` у старого клиента) и `attention`
   (именно это устройство должно показывать системные уведомления). `active`
   считается для каждого экрана отдельно, `attention` — для устройства:
   адресат выбирается по последнему взаимодействию, а при отсутствии активных —
@@ -278,8 +307,8 @@ heartbeat и текущую `presenceRevision`. Дальше клиент пер
   понятное имя вместо отпечатка приложения, а старый сервер это поле не
   присылает.
 - `GET /client/devices` возвращает постоянный реестр устройств: `id`, `name`,
-  `platform`, `app`, `version`, `firstSeenAt`, `lastSeenAt`, `online`,
-  `sessionCount` и `current`. В отличие от сессий устройство остаётся в списке
+  `platform`, `app`, `version`, `firstSeenAt`, `lastSeenAt`, `capabilities`,
+  `online`, `sessionCount` и `current`. В отличие от сессий устройство остаётся в списке
   после закрытия всех окон и перезапуска сервера. `PATCH /client/devices/{id}`
   принимает `{"name": "Рабочий Mac"}` и сохраняет имя: пробелы обрезаются,
   управляющие символы удаляются, пустое имя и строка длиннее 64 символов

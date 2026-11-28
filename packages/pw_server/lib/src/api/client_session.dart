@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_server/src/api/api_token.dart';
 
 /// Описание клиента, которое сервер получил из заголовков `X-Client-*`.
@@ -69,6 +70,7 @@ final class ClientSession {
     required this.createdAt,
     required this.lastSeenAt,
     required this.ttl,
+    this.capabilities,
   }) : deviceId = info.deviceId,
        clientId = info.clientId,
        clientApp = info.app,
@@ -106,6 +108,13 @@ final class ClientSession {
 
   /// Подсказка имени клиента из `X-Client-Name`.
   String clientName;
+
+  /// Манифест возможностей из рукопожатия.
+  ///
+  /// `null` — старый клиент, который не присылал манифест: для него сервер
+  /// сохраняет прежнее поведение и считает доступными все поверхности. Само
+  /// поле не даёт прав: это описание интерфейса, а не доверие устройства.
+  DeviceCapabilities? capabilities;
 
   /// SSE-соединения этой сессии. Нужны, чтобы `DELETE /client/session`
   /// и истечение TTL закрывали поток, а не оставляли его висеть.
@@ -411,6 +420,7 @@ final class ClientSessionRegistry {
   /// сессию при этом не трогаем.
   ClientSession handshake({
     required ClientSessionInfo info,
+    DeviceCapabilities? capabilities,
     String? previousSessionId,
     String? previousSessionSecret,
   }) {
@@ -423,6 +433,9 @@ final class ClientSessionRegistry {
         } else if (_canResume(previous, info, previousSessionSecret)) {
           previous
             ..updateInfo(info)
+            // Манифест заменяем целиком: после обновления клиента набор
+            // возможностей мог измениться, а `null` означает старый клиент.
+            ..capabilities = capabilities
             ..touch(at);
           _notify();
           return previous;
@@ -436,6 +449,7 @@ final class ClientSessionRegistry {
       createdAt: at,
       lastSeenAt: at,
       ttl: ttl,
+      capabilities: capabilities,
     );
     _sessions[session.id] = session;
     _notify();
@@ -651,6 +665,28 @@ final class ClientSessionRegistry {
   /// одним устройством.
   static String deviceKeyOf(ClientSession session) =>
       session.clientId.isNotEmpty ? session.clientId : session.deviceId;
+
+  /// Манифест возможностей для устройства из живых сессий.
+  ///
+  /// Берётся у самой свежей сессии, которая манифест присылала. Если таких нет,
+  /// возвращается `null`: вызывающий решает, взять сохранённую запись реестра
+  /// или сохранить прежнее поведение для старого клиента.
+  DeviceCapabilities? capabilitiesOfDevice(String deviceKey) {
+    DeviceCapabilities? result;
+    DateTime? latest;
+    for (final session in _sessions.values) {
+      final capabilities = session.capabilities;
+      if (capabilities == null ||
+          ClientSessionRegistry.deviceKeyOf(session) != deviceKey) {
+        continue;
+      }
+      if (latest == null || session.lastSeenAt.isAfter(latest)) {
+        latest = session.lastSeenAt;
+        result = capabilities;
+      }
+    }
+    return result;
+  }
 
   /// Активен ли экран этой сессии к моменту [now].
   bool isPresent(ClientSession session, DateTime now) =>

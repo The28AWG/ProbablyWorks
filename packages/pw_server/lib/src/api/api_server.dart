@@ -26,6 +26,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -1139,12 +1140,17 @@ final class ApiServer {
         ? body['previousSessionSecret'] as String
         : null;
     final info = _clientInfo(request);
+    // Манифест необязателен: старый клиент поля не присылает, и сервер
+    // сохраняет для него прежнее поведение. Явно присланный объект читается
+    // строго, поэтому опечатка не расширяет возможности устройства.
+    final capabilities = DeviceCapabilities.fromJson(body['capabilities']);
     // Устройство записывается до создания сессии: событие присутствия уже
     // должно нести сохранённое имя, иначе первое подключение показывало бы
     // подпись без имени до следующего heartbeat.
-    final device = await _recordDevice(info);
+    final device = await _recordDevice(info, capabilities: capabilities);
     final session = _clientSessions.handshake(
       info: info,
+      capabilities: capabilities,
       previousSessionId: previous,
       previousSessionSecret: previousSecret,
     );
@@ -1164,6 +1170,9 @@ final class ApiServer {
       // reload начинал бы ревизии заново, и сервер отклонял бы новые
       // обновления как устаревшие.
       'presenceRevision': session.presenceRevision,
+      // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
+      // ответ позволяет отличить сервер, который понял поле, от старого.
+      'capabilities': session.capabilities?.toJson(),
     });
   }
 
@@ -1728,7 +1737,13 @@ final class ApiServer {
   }
 
   /// Записывает устройство из заголовков рукопожатия в кэш и хранилище.
-  Future<ClientDevice?> _recordDevice(ClientSessionInfo info) async {
+  ///
+  /// [capabilities] сохраняется последним известным манифестом: адресный push
+  /// должен знать возможности устройства и тогда, когда живой сессии уже нет.
+  Future<ClientDevice?> _recordDevice(
+    ClientSessionInfo info, {
+    DeviceCapabilities? capabilities,
+  }) async {
     final store = clientDevices;
     if (store == null) return null;
     final key = info.clientId.isNotEmpty ? info.clientId : info.deviceId;
@@ -1741,6 +1756,7 @@ final class ApiServer {
         app: info.app,
         appVersion: info.version,
         lastSeenAt: _clientSessions.now,
+        capabilities: capabilities,
       );
       _deviceCache[device.id] = device;
       return device;
@@ -1748,6 +1764,16 @@ final class ApiServer {
       AppLog.root.warning('cannot record client device', error);
       return null;
     }
+  }
+
+  /// Манифест возможностей сессии, к которой относится запрос.
+  ///
+  /// `null` — запрос без сессии, неизвестная сессия или старый клиент. Тогда
+  /// сохраняется прежнее поведение: полный diff и все действия.
+  DeviceCapabilities? _requestCapabilities(HttpRequest request) {
+    final sessionId = request.headers.value(_clientSessionHeader);
+    if (sessionId == null || sessionId.isEmpty) return null;
+    return _clientSessions.byId(sessionId)?.capabilities;
   }
 
   /// Имя устройства для снимка присутствия.
@@ -1853,6 +1879,12 @@ final class ApiServer {
         firstSeenAt = session.createdAt;
       }
     }
+    // Манифест берём у самой свежей живой сессии: после обновления клиента
+    // набор мог измениться, а база обновляется только при рукопожатии.
+    // Сохранённая запись остаётся запасным вариантом для устройства без
+    // сессий.
+    final capabilities =
+        _clientSessions.capabilitiesOfDevice(key) ?? cached?.capabilities;
     return {
       'id': key,
       'name': name,
@@ -1861,6 +1893,7 @@ final class ApiServer {
       'version': version,
       'firstSeenAt': firstSeenAt.toUtc().toIso8601String(),
       'lastSeenAt': lastSeenAt.toUtc().toIso8601String(),
+      'capabilities': capabilities?.toJson(),
       'online': sessions.any((session) => !session.isExpiredAt(now)),
       'sessionCount': sessions.length,
       'current': sessions.any((session) => session.id == currentSessionId),
@@ -1917,6 +1950,9 @@ final class ApiServer {
       'focused': session.focused,
       'visibility': session.visibility,
       'lastInteractionAt': session.lastInteractionAt?.toUtc().toIso8601String(),
+      // null — старый клиент без манифеста. Интерфейс тогда ведёт себя как
+      // раньше и не скрывает действия, которых на самом деле не знает.
+      'capabilities': session.capabilities?.toJson(),
       'activeChatId': session.activeChatId,
       'activeChatAtEnd': session.activeChatAtEnd,
       // Именно экран, а не всё устройство: фоновое окно того же клиента не
@@ -1947,7 +1983,11 @@ final class ApiServer {
     final api = _requireAttentionApi();
     if (rest.isEmpty && request.method == 'GET') {
       final snapshot = await api.attention();
-      return _json(request.response, HttpStatus.ok, _attentionJson(snapshot));
+      return _json(
+        request.response,
+        HttpStatus.ok,
+        _attentionJson(snapshot, capabilities: _requestCapabilities(request)),
+      );
     }
     // Общая пауза уведомлений. Срок и причину выбирает клиент: «до утра» —
     // это утро в его часовом поясе.
@@ -2790,6 +2830,7 @@ final class ApiServer {
     final approvals = await _backend.pendingApprovals(id);
     final questions = await _backend.pendingQuestions(id);
     final edits = await _backend.pendingEditFileChanges(id);
+    final capabilities = _requestCapabilities(request);
     _json(request.response, HttpStatus.ok, {
       'chat': _chatJson(
         chat,
@@ -2798,7 +2839,10 @@ final class ApiServer {
       ),
       'messages': [for (final message in messages) _messageJson(message)],
       'runs': [for (final run in runs) _runJson(run)],
-      'approvals': [for (final approval in approvals) _approvalJson(approval)],
+      'approvals': [
+        for (final approval in approvals)
+          _approvalJson(approval, capabilities: capabilities),
+      ],
       'questions': [for (final question in questions) _questionJson(question)],
       'editFileChanges': [for (final edit in edits) _editJson(edit)],
     });
@@ -3552,6 +3596,17 @@ final class ApiServer {
   }
 
   Future<void> _approval(HttpRequest request, String id) async {
+    // Решение должно приниматься там, где устройство действительно умеет
+    // показать карточку. Клиентская проверка не защищает: запрос может прийти
+    // из старой сборки или из уведомления, где кнопок уже нет.
+    final capabilities = _requestCapabilities(request);
+    if (capabilities != null && !capabilities.approvalActions) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'capability_not_supported',
+        'this device cannot perform approval actions',
+      );
+    }
     final body = await _body(request);
     final action = switch (_string(body, 'action')) {
       'allowOnce' => ApprovalAction.allowOnce,
@@ -3649,9 +3704,12 @@ final class ApiServer {
     }
 
     void writeEvent(Object event) {
+      // Манифест читается на каждое событие: capabilities приходят в
+      // рукопожатии и могут обновиться вместе с сессией, а поток живёт долго.
       final encoded = _event(
         event,
         currentSessionFingerprint: currentSessionFingerprint,
+        capabilities: _requestCapabilities(request),
       );
       try {
         response.write(
@@ -4227,7 +4285,10 @@ Map<String, Object?> _searchHitJson(SearchHit hit) => {
 /// Снимок входящих. Карточки сериализуются теми же помощниками, что и
 /// события `approval`/`question`/`editFileChanges`: форма одна, чтобы окно
 /// не разбирало один и тот же объект двумя способами.
-Map<String, Object?> _attentionJson(AttentionSnapshot snapshot) => {
+Map<String, Object?> _attentionJson(
+  AttentionSnapshot snapshot, {
+  DeviceCapabilities? capabilities,
+}) => {
   'revision': snapshot.revision,
   // Готовое число для бейджа приложения. Считается по всем чатам, а не по
   // `items`: отложенный чат не требует внимания, но остаётся непрочитанным.
@@ -4242,7 +4303,8 @@ Map<String, Object?> _attentionJson(AttentionSnapshot snapshot) => {
         'title': item.title,
         'reasons': [for (final reason in item.reasons) reason.name],
         'approvals': [
-          for (final request in item.approvals) _approvalJson(request),
+          for (final request in item.approvals)
+            _approvalJson(request, capabilities: capabilities),
         ],
         'questions': [
           for (final question in item.questions) _questionJson(question),
@@ -4437,13 +4499,18 @@ Map<String, Object?> _queueJson(QueuedPrompt item) => {
   'mentions': [for (final mention in item.mentions) mention.toJson()],
 };
 
-Map<String, Object?> _approvalJson(ApprovalRequest request) => {
+Map<String, Object?> _approvalJson(
+  ApprovalRequest request, {
+  DeviceCapabilities? capabilities,
+}) => {
   'id': request.id,
   'chatId': request.chatId,
   'toolName': request.toolName,
   'summary': request.summary,
   'reason': request.reason,
-  'diff': request.diff,
+  // Телефон не показывает diff: не тратим его трафик. Старый клиент без
+  // манифеста получает поле, как раньше.
+  if (capabilities.supportsDiffView) 'diff': request.diff,
   'turnId': request.turnId,
   'permissionKey': request.permissionKey,
   'grantable': request.grantable,
@@ -4536,6 +4603,7 @@ bool _deviceMatchesSession(
 (String, Map<String, Object?>) _event(
   Object event, {
   String? currentSessionFingerprint,
+  DeviceCapabilities? capabilities,
 }) => switch (event) {
   AgentTurnStarted value => ('turnStarted', {'chatId': value.chatId}),
   AgentTurnFinished value => (
@@ -4598,7 +4666,10 @@ bool _deviceMatchesSession(
   ),
   AgentStateChanged value => ('stateChanged', {'chatId': value.chatId}),
   AgentChatDeleted value => ('chatDeleted', {'chatId': value.chatId}),
-  ApprovalRequest value => ('approval', _approvalJson(value)),
+  ApprovalRequest value => (
+    'approval',
+    _approvalJson(value, capabilities: capabilities),
+  ),
   UserQuestion value => ('question', _questionJson(value)),
   EditFileChangesRequest value => ('editFileChanges', _editJson(value)),
   ApprovalResolved value => (
@@ -4651,7 +4722,10 @@ bool _deviceMatchesSession(
       ],
     },
   ),
-  AttentionSnapshot value => ('chatStatusChanged', _attentionJson(value)),
+  AttentionSnapshot value => (
+    'chatStatusChanged',
+    _attentionJson(value, capabilities: capabilities),
+  ),
   _AttentionDue value => ('attentionDue', _attentionDueJson(value.chatId)),
   _NotificationDigestDue value => (
     'notificationDigestDue',

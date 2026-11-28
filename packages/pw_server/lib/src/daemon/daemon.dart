@@ -97,9 +97,11 @@ Future<int> runDaemon(List<String> args) async {
       PushAppNotifier(
         () => getIt<PushService>(),
         clientSessions: clientSessions,
-        // Реестр адресных настроек тоже резолвится лениво: он зависит от
-        // базы и хранилища секретов, которые собираются после notifier.
+        // Реестры резолвятся лениво: они зависят от базы и хранилища
+        // секретов, которые собираются после notifier. Реестр устройств нужен
+        // ради сохранённого манифеста возможностей для адресного push.
         pushDevices: () => getIt<DevicePushRepository>(),
+        clientDevices: () => getIt<ClientDeviceRepository>(),
         // Ленивая проверка: при регистрации notifier агент ещё не собран, а
         // уведомление всегда приходит уже после первого хода.
         isPaused: () => getIt<LocalChatApi>().isNotificationsPaused,

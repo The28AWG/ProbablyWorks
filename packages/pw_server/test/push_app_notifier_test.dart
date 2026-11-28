@@ -1,7 +1,10 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/core/data/device_push_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
@@ -339,6 +342,84 @@ void main() {
     },
   );
 
+  test('tailors approval actions to each device manifest', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    for (final id in ['desktop', 'phone']) {
+      await devices.registerToken(
+        deviceId: id,
+        token: '$id-token',
+        platform: id,
+        at: at,
+      );
+    }
+    final manifests = _ManifestDeviceStore({
+      'desktop': const DeviceCapabilities(approvalActions: true),
+      'phone': const DeviceCapabilities(maxPayload: 8 * 1024),
+    });
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      clientDevices: () => manifests,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      detail: 'long details',
+    );
+
+    expect(client.requests, hasLength(2));
+    final bodies = [
+      for (final request in client.requests)
+        jsonDecode(request.body) as Map<String, dynamic>,
+    ];
+    final desktop = bodies.firstWhere(
+      (body) => (body['deviceTokens'] as List).contains('desktop-token'),
+    );
+    final phone = bodies.firstWhere(
+      (body) => (body['deviceTokens'] as List).contains('phone-token'),
+    );
+    expect(desktop['actions'], ['approve', 'deny', 'open']);
+    expect(desktop['detail'], 'long details');
+    expect(phone['actions'], ['open']);
+  });
+
+  test('a tiny payload limit drops optional push fields', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'phone',
+      token: 'phone-token',
+      platform: 'android',
+      at: at,
+    );
+    final manifests = _ManifestDeviceStore({
+      'phone': const DeviceCapabilities(approvalActions: true, maxPayload: 1),
+    });
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      clientDevices: () => manifests,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      detail: 'very long details',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['detail'], isNull);
+    expect(body['actions'], ['open']);
+    expect(body['deviceTokens'], ['phone-token']);
+  });
+
   test('cancel reaches every registered device', () async {
     final at = DateTime.utc(2026, 11, 28, 12);
     final devices = DevicePushRepository(db, secrets);
@@ -363,4 +444,43 @@ void main() {
     expect(body['event'], 'cancel');
     expect(body['deviceTokens'], ['desktop-token', 'phone-token']);
   });
+}
+
+/// Реестр устройств только с манифестами: push-тестам нужен один метод.
+final class _ManifestDeviceStore implements ClientDeviceStore {
+  _ManifestDeviceStore(this.manifests);
+
+  final Map<String, DeviceCapabilities> manifests;
+
+  @override
+  Future<List<ClientDevice>> list() async => [
+    for (final entry in manifests.entries)
+      ClientDevice(
+        id: entry.key,
+        name: entry.key,
+        platform: entry.key,
+        app: 'ProbablyWorks',
+        appVersion: '1.0.0',
+        firstSeenAt: DateTime.utc(2026, 11, 28),
+        lastSeenAt: DateTime.utc(2026, 11, 28),
+        capabilities: entry.value,
+      ),
+  ];
+
+  @override
+  Future<ClientDevice> recordSeen({
+    required String id,
+    required String name,
+    required String platform,
+    required String app,
+    required String appVersion,
+    required DateTime lastSeenAt,
+    DeviceCapabilities? capabilities,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<ClientDevice?> rename(String id, String name) async => null;
+
+  @override
+  Future<void> touch(String id, DateTime lastSeenAt) => Future<void>.value();
 }

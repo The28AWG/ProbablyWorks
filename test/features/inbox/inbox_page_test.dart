@@ -4,9 +4,11 @@ import 'package:app_ui/app_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:probably_works/app/di/injection.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/app/ui/chat_snooze_menu.dart';
 import 'package:probably_works/app/ui/local_host_presentation.dart';
+import 'package:probably_works/core/platform/client_info.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/inbox/presentation/pages/inbox_page.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
@@ -16,6 +18,7 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
@@ -83,6 +86,69 @@ void main() {
     await tester.tap(find.text('Approve'));
     await tester.pump();
     expect(api.actions, [ApprovalAction.allowOnce]);
+  });
+
+  testWidgets('a phone manifest hides diff but keeps approval actions', (
+    tester,
+  ) async {
+    final api = _FakeInboxApi(
+      _attentionWithApprovals(const [
+        ApprovalRequest(
+          id: 'a1',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'Needs confirmation.',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+        ApprovalRequest(
+          id: 'a2',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'other.txt',
+          reason: 'Needs confirmation.',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+      ]),
+    );
+    await _pump(tester, api, capabilities: DeviceCapabilities.mobile);
+
+    expect(find.text('Approve'), findsNWidgets(2));
+    expect(find.text('Approve all (2)'), findsOneWidget);
+    expect(find.byType(DiffView), findsNothing);
+    expect(find.textContaining('This device cannot approve'), findsNothing);
+  });
+
+  testWidgets('a manifest without approval actions hides decisions and bulk', (
+    tester,
+  ) async {
+    final api = _FakeInboxApi(
+      _attentionWithApprovals(const [
+        ApprovalRequest(
+          id: 'a1',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'Needs confirmation.',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+        ApprovalRequest(
+          id: 'a2',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'other.txt',
+          reason: 'Needs confirmation.',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+      ]),
+    );
+    await _pump(tester, api, capabilities: const DeviceCapabilities());
+
+    expect(find.text('Approve'), findsNothing);
+    expect(find.text('Deny'), findsNothing);
+    expect(find.text('Approve all (2)'), findsNothing);
+    expect(find.byType(DiffView), findsNothing);
+    expect(find.textContaining('This device cannot approve'), findsNWidgets(2));
   });
 
   testWidgets('keeps a typed answer with its question when the list reorders', (
@@ -259,7 +325,37 @@ void main() {
   });
 }
 
-Future<void> _pump(WidgetTester tester, _FakeInboxApi api) async {
+AttentionSnapshot _attentionWithApprovals(List<ApprovalRequest> approvals) =>
+    AttentionSnapshot(
+      revision: 1,
+      items: [
+        ChatAttention(
+          chatId: 'c1',
+          hostId: 'local',
+          title: 'Fix the build',
+          reasons: const {ChatAttentionReason.approval},
+          approvals: approvals,
+          questions: const [],
+          editFileChanges: const [],
+          unreadCount: 0,
+          lastReadSeq: 0,
+          lastMessageSeq: 1,
+          running: false,
+          updatedAt: DateTime.utc(2026, 11, 27),
+        ),
+      ],
+    );
+
+Future<void> _pump(
+  WidgetTester tester,
+  _FakeInboxApi api, {
+  DeviceCapabilities? capabilities,
+}) async {
+  if (capabilities != null) {
+    final info = ClientInfo.fallback(capabilities: capabilities);
+    getIt.registerSingleton<ClientInfo>(info);
+    addTearDown(() => getIt.unregister<ClientInfo>());
+  }
   final cubit = ChatListCubit(api, ChatDraftStore.unbound());
   addTearDown(() async {
     await cubit.close();

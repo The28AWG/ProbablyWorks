@@ -11,6 +11,7 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
@@ -54,8 +55,17 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     ChatState? initialState,
     ModelRuntimeSource? modelRuntime,
     this._settings,
+    this.capabilities = DeviceCapabilities.legacy,
   }) : _runtimeOverride = modelRuntime,
-       super(initialState ?? _seedState(_hub, _drafts, seedChat, seedHosts)) {
+       super(
+         initialState ??
+             _seedState(
+               _hub,
+               _drafts,
+               seedChat,
+               seedHosts,
+             ).copyWith(capabilities: capabilities),
+       ) {
     _composerText = state.draft;
     _composerMentions = state.mentions;
     on<ChatOpenEvent>(_onOpenEvent, transformer: _sequential());
@@ -123,6 +133,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final ChatApi _hub;
   final LiveOutputBus _bus;
   final ChatDraftStore _drafts;
+
+  /// Возможности текущего устройства для карточек и событий.
+  ///
+  /// Это тот же манифест, который уходит в рукопожатии. Блок не решает, что
+  /// можно отправить серверу, — он лишь скрывает поверхности, которых нет на
+  /// экране.
+  final DeviceCapabilities capabilities;
 
   /// Локальные настройки клиента: подсказка имени текущего устройства.
   ///
@@ -218,6 +235,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         queue: _queueItems(),
         approvals: _hub.broker.pendingApprovals(event.chatId),
         questions: _hub.broker.pendingQuestions(event.chatId),
+        // Возможности принадлежат устройству, а не чату: смена чата их не
+        // меняет, но начальное состояние могло прийти из теста.
+        capabilities: state.capabilities,
         editFileChanges: _hub.broker.pendingEditFileChanges(event.chatId),
         draftConflict: _drafts.conflictFor(event.chatId),
         clientSessions: _sessionsList,
@@ -654,7 +674,11 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _detach();
     // Хосты из списка уже в памяти; блок, созданный без списка, читает их из БД.
     final hosts = state.hosts.isEmpty ? await _hostsOrEmpty() : state.hosts;
-    final next = _newChatState(_hub, hosts, draftId: state.draftId);
+    final next = _newChatState(
+      _hub,
+      hosts,
+      draftId: state.draftId,
+    ).copyWith(capabilities: state.capabilities);
     final chatId = next.chatId!;
     // Перенос меняет память синхронно; запись в БД уходит в фон, чтобы не задерживать первый кадр.
     if (carried) unawaited(_drafts.move(from, chatId));

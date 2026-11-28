@@ -111,6 +111,10 @@ class _ChatViewState extends State<ChatView> {
       settings: getIt.isRegistered<ClientSettings>()
           ? getIt<ClientSettings>()
           : null,
+      // Тот же манифест, что уходит в рукопожатии. Если клиент ещё не
+      // зарегистрирован (узкий тест), остаётся полный набор, как у старого
+      // клиента.
+      capabilities: currentDeviceCapabilities,
     )..add(_openEvent(widget.chatId));
     _stateSub = _bloc!.stream.listen(_onChatState);
   }

@@ -2,6 +2,7 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/backend/backend_status.dart';
+import 'package:probably_works/app/di/injection.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
@@ -9,6 +10,7 @@ import 'package:probably_works/features/workspace/presentation/widgets/workspace
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/turn/turn_file_kind.dart';
@@ -114,6 +116,7 @@ class _InboxBody extends StatelessWidget {
         message: l10n.inboxUnavailable,
       );
     }
+    final capabilities = currentDeviceCapabilities;
     final error = state.attentionError;
     if (state.attentionLoading && state.attention.items.isEmpty) {
       return const Center(child: CircularProgressIndicator());
@@ -127,7 +130,7 @@ class _InboxBody extends StatelessWidget {
     for (final item in state.attention.items) {
       final host = hosts[item.hostId];
       final chatLabel = _chatLabel(item, host, l10n);
-      if (item.approvals.length > 1) {
+      if (item.approvals.length > 1 && capabilities.approvalActions) {
         decisions.add(
           _BulkApproveRow(
             count: item.approvals.length,
@@ -141,6 +144,7 @@ class _InboxBody extends StatelessWidget {
             item: item,
             request: approval,
             chatLabel: chatLabel,
+            capabilities: capabilities,
           ),
         );
       }
@@ -294,11 +298,16 @@ class _ApprovalInboxCard extends StatelessWidget {
     required this.item,
     required this.request,
     required this.chatLabel,
+    required this.capabilities,
   });
 
   final ChatAttention item;
   final ApprovalRequest request;
   final String chatLabel;
+
+  /// Возможности текущего устройства. Решение всё равно проверяет сервер:
+  /// здесь скрываются только поверхности, которых нет на экране.
+  final DeviceCapabilities capabilities;
 
   @override
   Widget build(BuildContext context) {
@@ -306,6 +315,7 @@ class _ApprovalInboxCard extends StatelessWidget {
     final cubit = context.read<ChatListCubit>();
     final diff = request.diff;
     final snoozeSupported = cubit.state.snoozeSupported;
+    final canDecide = capabilities.approvalActions;
     return ActionCard(
       title: l10n.inboxApprovalTitle,
       icon: Icons.lock_clock_outlined,
@@ -316,20 +326,29 @@ class _ApprovalInboxCard extends StatelessWidget {
           child: Text(l10n.inboxOpenChat),
         ),
         if (snoozeSupported) _SnoozeAction(chatId: item.chatId),
-        TextButton(
-          onPressed: () => cubit.deny(request.id),
-          child: Text(l10n.inboxDeny),
-        ),
-        FilledButton(
-          onPressed: () => cubit.approve(request.id),
-          child: Text(l10n.inboxApprove),
-        ),
+        if (canDecide) ...[
+          TextButton(
+            onPressed: () => cubit.deny(request.id),
+            child: Text(l10n.inboxDeny),
+          ),
+          FilledButton(
+            onPressed: () => cubit.approve(request.id),
+            child: Text(l10n.inboxApprove),
+          ),
+        ],
       ],
       children: [
         _ChatLabel(text: chatLabel),
         Text(request.reason, style: Theme.of(context).textTheme.bodyMedium),
         CodeBlock(text: request.summary, maxHeight: 160),
-        if (diff != null && diff.isNotEmpty) DiffView(diff: diff),
+        if (!canDecide)
+          Text(
+            l10n.approvalDeviceUnsupported,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          ),
+        if (capabilities.diffView && diff != null && diff.isNotEmpty)
+          DiffView(diff: diff),
       ],
     );
   }

@@ -112,6 +112,9 @@
   - реестр устройств: имя, платформа, последняя активность и действия
     «переименовать»/«отключить все экраны»; устройства без живых сессий видны
     в списке, а имя не сбрасывается при обновлении приложения;
+  - манифест возможностей устройства: клиент присылает `capabilities` в
+    рукопожатии, сервер хранит его в сессии и реестре и учитывает в push,
+    SSE и REST-снимках, а недоступные поверхности скрываются в интерфейсе;
   - маршрутизация push по активному устройству: видимость приложения,
     idle-детект, `active`/`attention`, дедупликация и эскалация локальных
     уведомлений;
@@ -236,6 +239,60 @@
 [Claude Trusted Devices](https://code.claude.com/docs/en/remote-control#trusted-devices),
 [Codex host list](https://learn.chatgpt.com/docs/mobile).
 
+### Манифест возможностей устройства
+
+Клиент сообщает серверу, какие поверхности он действительно умеет показывать.
+Это описание интерфейса, а не доверие и не права: манифест не заменяет
+Bearer-токен и не расширяет доступ.
+
+**Протокол.** Поле `capabilities` необязательно и уходит в
+`POST /client/handshake`. Оно содержит `diffView`, `terminal`, `camera`,
+`voice`, `approvalActions`, `readState`, `handoff` и `maxPayload`. Разбор
+строгий:
+
+- поля нет — возможности неизвестны (`null`): старый клиент получает прежнее
+  поведение, полный diff и все действия;
+- явно присланный объект читается по принципу «чего нет, того не умею»:
+  отсутствующий или неизвестный bool считается `false`, а `maxPayload`
+  ограничивается разумным диапазоном;
+- `maxPayload: 0` означает, что предел не заявлен.
+
+Принятый манифест живёт в `ClientSession`, а последний известный — в
+`client_devices.capabilities`. Поэтому адресный push учитывает возможности
+устройства и тогда, когда живых сессий уже нет. Снимки
+`GET /client/sessions` и `GET /client/devices` тоже отдают `capabilities`.
+
+**Что учитывает сервер.**
+
+- Адресный push: без `approvalActions` остаётся только действие «открыть»;
+  `maxPayload` сокращает необязательное описание и набор действий. Сокращение
+  best-effort: обязательные поля и адресация остаются всегда.
+- SSE-событие `approval`, снимок чата `GET /chats/{id}`, снимок входящих
+  `GET /attention` и событие `chatStatusChanged`: без `diffView` поле `diff`
+  не отправляется.
+- Решение подтверждения: запрос от сессии с `approvalActions=false` получает
+  `403 capability_not_supported`. Это проверка на сервере, а не только
+  скрытие кнопок в интерфейсе.
+
+**Что видит пользователь.** На телефоне — компактные карточки «approve/deny»
+без diff, на десктопе — diff, журнал шагов и терминал. Действие, которого нет
+на устройстве, не показывается; вместо кнопок решения карточка объясняет, что
+продолжить нужно на другом устройстве. Push на телефон не несёт действий,
+которые тот не умеет, и не раздувается сверх заявленного предела.
+
+**Клиент.** `ClientInfo.platformCapabilities` объявляет возможности платформы:
+desktop — diff, терминал и решения; mobile — решения без diff и терминала с
+пределом payload 4 КБ; web — diff и решения без локального терминала.
+`camera`, `voice`, `readState` и `handoff` пока не реализованы в интерфейсе и
+объявляются `false`. Карточка подтверждения в чате и во «Входящих» скрывает
+недоступные поверхности по тому же манифесту. Манифест статичен: он
+отправляется при рукопожатии и меняется только новым рукопожатием;
+динамическое обновление — отдельная задача.
+
+Ориентиры: [AHP capabilities](https://microsoft.github.io/agent-host-protocol/guide/what-is-ahp.html),
+[Cursor mobile](https://cursor.com/changelog/remote-control-local-agents),
+[Claude mobile limitations](https://code.claude.com/docs/en/mobile).
+
 ## Рукопожатие
 
 Запрос:
@@ -251,7 +308,21 @@ X-Client-Build: 42
 X-Client-Platform: linux
 X-Client-Name: %D0%A0%D0%B0%D0%B1%D0%BE%D1%87%D0%B8%D0%B9%20Mac
 
-{"protocol": 1, "previousSessionId": "...", "previousSessionSecret": "..."}
+{
+  "protocol": 1,
+  "previousSessionId": "...",
+  "previousSessionSecret": "...",
+  "capabilities": {
+    "diffView": true,
+    "terminal": true,
+    "camera": false,
+    "voice": false,
+    "approvalActions": true,
+    "readState": false,
+    "handoff": false,
+    "maxPayload": 0
+  }
+}
 ```
 
 `previousSessionId` и `previousSessionSecret` необязательны. Это подсказка
@@ -280,6 +351,12 @@ X-Client-Name: %D0%A0%D0%B0%D0%B1%D0%BE%D1%87%D0%B8%D0%B9%20Mac
 
 `resumeSecret` клиент хранит только у себя и присылает лишь в следующем
 рукопожатии. `deviceId` — отпечаток, `clientId` — стабильный ключ устройства.
+
+`capabilities` — необязательный манифест возможностей; подробности — в
+разделе «Манифест возможностей устройства». Отсутствие поля сохраняет
+поведение старого клиента, а явный объект ограничивает diff, действия и
+payload. Принятый манифест возвращается в ответе рукопожатия. Манифест —
+описание интерфейса, а не доверие: `clientId` и `capabilities` не дают прав.
 
 Дальше клиент обязан передавать сессию:
 
@@ -472,6 +549,16 @@ PUT    /api/v1/client/subscriptions    чаты с тяжёлыми событи
       "lastInteractionAt": "…",
       "activeChatId": "…",
       "activeChatAtEnd": true,
+      "capabilities": {
+        "diffView": true,
+        "terminal": true,
+        "camera": false,
+        "voice": false,
+        "approvalActions": true,
+        "readState": false,
+        "handoff": false,
+        "maxPayload": 0
+      },
       "active": true,
       "attention": true,
       "online": true,
@@ -489,7 +576,8 @@ PUT    /api/v1/client/subscriptions    чаты с тяжёлыми событи
 строка на устройство, включая те, у которых сейчас нет живых экранов.
 Устройство хранится в таблице `client_devices` по `clientId` (или `deviceId`
 старого клиента) и содержит `name`, `platform`, `app`, `appVersion`,
-`firstSeenAt` и `lastSeenAt`. `PATCH` принимает новое имя, `DELETE
+`capabilities`, `firstSeenAt` и `lastSeenAt`. Манифест нужен адресному push,
+когда у устройства нет живой сессии. `PATCH` принимает новое имя, `DELETE
 /client/devices/{id}/sessions` убирает остальные сессии устройства. Снимок
 присутствия (`clientSessionsChanged`) и `GET /client/sessions` несут ещё и
 `devices`, поэтому открытый список обновляется без отдельного запроса.
@@ -1543,6 +1631,11 @@ unread и курсор прочтения продолжают обновлят�
   тест уходит только указанному устройству; повторная регистрация сохраняет
   платформу и зону устройства, а смещение вне суток и пустой id отвергаются;
   миграция v32 → v33 создаёт таблицу.
+- Возможности устройства: манифест сохраняется в сессии и реестре; старый
+  клиент без него получает полный diff и действия; `diffView=false` убирает
+  diff из SSE, `GET /chats/{id}` и `GET /attention`; `approvalActions=false`
+  скрывает кнопки решения и даёт `403 capability_not_supported`; `maxPayload`
+  сокращает push; миграция v33 → v34 добавляет колонку.
 - Трафик: подписка на чат отсекает `textDelta` и `queueChanged` чужого чата;
   дельты одного чата склеиваются в одно SSE-событие; `clientSessionsChanged`
   несёт снимок присутствия с ревизией и текущей сессией; глобальный поток

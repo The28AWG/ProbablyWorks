@@ -14,6 +14,7 @@ import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:probably_works/test_support/golden_fonts.dart';
 import 'package:probably_works/test_support/seeded_chat_bloc.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/core/domain/host.dart';
 
@@ -61,6 +62,7 @@ ChatState _state({
   String? summary,
   List<ToolRun> runs = const [],
   List<ApprovalRequest> approvals = const [],
+  DeviceCapabilities capabilities = DeviceCapabilities.legacy,
 }) => ChatState(
   chatId: 'c',
   chat: Chat(
@@ -86,6 +88,7 @@ ChatState _state({
   runs: runs,
   approvals: approvals,
   isRunning: running,
+  capabilities: capabilities,
 );
 
 ScrollPosition _position(WidgetTester tester) =>
@@ -447,6 +450,79 @@ void main() {
     expect(find.text(l10n.approvalDenyReasonTitle), findsNothing);
   });
 
+  testWidgets('a phone manifest hides diff but keeps approval actions', (
+    tester,
+  ) async {
+    final state = _state(
+      running: true,
+      capabilities: const DeviceCapabilities(
+        approvalActions: true,
+        maxPayload: 8 * 1024,
+      ),
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'Needs confirmation.',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.approvalApprove), findsOneWidget);
+    expect(find.byType(DiffView), findsNothing);
+  });
+
+  testWidgets('a manifest without approval actions explains where to decide', (
+    tester,
+  ) async {
+    final state = _state(
+      running: true,
+      capabilities: const DeviceCapabilities(maxPayload: 8 * 1024),
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+          diff: '@@ -1 +1 @@\n-old\n+new',
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.approvalDeviceUnsupported), findsOneWidget);
+    expect(find.text(l10n.approvalApprove), findsNothing);
+    expect(find.text(l10n.approvalDeny), findsNothing);
+    expect(find.byType(DiffView), findsNothing);
+  });
+
   testWidgets('several approvals show a bulk once action', (tester) async {
     final state = _state(
       running: true,
@@ -488,6 +564,48 @@ void main() {
     expect(find.text(l10n.approvalBulkCount(2)), findsOneWidget);
     expect(find.text(l10n.approvalAllowAllOnce), findsOneWidget);
     expect(find.text(l10n.approvalTitle), findsNWidgets(2));
+  });
+
+  testWidgets('a manifest without approval actions hides the bulk row', (
+    tester,
+  ) async {
+    final state = _state(
+      running: true,
+      capabilities: const DeviceCapabilities(),
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'ls',
+          reason: 'Needs confirmation.',
+        ),
+        ApprovalRequest(
+          id: 'ap2',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'pwd',
+          reason: 'Needs confirmation.',
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.approvalBulkCount(2)), findsNothing);
+    expect(find.text(l10n.approvalAllowAllOnce), findsNothing);
+    expect(find.text(l10n.approvalApprove), findsNothing);
+    expect(find.text(l10n.approvalDeviceUnsupported), findsNWidgets(2));
   });
 
   testWidgets('approval actions wrap on a narrow dock', (tester) async {

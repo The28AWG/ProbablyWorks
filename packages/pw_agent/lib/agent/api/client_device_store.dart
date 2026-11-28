@@ -1,4 +1,5 @@
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 
 /// Хранилище реестра устройств, доступное HTTP-серверу.
 ///
@@ -13,6 +14,9 @@ abstract interface class ClientDeviceStore {
   ///
   /// [name] — подсказка из `X-Client-Name`. Она не затирает имя, которое
   /// пользователь изменил вручную. [lastSeenAt] не откатывается назад.
+  ///
+  /// [capabilities] — манифест из рукопожатия. `null` означает старого клиента:
+  /// последний известный манифест при этом сохраняется, а не стирается.
   Future<ClientDevice> recordSeen({
     required String id,
     required String name,
@@ -20,6 +24,7 @@ abstract interface class ClientDeviceStore {
     required String app,
     required String appVersion,
     required DateTime lastSeenAt,
+    DeviceCapabilities? capabilities,
   });
 
   /// Переименовывает устройство.

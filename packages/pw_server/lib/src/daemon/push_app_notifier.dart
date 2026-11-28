@@ -1,4 +1,6 @@
+import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/core/notify/app_notifier.dart';
 import 'package:pw_agent/core/notify/push_service.dart';
 import 'package:pw_server/src/api/client_session.dart';
@@ -13,11 +15,14 @@ final class PushAppNotifier implements AppNotifier {
     this._clientSessions,
     this.isPaused,
     DevicePushStore Function()? pushDevices,
+    ClientDeviceStore Function()? clientDevices,
     DateTime Function()? now,
     // Имя параметра публичное, а поле приватное: named-параметр с `_` нельзя
     // передать из демона в другой библиотеке. Отсюда ручное присваивание.
     // ignore: prefer_initializing_formals
   }) : _pushDevices = pushDevices,
+       // ignore: prefer_initializing_formals, named-параметр без `_` нельзя передать в приватное поле
+       _clientDevices = clientDevices,
        _now = now ?? DateTime.now;
 
   final PushService Function() _service;
@@ -29,6 +34,14 @@ final class PushAppNotifier implements AppNotifier {
   /// зависит от базы и защищённого хранилища. При отсутствии реестра работает
   /// прежний общий push — так старые сборки и узкие тесты не ломаются.
   final DevicePushStore Function()? _pushDevices;
+
+  /// Ленивый реестр устройств.
+  ///
+  /// Нужен ради сохранённого манифеста возможностей: push часто уходит
+  /// устройству без живой сессии, и без записи нельзя решить, отправлять ли
+  /// ему кнопки подтверждения и полный текст. Отсутствие реестра сохраняет
+  /// прежнее поведение.
+  final ClientDeviceStore Function()? _clientDevices;
 
   /// Часы для выбора активных устройств и тихих часов.
   ///
@@ -104,7 +117,11 @@ final class PushAppNotifier implements AppNotifier {
 
     final at = _now().toUtc();
     final targets = await store.targets();
-    final tokens = <String>[];
+    final capabilitiesByDevice = await _capabilitiesByDevice();
+    // Получатели группируются по манифесту: payload уходит один раз на группу.
+    // Иначе телефон без кнопок подтверждения получил бы их, потому что
+    // десктоп в той же рассылке умеет их показывать.
+    final groups = <DeviceCapabilities?, List<String>>{};
     for (final target in targets) {
       final registration = target.registration;
       if (!registration.allows(kind, at)) continue;
@@ -117,20 +134,42 @@ final class PushAppNotifier implements AppNotifier {
           false) {
         continue;
       }
-      tokens.add(target.token);
+      final capabilities =
+          _clientSessions?.capabilitiesOfDevice(registration.deviceId) ??
+          capabilitiesByDevice[registration.deviceId];
+      groups.putIfAbsent(capabilities, () => []).add(target.token);
     }
-    if (tokens.isEmpty) return;
-    return _service().notify(
-      kind: kind,
-      chatTitle: chatTitle,
-      detail: detail,
-      profileId: profileId,
-      chatId: chatId,
-      approvalId: approvalId,
-      questionId: questionId,
-      noticeId: noticeId,
-      deviceTokens: tokens,
-    );
+    if (groups.isEmpty) return;
+    for (final entry in groups.entries) {
+      if (entry.value.isEmpty) continue;
+      await _service().notify(
+        kind: kind,
+        chatTitle: chatTitle,
+        detail: detail,
+        profileId: profileId,
+        chatId: chatId,
+        approvalId: approvalId,
+        questionId: questionId,
+        noticeId: noticeId,
+        capabilities: entry.key,
+        deviceTokens: entry.value,
+      );
+    }
+  }
+
+  /// Сохранённые манифесты устройств по ключу реестра.
+  ///
+  /// Ошибка хранилища не должна лишать пользователя уведомления: в этом случае
+  /// возвращается пустая карта, и push уходит в прежнем полном виде.
+  Future<Map<String, DeviceCapabilities?>> _capabilitiesByDevice() async {
+    final store = _clientDevices?.call();
+    if (store == null) return const {};
+    try {
+      final devices = await store.list();
+      return {for (final device in devices) device.id: device.capabilities};
+    } on Object {
+      return const {};
+    }
   }
 
   /// Отменяет уведомление в relay по устойчивому ключу.

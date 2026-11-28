@@ -235,6 +235,32 @@ AppDatabase _openReadV32() => AppDatabase(
   ),
 );
 
+/// База v33 с реестром устройств без манифеста: проверяет появление колонки.
+AppDatabase _openReadV33() => AppDatabase(
+  NativeDatabase.memory(
+    setup: (raw) {
+      raw
+        ..execute(_chatsV4)
+        ..execute(
+          'CREATE TABLE client_devices ('
+          'client_id TEXT NOT NULL PRIMARY KEY, '
+          "name TEXT NOT NULL DEFAULT '', "
+          'name_custom INTEGER NOT NULL DEFAULT 0, '
+          "platform TEXT NOT NULL DEFAULT '', "
+          "app TEXT NOT NULL DEFAULT '', "
+          "app_version TEXT NOT NULL DEFAULT '', "
+          'first_seen_at INTEGER NOT NULL, '
+          'last_seen_at INTEGER NOT NULL)',
+        )
+        ..execute(
+          'INSERT INTO client_devices (client_id, first_seen_at, last_seen_at) '
+          "VALUES ('phone', 0, 0)",
+        )
+        ..execute('PRAGMA user_version = 33');
+    },
+  ),
+);
+
 /// База v17 с сообщениями и (опционально) старым FTS-индексом.
 AppDatabase _openSearchV17({bool withIndex = true}) => AppDatabase(
   NativeDatabase.memory(
@@ -1025,6 +1051,22 @@ void main() {
         .customSelect('SELECT COUNT(*) AS n FROM chats')
         .get();
     expect(chats.single.read<int>('n'), 1);
+  });
+
+  test('v33 → v34 adds device capabilities to the registry', () async {
+    final db = _openReadV33();
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect("SELECT name FROM pragma_table_info('client_devices')")
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(columns, contains('capabilities'));
+    final devices = await db
+        .customSelect('SELECT client_id, capabilities FROM client_devices')
+        .get();
+    expect(devices.single.read<String>('client_id'), 'phone');
+    expect(devices.single.read<String>('capabilities'), '');
   });
 
   test('v32 → v33 creates device push registrations', () async {

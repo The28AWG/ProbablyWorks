@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
 import 'package:pw_agent/core/data/chat_repository.dart';
@@ -176,6 +177,11 @@ final class PushService {
   /// прежний общий режим для старых клиентов без реестра устройств. Пустой
   /// список означает, что после политик и тихих часов не осталось ни одного
   /// получателя, и запрос не отправляется вовсе.
+  ///
+  /// [capabilities] — манифест получателей этой группы. `null` сохраняет
+  /// прежний полный payload для старого клиента. Устройство без возможности
+  /// подтверждать получает только «открыть», а слишком маленький `maxPayload`
+  /// заставляет убрать необязательное описание раньше, чем всё уведомление.
   Future<void> notify({
     required AgentNoticeKind kind,
     required String chatTitle,
@@ -185,6 +191,7 @@ final class PushService {
     String? approvalId,
     String? questionId,
     String? noticeId,
+    DeviceCapabilities? capabilities,
     Iterable<String>? deviceTokens,
   }) async {
     final settings = await load();
@@ -204,6 +211,7 @@ final class PushService {
         approvalId: approvalId,
         questionId: questionId,
         noticeId: noticeId,
+        capabilities: capabilities,
         deviceTokens: tokens,
       );
     } on Object catch (error) {
@@ -274,6 +282,7 @@ final class PushService {
     String? approvalId,
     String? questionId,
     String? noticeId,
+    DeviceCapabilities? capabilities,
     List<String>? deviceTokens,
   }) async {
     final token = await _readToken();
@@ -304,7 +313,7 @@ final class PushService {
       'collapseKey': noticeId,
       'ttlSeconds': 3600,
       'priority': _priorityOf(kind),
-      'actions': _actionsOf(kind),
+      'actions': _actionsOf(kind, capabilities: capabilities),
       'replyInput': kind == AgentNoticeKind.questionAsked,
       'sentAt': DateTime.now().toUtc().toIso8601String(),
     };
@@ -314,8 +323,27 @@ final class PushService {
     if (deviceTokens != null && deviceTokens.isNotEmpty) {
       payload['deviceTokens'] = deviceTokens;
     }
+    _fitPayload(payload, capabilities.payloadLimit);
     await _deliver(_request(settings, token, payload));
   }
+
+  /// Убирает необязательные поля, чтобы payload поместился в предел устройства.
+  ///
+  /// Сокращение best-effort: обязательные поля (`event`, адресация) остаются
+  /// всегда. Если даже после удаления описания и сокращения действий payload
+  /// больше предела (например, из-за списка токенов), уведомление всё равно
+  /// отправляется: лучше доставить частичное, чем потерять событие.
+  static void _fitPayload(Map<String, Object?> payload, int maxBytes) {
+    if (maxBytes <= 0 || _payloadBytes(payload) <= maxBytes) return;
+    if (payload.containsKey('detail')) {
+      payload['detail'] = null;
+    }
+    if (_payloadBytes(payload) <= maxBytes) return;
+    payload['actions'] = const ['open'];
+  }
+
+  static int _payloadBytes(Map<String, Object?> payload) =>
+      utf8.encode(jsonEncode(payload)).length;
 
   /// Приводит адресатов к стабильному виду и убирает повторы.
   ///
@@ -411,8 +439,18 @@ final class PushService {
   ///
   /// Заголовки кнопок не передаются: их переводит клиент, а relay остаётся
   /// тупым транспортом. `reply` означает ввод текста прямо в уведомлении.
-  static List<String> _actionsOf(AgentNoticeKind kind) => switch (kind) {
-    AgentNoticeKind.approvalNeeded => const ['approve', 'deny', 'open'],
+  ///
+  /// Явный манифест без `approvalActions` оставляет только открытие чата:
+  /// кнопка решения на устройстве, которое её не умеет показать, всё равно
+  /// приведёт к отказу сервера. `null` сохраняет полный набор старого клиента.
+  static List<String> _actionsOf(
+    AgentNoticeKind kind, {
+    DeviceCapabilities? capabilities,
+  }) => switch (kind) {
+    AgentNoticeKind.approvalNeeded =>
+      capabilities != null && !capabilities.approvalActions
+          ? const ['open']
+          : const ['approve', 'deny', 'open'],
     AgentNoticeKind.questionAsked => const ['reply', 'open'],
     _ => const ['open'],
   };

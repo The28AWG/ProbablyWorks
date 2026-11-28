@@ -378,6 +378,7 @@ class ProfileService {
       baseUri: baseUri,
       token: _tokens[profile.id] ?? '',
       clientHeaders: _clientInfo.headers,
+      capabilities: _clientInfo.capabilities,
       sessionStore: _clientSessionStore,
       sessionChannel: _clientSessionChannel,
       sessionKey: profile.id,

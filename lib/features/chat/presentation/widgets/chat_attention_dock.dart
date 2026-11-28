@@ -6,6 +6,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_column.da
 import 'package:probably_works/features/models/presentation/model_runtime_labels.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_runtime_builder.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
@@ -201,7 +202,9 @@ class _DockBody extends StatelessWidget {
             ),
           ),
         ),
-      if (state.approvals.length > 1)
+      // Массовое подтверждение скрыто там, где устройство не показывает
+      // действия: иначе кнопка вела бы к отказу сервера.
+      if (state.approvals.length > 1 && state.capabilities.approvalActions)
         _DockItem(
           'approvals-bulk',
           AppBanner(
@@ -215,7 +218,10 @@ class _DockBody extends StatelessWidget {
           ),
         ),
       for (final approval in state.approvals)
-        _DockItem('approval:${approval.id}', _ApprovalCard(request: approval)),
+        _DockItem(
+          'approval:${approval.id}',
+          _ApprovalCard(request: approval, capabilities: state.capabilities),
+        ),
       for (final question in state.questions)
         _DockItem('question:${question.id}', _QuestionCard(question: question)),
       for (final request in state.editFileChanges)
@@ -376,58 +382,72 @@ class _DockEntry {
 }
 
 class _ApprovalCard extends StatelessWidget {
-  const _ApprovalCard({required this.request});
+  const _ApprovalCard({required this.request, required this.capabilities});
 
   final ApprovalRequest request;
+
+  /// Возможности текущего устройства: какие поверхности карточка может
+  /// показать. Решение всё равно проверяется сервером.
+  final DeviceCapabilities capabilities;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final bloc = context.read<ChatBloc>();
     final diff = request.diff;
+    final canDecide = capabilities.approvalActions;
     return ActionCard(
       title: l10n.approvalTitle,
       icon: Icons.lock_clock_outlined,
       tone: AppTone.waiting,
       actions: [
-        TextButton(
-          onPressed: () => _deny(context, bloc, request),
-          child: Text(l10n.approvalDeny),
-        ),
-        if (request.grantable) ...[
+        if (canDecide) ...[
           TextButton(
-            onPressed: () => bloc.add(
-              ChatApprovalAnswered(
-                request.id,
-                const ApprovalDecision.allowTurn(),
-              ),
-            ),
-            child: Text(l10n.approvalAllowTurn),
+            onPressed: () => _deny(context, bloc, request),
+            child: Text(l10n.approvalDeny),
           ),
-          TextButton(
+          if (request.grantable) ...[
+            TextButton(
+              onPressed: () => bloc.add(
+                ChatApprovalAnswered(
+                  request.id,
+                  const ApprovalDecision.allowTurn(),
+                ),
+              ),
+              child: Text(l10n.approvalAllowTurn),
+            ),
+            TextButton(
+              onPressed: () => bloc.add(
+                ChatApprovalAnswered(
+                  request.id,
+                  const ApprovalDecision.allowChat(),
+                ),
+              ),
+              child: Text(l10n.approvalAllowChat),
+            ),
+          ],
+          FilledButton(
             onPressed: () => bloc.add(
               ChatApprovalAnswered(
                 request.id,
-                const ApprovalDecision.allowChat(),
+                const ApprovalDecision.allowOnce(),
               ),
             ),
-            child: Text(l10n.approvalAllowChat),
+            child: Text(l10n.approvalApprove),
           ),
         ],
-        FilledButton(
-          onPressed: () => bloc.add(
-            ChatApprovalAnswered(
-              request.id,
-              const ApprovalDecision.allowOnce(),
-            ),
-          ),
-          child: Text(l10n.approvalApprove),
-        ),
       ],
       children: [
         Text(request.reason, style: Theme.of(context).textTheme.bodyMedium),
         CodeBlock(text: request.summary, maxHeight: 160),
-        if (diff != null && diff.isNotEmpty) DiffView(diff: diff),
+        if (!canDecide)
+          Text(
+            l10n.approvalDeviceUnsupported,
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          ),
+        if (capabilities.diffView && diff != null && diff.isNotEmpty)
+          DiffView(diff: diff),
       ],
     );
   }
