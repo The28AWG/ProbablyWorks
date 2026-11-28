@@ -232,6 +232,8 @@ final class ClientDeviceView {
     this.online = false,
     this.sessionCount = 0,
     this.current = false,
+    this.trusted = false,
+    this.trustedAt,
     this.push,
     this.capabilities,
   });
@@ -256,6 +258,12 @@ final class ClientDeviceView {
 
   /// Это устройство текущего экрана.
   final bool current;
+
+  /// Устройство прошло сопряжение и имеет собственный секрет.
+  final bool trusted;
+
+  /// Когда устройство последний раз сопрягали. `null` — не сопряжено.
+  final DateTime? trustedAt;
 
   /// Адресные push-настройки устройства. `null` — старый сервер или запись
   /// ещё не заводилась; тогда раздел настроек показывает значения по
@@ -305,4 +313,168 @@ abstract interface class ClientDevicesApi {
 
   /// Отключает все экраны устройства, кроме текущего представления.
   Future<void> disconnectClientDevice(String id);
+}
+
+/// Общая настройка доверия устройств.
+final class DeviceTrustState {
+  const DeviceTrustState({
+    this.required = false,
+    this.revision = 0,
+    this.degraded = false,
+    this.recoveryKeySet = false,
+    this.devicePaired = false,
+    this.canPairCurrentDevice = false,
+  });
+
+  /// Требовать ли сопряжённое устройство для подключения.
+  final bool required;
+
+  /// Монотонная ревизия настройки.
+  final int revision;
+
+  /// Настройка включена, но доверенных устройств нет.
+  ///
+  /// Новые подключения закрыты; сервер отвечает на рукопожатие кодом
+  /// `device_trust_degraded`, и открыть доступ можно только одноразовым
+  /// ключом восстановления.
+  final bool degraded;
+
+  /// Задан ли ключ восстановления.
+  final bool recoveryKeySet;
+
+  /// Текущее представление сопряжено: оно предъявило действующий ключ.
+  ///
+  /// Не путать с доверием записи устройства в реестре: после потери ключа
+  /// (переустановка, сброс хранилища секретов) запись остаётся доверенной, а
+  /// представление — нет, и интерфейс предлагает сопрячься заново.
+  final bool devicePaired;
+
+  /// Текущее устройство может поставить ключ без кода.
+  ///
+  /// Пока требование выключено: первый ключ на новом агенте или замена
+  /// потерянного. При включённом требовании `false`.
+  final bool canPairCurrentDevice;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceTrustState &&
+          other.required == required &&
+          other.revision == revision &&
+          other.degraded == degraded &&
+          other.recoveryKeySet == recoveryKeySet &&
+          other.devicePaired == devicePaired &&
+          other.canPairCurrentDevice == canPairCurrentDevice;
+
+  @override
+  int get hashCode => Object.hash(
+    required,
+    revision,
+    degraded,
+    recoveryKeySet,
+    devicePaired,
+    canPairCurrentDevice,
+  );
+}
+
+/// Результат изменения требования доверия.
+///
+/// [recoveryKey] не null только в момент выпуска: сервер отдаёт его один раз,
+/// а в базе хранит хеш.
+final class DeviceTrustUpdate {
+  const DeviceTrustUpdate({required this.state, this.recoveryKey});
+
+  final DeviceTrustState state;
+  final String? recoveryKey;
+}
+
+/// Событие успешного сопряжения устройства.
+///
+/// Приходит на все окна, но диалог сопряжения сопоставляет его по
+/// [pairingId] и показывает успех, не дожидаясь закрытия.
+final class DevicePairingEvent {
+  const DevicePairingEvent({
+    required this.pairingId,
+    required this.deviceId,
+    required this.deviceName,
+    required this.trustedAt,
+  });
+
+  final String pairingId;
+  final String deviceId;
+  final String deviceName;
+  final DateTime trustedAt;
+}
+
+/// Выданный одноразовый код сопряжения.
+final class DevicePairingOffer {
+  const DevicePairingOffer({
+    required this.id,
+    required this.code,
+    required this.expiresAt,
+  });
+
+  /// Идентификатор окна для отмены.
+  final String id;
+
+  /// Код в человекочитаемом виде. Показывается один раз.
+  final String code;
+
+  /// Когда код перестанет действовать.
+  final DateTime expiresAt;
+}
+
+/// Сопряжение и доверие устройств.
+///
+/// Отдельный интерфейс от [ClientDevicesApi]: старый демон умеет список
+/// устройств, но не знает ключей и доверия. Наличие интерфейса не означает,
+/// что сервер умеет сопряжение — это решает [supportsDeviceTrust].
+abstract interface class DeviceTrustApi {
+  /// Умеет ли подключённый сервер сопряжение устройств.
+  bool get supportsDeviceTrust;
+
+  /// Последняя известная настройка доверия.
+  DeviceTrustState get trustState;
+
+  /// Изменения настройки доверия приходят вместе со снимком устройств.
+  Stream<DeviceTrustState> get trustChanges;
+
+  /// Успешные сопряжения. Диалог кода ждёт событие со своим [pairingId].
+  Stream<DevicePairingEvent> get pairingEvents;
+
+  /// Перечитывает снимок устройств и возвращает актуальную настройку.
+  Future<DeviceTrustState> refreshDeviceTrust();
+
+  /// Сопрягает текущее устройство без кода.
+  ///
+  /// Доступно, пока требование сопряжения выключено: на первом запуске и для
+  /// восстановления после потери ключа. После включения требования новый
+  /// ключ ставится только одноразовым кодом с уже сопряжённого устройства.
+  Future<void> pairCurrentDevice();
+
+  /// Открывает окно сопряжения и возвращает одноразовый код.
+  Future<DevicePairingOffer> startDevicePairing();
+
+  /// Отменяет окно сопряжения. Идемпотентно.
+  Future<void> cancelDevicePairing(String id);
+
+  /// Отзывает доверие устройства и закрывает его окна.
+  Future<void> revokeDeviceTrust(String deviceId);
+
+  /// Включает или выключает требование доверенного устройства.
+  ///
+  /// При включении сервер может вернуть одноразовый ключ восстановления.
+  Future<DeviceTrustUpdate> setTrustRequired(bool required);
+
+  /// Снимает требование сопряжения одноразовым ключом восстановления.
+  ///
+  /// Работает без сессии: используется, когда ни одно устройство не может
+  /// пройти рукопожатие. После успеха ключ стирается.
+  Future<void> recoverDeviceTrust(String recoveryKey);
+
+  /// Вводит код сопряжения на этом устройстве.
+  ///
+  /// Сохраняет полученный секрет и повторяет рукопожатие. Бросает исключение,
+  /// если код неверен, истёк или сервер не поддерживает сопряжение.
+  Future<void> claimDevicePairing(String code);
 }

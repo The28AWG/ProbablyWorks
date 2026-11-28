@@ -96,7 +96,7 @@ transport-путей**. Пользователь должен видеть «Р�
 | Handoff-запись | C1/C2/C8: передача чата и рабочей области |
 | Action origin | D1: device key и транспорт в событиях и аудите |
 | Control lease | D4: владелец PTY/терминала |
-| Device delegation | B4/B6: доверенное устройство одобряет новое |
+| Device delegation | B6: доверенное устройство одобряет новое (локальное сопряжение уже есть) |
 | Multi-agent trust | Один device key у нескольких `agentId` |
 
 ## 4. Принципы удалённой модели устройств
@@ -307,7 +307,7 @@ NotificationDelivery {
 | Реестр устройств | Связь с устройством вне LAN | `DeviceRecord`, allowlist, last seen | Имя, настройки, отзыв |
 | B2. Per-device push | Доставка токену | Токен ↔ device key, политика | Регистрация, prefs |
 | Capabilities | Ничего | Учёт возможностей в событиях, push и снимках | Манифест в рукопожатии (описан в [MULTI_VIEW.md](MULTI_VIEW.md)) |
-| B4. Доверенные устройства | Pairing/rendezvous | Allowlist, delegation, revoke | QR/ссылка, approve |
+| Доверенные устройства (реализовано локально) | Pairing/rendezvous | Device key, allowlist, revoke | Сопряжение по коду/QR |
 | B5. Активное устройство | Путь и online | `active` по `lastInteractionAt` | «Взять управление» |
 | B6. Approve по устройству | Доставка | Риск, trust, step-up | Биометрия/подтверждение |
 

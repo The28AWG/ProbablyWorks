@@ -6,6 +6,7 @@ import 'package:probably_works/app/notifications/profile_notice_bridge.dart';
 import 'package:probably_works/app/profiles/agent_profile.dart';
 import 'package:probably_works/app/profiles/local_agent_apis.dart';
 import 'package:probably_works/core/platform/client_info.dart';
+import 'package:probably_works/core/session/device_credential_store.dart';
 import 'package:probably_works/core/session/session_close_signal.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -43,6 +44,7 @@ class ProfileService {
     @ignoreParam this.includeLocal = true,
     @ignoreParam ClientSessionStore? clientSessionStore,
     @ignoreParam ClientSessionChannel? clientSessionChannel,
+    @ignoreParam this.deviceCredentials,
   }) : _clientSessionStore = clientSessionStore ?? MemoryClientSessionStore(),
        _clientSessionChannel =
            clientSessionChannel ?? const NoopClientSessionChannel();
@@ -60,6 +62,15 @@ class ProfileService {
   /// `sessionStorage` + `BroadcastChannel`, на остальных платформах — память.
   final ClientSessionStore _clientSessionStore;
   final ClientSessionChannel _clientSessionChannel;
+
+  /// Хранилище секретов сопряжённых устройств.
+  ///
+  /// `null` — использовать защищённое хранилище приложения. Тесты и
+  /// сценарии без keyring подменяют его хранилищем в памяти.
+  final DeviceCredentialStore? deviceCredentials;
+
+  DeviceCredentialStore get _credentials =>
+      deviceCredentials ?? SecretDeviceCredentialStore(_secrets);
 
   final _changes = StreamController<void>.broadcast();
   final _remote = <String, RemoteAgentApi>{};
@@ -173,6 +184,34 @@ class ProfileService {
   PushApi pushApiFor(AgentProfile profile) =>
       profile.isLocal ? _local.value.push : _remoteFor(profile);
 
+  /// API доверия устройств, если профиль его поддерживает.
+  ///
+  /// Локальный профиль в daemon-режиме тоже работает через HTTP API демона,
+  /// поэтому сопряжение и восстановление доступны и для него. Пока
+  /// [LocalAgentApisProvider] не заполнен, а также в embedded-режиме адаптеры
+  /// не реализуют [DeviceTrustApi], и метод возвращает `null`.
+  DeviceTrustApi? trustApiFor(AgentProfile profile) {
+    if (profile.isLocal) {
+      if (_local.modeOrNull == null) return null;
+      final Object source = _local.value.push;
+      return source is DeviceTrustApi ? source : null;
+    }
+    return _remoteFor(profile);
+  }
+
+  /// Сопряжено ли текущее устройство с агентом профиля.
+  bool isDevicePaired(AgentProfile profile) =>
+      trustApiFor(profile)?.trustState.devicePaired ?? false;
+
+  /// Требование включено, но доверенных устройств на агенте не осталось.
+  ///
+  /// Такой профиль подключится только после ввода ключа восстановления,
+  /// поэтому карточка профиля говорит об этом вместо сухого «офлайн».
+  bool isTrustDegraded(AgentProfile profile) {
+    final state = trustApiFor(profile)?.trustState;
+    return state != null && state.required && state.degraded;
+  }
+
   AgentStatus statusFor(AgentProfile profile) => agentApiFor(profile).status;
 
   Stream<AgentStatus> statusChangesFor(AgentProfile profile) =>
@@ -197,6 +236,35 @@ class ProfileService {
     _changes.add(null);
     unawaited(agentApiFor(profile).checkConnection());
     return profile;
+  }
+
+  /// Вводит код сопряжения на устройстве, к которому относится профиль.
+  ///
+  /// Используется, когда сервер требует доверенное устройство: профиль уже
+  /// знает адрес и токен, но рукопожатие без ключа отклоняется. Код выдаётся
+  /// на уже доверенном устройстве и действует ограниченное время.
+  Future<void> pairDevice(String profileId, String code) async {
+    final profile = byId(profileId);
+    final api = profile == null ? null : trustApiFor(profile);
+    if (api == null) {
+      throw StateError('profile $profileId does not support device trust');
+    }
+    await api.claimDevicePairing(code.trim());
+    _changes.add(null);
+  }
+
+  /// Снимает требование сопряжения одноразовым ключом восстановления.
+  ///
+  /// Профиль уже знает адрес и токен; ключ нужен, когда ни одно устройство
+  /// не может пройти рукопожатие. После успеха профиль подключается заново.
+  Future<void> recoverTrust(String profileId, String recoveryKey) async {
+    final profile = byId(profileId);
+    final api = profile == null ? null : trustApiFor(profile);
+    if (api == null) {
+      throw StateError('profile $profileId does not support device trust');
+    }
+    await api.recoverDeviceTrust(recoveryKey.trim());
+    _changes.add(null);
   }
 
   Future<void> updateRemote(
@@ -234,6 +302,9 @@ class ProfileService {
     ];
     _tokens.remove(id);
     await _secrets.delete(agentProfileTokenKey(id));
+    // Ключ устройства удаляем через то же хранилище, что передано клиенту:
+    // подменённое в тестах хранилище не должно получать «осиротевший» секрет.
+    await _credentials.delete(id);
     await _disposeRemote(id);
     _clientSessionStore.delete(id);
     await _persist();
@@ -381,6 +452,7 @@ class ProfileService {
       capabilities: _clientInfo.capabilities,
       sessionStore: _clientSessionStore,
       sessionChannel: _clientSessionChannel,
+      deviceCredentials: _credentials,
       sessionKey: profile.id,
     )..startEvents();
     _remote[profile.id] = api;

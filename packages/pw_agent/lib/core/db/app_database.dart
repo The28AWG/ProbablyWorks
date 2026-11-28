@@ -34,13 +34,14 @@ part 'app_database.g.dart';
     LocalModels,
     LocalModelDownloads,
     ClientDevices,
+    DeviceTrustConfigs,
     DevicePushRegistrations,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 34;
+  static const currentSchemaVersion = 36;
 
   static const _uuid = Uuid();
 
@@ -244,6 +245,37 @@ class AppDatabase extends _$AppDatabase {
           await _hasTable('client_devices') &&
           !await _hasColumn('client_devices', 'capabilities')) {
         await m.addColumn(clientDevices, clientDevices.capabilities);
+      }
+      // Версия 35: сопряжение и доверие устройств. Устройство получает
+      // собственный секрет (в базе — только хеш), а общая настройка решает,
+      // требовать ли доверенное устройство при рукопожатии. Таблица,
+      // созданная этим же проходом для базы < 32, уже содержит колонки.
+      if (from < 35) {
+        if (await _hasTable('client_devices')) {
+          if (!await _hasColumn('client_devices', 'trusted')) {
+            await m.addColumn(clientDevices, clientDevices.trusted);
+          }
+          if (!await _hasColumn('client_devices', 'trusted_at')) {
+            await m.addColumn(clientDevices, clientDevices.trustedAt);
+          }
+          if (!await _hasColumn('client_devices', 'credential_hash')) {
+            await m.addColumn(clientDevices, clientDevices.credentialHash);
+          }
+          if (!await _hasColumn('client_devices', 'trust_generation')) {
+            await m.addColumn(clientDevices, clientDevices.trustGeneration);
+          }
+        }
+        if (!await _hasTable('device_trust_configs')) {
+          await m.createTable(deviceTrustConfigs);
+        }
+      }
+      // Версия 36: одноразовый ключ восстановления. Если все доверенные
+      // устройства потеряны, он один раз выключает требование сопряжения,
+      // а в базе хранится только хеш.
+      if (from < 36 &&
+          await _hasTable('device_trust_configs') &&
+          !await _hasColumn('device_trust_configs', 'recovery_hash')) {
+        await m.addColumn(deviceTrustConfigs, deviceTrustConfigs.recoveryHash);
       }
     },
   );

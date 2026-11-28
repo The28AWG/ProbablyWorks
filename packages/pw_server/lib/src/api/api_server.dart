@@ -53,6 +53,7 @@ import 'package:pw_server/src/api/api_access_log.dart';
 import 'package:pw_server/src/api/api_rate_limiter.dart';
 import 'package:pw_server/src/api/api_token.dart';
 import 'package:pw_server/src/api/client_session.dart';
+import 'package:pw_server/src/api/device_pairing.dart';
 import 'package:pw_server/src/web/static_web.dart';
 
 /// Локальный HTTP API поверх агента.
@@ -87,6 +88,7 @@ final class ApiServer {
     this.devicePush,
     this.devicePushApi,
     this.domainChanges,
+    DevicePairingService? pairing,
     String? instanceId,
   }) : _address = address ?? InternetAddress.loopbackIPv4,
        _chatApi = chat,
@@ -94,6 +96,7 @@ final class ApiServer {
        _projectsApi = projects,
        _rateLimiter = rateLimiter ?? ApiRateLimiter(),
        _clientSessions = clientSessions ?? ClientSessionRegistry(),
+       _pairing = pairing ?? DevicePairingService(),
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
        assert(maxConcurrentRequests > 0),
        assert(requestTimeout > Duration.zero) {
@@ -134,6 +137,14 @@ final class ApiServer {
             ],
             _clientSessions.revision,
             _clientDevicesJson(currentSessionId: null),
+            trustRequired: _trustRequired,
+            trustRevision: _trustRevision,
+            trustDegraded: _trustRequired && !_hasTrustedDevices,
+            recoveryKeySet: _recoveryKeySet,
+            canPairCurrentDevice: {
+              for (final session in _clientSessions.list())
+                ApiAccessLog.fingerprint(session.id): _canPairSession(session),
+            },
           ),
         );
       }
@@ -204,6 +215,33 @@ final class ApiServer {
   /// Как и [_deviceCache], обновляется при старте и после изменений. Токен в
   /// этот кэш не попадает: только политика, тихие часы, ревизия и `hasToken`.
   final _devicePushCache = <String, DevicePushRegistration>{};
+
+  /// Одноразовые коды сопряжения. Живут только в памяти процесса.
+  final DevicePairingService _pairing;
+
+  /// Требовать ли доверенное устройство для рукопожатия.
+  ///
+  /// Кэш нужен для синхронной сборки снимков и SSE. Источник истины —
+  /// [ClientDeviceStore.trustConfig]; значение обновляется при старте и после
+  /// изменения через API.
+  var _trustRequired = false;
+
+  /// Ревизия настройки доверия.
+  var _trustRevision = 0;
+
+  /// Есть ли хотя бы одно доверенное устройство.
+  ///
+  /// Нужно для восстановления: если настройка включена, а доверенных устройств
+  /// не осталось (например, базу восстановили из старой копии), сервер не
+  /// должен запирать владельца без объяснений. Рукопожатие в этом состоянии
+  /// отклоняется с отдельным кодом `device_trust_degraded`, по которому
+  /// интерфейс показывает, что доступ открывает только ключ восстановления.
+  var _hasTrustedDevices = false;
+
+  /// Задан ли одноразовый ключ восстановления.
+  ///
+  /// Кэш для снимков; сам ключ в базе не хранится, только хеш.
+  var _recoveryKeySet = false;
 
   final ApiAccessLog? accessLog;
 
@@ -613,7 +651,16 @@ final class ApiServer {
       (request.method == 'GET' && request.uri.path == '/api/v1/health') ||
       (request.method == 'GET' && request.uri.path == '/api/v1/client/probe') ||
       (request.method == 'POST' &&
-          request.uri.path == '/api/v1/client/handshake');
+          request.uri.path == '/api/v1/client/handshake') ||
+      // Погашение кода сопряжения не может требовать сессию: устройство
+      // приходит без неё именно потому, что ещё не допущено. Запрос всё равно
+      // требует Bearer-токен, как и рукопожатие.
+      (request.method == 'POST' &&
+          request.uri.path == '/api/v1/client/pairing/claim') ||
+      // Снятие требования одноразовым ключом работает без сессии: именно
+      // когда все ключи устройств потеряны, сессию создать нечем.
+      (request.method == 'POST' &&
+          request.uri.path == '/api/v1/client/trust/recover');
 
   /// Стабильный id установки из `X-Client-Id`.
   ///
@@ -1067,6 +1114,25 @@ final class ApiServer {
         request.method == 'GET') {
       return _clientDeviceList(request);
     }
+    if (rest.length == 2 &&
+        rest.first == 'devices' &&
+        rest[1] == 'trust' &&
+        request.method == 'PUT') {
+      return _setTrustRequired(request);
+    }
+    if (rest.length == 2 &&
+        rest.first == 'trust' &&
+        rest[1] == 'recover' &&
+        request.method == 'POST') {
+      return _recoverTrust(request);
+    }
+    if (rest.length == 3 &&
+        rest.first == 'devices' &&
+        rest[1] == 'self' &&
+        rest[2] == 'pair' &&
+        request.method == 'POST') {
+      return _pairCurrentDevice(request);
+    }
     if (rest.length == 2 && rest.first == 'devices') {
       if (request.method == 'PATCH') {
         return _renameClientDevice(request, rest[1]);
@@ -1074,9 +1140,32 @@ final class ApiServer {
     }
     if (rest.length == 3 &&
         rest.first == 'devices' &&
+        rest[2] == 'trust' &&
+        request.method == 'DELETE') {
+      return _revokeDeviceTrust(request, rest[1]);
+    }
+    if (rest.length == 3 &&
+        rest.first == 'devices' &&
         rest[2] == 'sessions' &&
         request.method == 'DELETE') {
       return _deleteClientDeviceSessions(request, rest[1]);
+    }
+    if (rest.length == 2 &&
+        rest.first == 'pairing' &&
+        rest[1] == 'claim' &&
+        request.method == 'POST') {
+      return _claimPairing(request);
+    }
+    if (rest.length == 2 &&
+        rest.first == 'pairing' &&
+        rest[1] == 'start' &&
+        request.method == 'POST') {
+      return _startPairing(request);
+    }
+    if (rest.length == 2 &&
+        rest.first == 'pairing' &&
+        request.method == 'DELETE') {
+      return _cancelPairing(request, rest[1]);
     }
     if (rest.length == 3 && rest.first == 'devices' && rest[2] == 'push') {
       return _routeDevicePush(request, rest[1]);
@@ -1144,6 +1233,56 @@ final class ApiServer {
     // сохраняет для него прежнее поведение. Явно присланный объект читается
     // строго, поэтому опечатка не расширяет возможности устройства.
     final capabilities = DeviceCapabilities.fromJson(body['capabilities']);
+    // Доверие проверяется до записи устройства: отклонённое рукопожатие не
+    // должно выглядеть в реестре как успешное подключение. Требование
+    // действует для всех интерфейсов, включая loopback: неявных исключений
+    // нет. Если все ключи потеряны, доступ открывает только одноразовый ключ
+    // восстановления.
+    final deviceKey = info.clientId.isNotEmpty ? info.clientId : info.deviceId;
+    final deviceToken = body['deviceToken'];
+    final store = clientDevices;
+    var trusted = false;
+    if (store != null &&
+        deviceKey.isNotEmpty &&
+        deviceToken is String &&
+        deviceToken.isNotEmpty) {
+      try {
+        trusted = await store.verifyTrust(
+          deviceKey,
+          _deviceCredentialHash(deviceToken),
+        );
+      } on Object catch (error, stackTrace) {
+        // Сбой хранилища — не отказ ключу: клиент по `device_not_trusted`
+        // стирает сохранённый секрет, и временная ошибка базы стоила бы
+        // повторного сопряжения. Отдельный код оставляет ключ на месте.
+        AppLog.root.warning('cannot verify device credential', error);
+        Error.throwWithStackTrace(
+          const AgentApiException(
+            HttpStatus.serviceUnavailable,
+            'device_store_unavailable',
+            'cannot verify the device credential',
+          ),
+          stackTrace,
+        );
+      }
+    }
+    if (_trustRequired && !trusted) {
+      // Если доверенных устройств не осталось, пускать некуда и некого:
+      // клиент по этому коду показывает, что доступ открывает только ключ
+      // восстановления, вместо невнятного «устройство не сопряжено».
+      if (!_hasTrustedDevices) {
+        throw const AgentApiException(
+          HttpStatus.forbidden,
+          'device_trust_degraded',
+          'no trusted device is left; open access with a recovery key',
+        );
+      }
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'device_not_trusted',
+        'this device is not paired with the agent',
+      );
+    }
     // Устройство записывается до создания сессии: событие присутствия уже
     // должно нести сохранённое имя, иначе первое подключение показывало бы
     // подпись без имени до следующего heartbeat.
@@ -1153,6 +1292,7 @@ final class ApiServer {
       capabilities: capabilities,
       previousSessionId: previous,
       previousSessionSecret: previousSecret,
+      trusted: trusted,
     );
     _json(request.response, HttpStatus.ok, {
       'sessionId': session.id,
@@ -1173,6 +1313,18 @@ final class ApiServer {
       // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
       // ответ позволяет отличить сервер, который понял поле, от старого.
       'capabilities': session.capabilities?.toJson(),
+      // Доверие конкретного представления и общая настройка. Клиент по ним
+      // решает, показывать ли «сопряжено» и предлагать ли ввод кода.
+      'trusted': session.trusted,
+      'trustRequired': _trustRequired,
+      'trustRevision': _trustRevision,
+      'trustDegraded': _trustRequired && !_hasTrustedDevices,
+      'recoveryKeySet': _recoveryKeySet,
+      // Сопряжено ли это представление: клиент потерял ключ — значит, нет,
+      // даже если на агенте запись устройства ещё доверенная. По этому полю
+      // интерфейс показывает «устройство сопряжено» и предлагает самопарение.
+      'devicePaired': session.trusted,
+      'canPairCurrentDevice': _canPairSession(session),
     });
   }
 
@@ -1308,6 +1460,12 @@ final class ApiServer {
           : ApiAccessLog.fingerprint(current),
       'instanceId': instanceId,
       'presenceRevision': _clientSessions.revision,
+      'trustRequired': _trustRequired,
+      'trustRevision': _trustRevision,
+      'trustDegraded': _trustRequired && !_hasTrustedDevices,
+      'recoveryKeySet': _recoveryKeySet,
+      'devicePaired': _isSessionDevicePaired(_requestSession(request)),
+      'canPairCurrentDevice': _canPairCurrentDevice(request),
       'sessions': [
         for (final session in sessions)
           _clientSessionJson(
@@ -1332,6 +1490,12 @@ final class ApiServer {
     _json(request.response, HttpStatus.ok, {
       'devices': _clientDevicesJson(currentSessionId: current),
       'presenceRevision': _clientSessions.revision,
+      'trustRequired': _trustRequired,
+      'trustRevision': _trustRevision,
+      'trustDegraded': _trustRequired && !_hasTrustedDevices,
+      'recoveryKeySet': _recoveryKeySet,
+      'devicePaired': _isSessionDevicePaired(_requestSession(request)),
+      'canPairCurrentDevice': _canPairCurrentDevice(request),
     });
     return Future<void>.value();
   }
@@ -1423,6 +1587,478 @@ final class ApiServer {
     for (final session in _clientSessions.list())
       if (ClientSessionRegistry.deviceKeyOf(session) == deviceId) session,
   ];
+
+  /// Проверяет, что реестр устройств доступен.
+  ClientDeviceStore _requireDeviceStore() {
+    final store = clientDevices;
+    if (store == null) {
+      throw const AgentApiException(
+        HttpStatus.serviceUnavailable,
+        'devices_unavailable',
+        'device registry is not available',
+      );
+    }
+    return store;
+  }
+
+  /// Сессия, от имени которой пришёл запрос.
+  ClientSession? _requestSession(HttpRequest request) {
+    final id = request.headers.value(_clientSessionHeader);
+    if (id == null || id.isEmpty) return null;
+    return _clientSessions.byId(id);
+  }
+
+  /// Сопряжено ли представление, от которого пришёл запрос.
+  ///
+  /// Опираемся на признак сессии, а не на запись в реестре: секрет есть только
+  /// у клиента, предъявившего его в рукопожатии. Запись в реестре может быть
+  /// доверенной, а клиент — уже без ключа (переустановка, сброс хранилища
+  /// секретов), и интерфейсу нужно предлагать сопряжение, а не «сопряжено».
+  bool _isSessionDevicePaired(ClientSession? session) =>
+      session?.trusted ?? false;
+
+  /// Можно ли сопрячь текущее устройство без кода.
+  ///
+  /// Пока требование выключено, устройство без действующего ключа может
+  /// поставить себе ключ. После включения забора самопарение закрыто: новые
+  /// устройства приглашают кодом, а если все ключи потеряны — используется
+  /// ключ восстановления, который сначала снимает требование.
+  bool _canPairSession(ClientSession? session) {
+    if (session == null || _trustRequired) return false;
+    return !_isSessionDevicePaired(session);
+  }
+
+  /// Можно ли сопрячь текущее устройство из этого запроса.
+  bool _canPairCurrentDevice(HttpRequest request) =>
+      _canPairSession(_requestSession(request));
+
+  /// SHA-256 одноразового ключа восстановления в hex.
+  static String _recoveryHash(String key) =>
+      sha256.convert(utf8.encode(key)).toString();
+
+  /// SHA-256 секрета устройства в hex.
+  ///
+  /// В реестре хранится только хеш: утечка базы не даёт подключиться как
+  /// доверенное устройство.
+  static String _deviceCredentialHash(String token) =>
+      sha256.convert(utf8.encode(token)).toString();
+
+  /// Открывает окно сопряжения и показывает одноразовый код.
+  ///
+  /// Код может выдать только само сопряжённое устройство. Несопряжённое
+  /// сначала ставит первый ключ (только до включения требования), а дальше
+  /// получает код от доверенного устройства. При включённом требовании
+  /// самопарение закрыто: если все ключи потеряны, используется ключ
+  /// восстановления.
+  Future<void> _startPairing(HttpRequest request) async {
+    final store = _requireDeviceStore();
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.gone,
+        'session_expired',
+        'session is unknown or expired',
+      );
+    }
+    final deviceKey = ClientSessionRegistry.deviceKeyOf(session);
+    if (!await store.isTrusted(deviceKey)) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'device_not_paired',
+        'pair this device before adding another',
+      );
+    }
+    if (!session.trusted) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'trusted_device_required',
+        'pairing can be started from a trusted device only',
+      );
+    }
+    final grant = _pairing.start();
+    _json(request.response, HttpStatus.ok, {
+      'id': grant.id,
+      'code': grant.code,
+      'createdAt': grant.createdAt.toUtc().toIso8601String(),
+      'expiresAt': grant.expiresAt.toUtc().toIso8601String(),
+      'ttlSeconds': _pairing.ttl.inSeconds,
+    });
+  }
+
+  /// Сопрягает текущее устройство без одноразового кода.
+  ///
+  /// Доступно, пока требование доверенного устройства выключено: это первый
+  /// шаг на новом агенте и одновременно восстановление после потери ключа
+  /// (переустановка, сброс хранилища секретов) — новый ключ заменяет старый.
+  /// Код для другого устройства после этого выдаёт уже сопряжённое.
+  Future<void> _pairCurrentDevice(HttpRequest request) async {
+    final store = _requireDeviceStore();
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.gone,
+        'session_expired',
+        'session is unknown or expired',
+      );
+    }
+    if (!_canPairSession(session)) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'pairing_not_allowed',
+        'this device must be paired with a code from a trusted device',
+      );
+    }
+    final info = _clientInfo(request);
+    final recorded = await _recordDevice(info);
+    if (recorded == null) {
+      throw const AgentApiException(
+        HttpStatus.serviceUnavailable,
+        'devices_unavailable',
+        'device registry is not available',
+      );
+    }
+    final token = ApiTokenStore.generateApiToken();
+    final device = await store.setTrust(
+      id: recorded.id,
+      credentialHash: _deviceCredentialHash(token),
+      at: _clientSessions.now,
+    );
+    if (device == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'device_not_found',
+        'device is not registered',
+      );
+    }
+    _deviceCache[device.id] = device;
+    _hasTrustedDevices = true;
+    _clientSessions.setDeviceTrusted(device.id, true);
+    _json(request.response, HttpStatus.ok, {
+      'deviceId': device.id,
+      'deviceToken': token,
+      'trustedAt': (_clientSessions.now).toUtc().toIso8601String(),
+      'devicePaired': true,
+      'canPairCurrentDevice': false,
+      'recoveryKeySet': _recoveryKeySet,
+    });
+  }
+
+  /// Отменяет открытое окно сопряжения.
+  Future<void> _cancelPairing(HttpRequest request, String pairingId) {
+    _requireDeviceStore();
+    _pairing.cancel(pairingId);
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Погашает одноразовый код и выдаёт устройству его секрет.
+  ///
+  /// Маршрут не требует сессии: устройство ещё не допущено. Bearer-токен при
+  /// этом обязателен, как и для рукопожатия. Сам секрет возвращается один раз
+  /// и в реестре остаётся только его хеш.
+  Future<void> _claimPairing(HttpRequest request) async {
+    final store = _requireDeviceStore();
+    final body = await _body(request);
+    final rawCode = body['code'];
+    if (rawCode is! String || rawCode.trim().isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_pairing_code',
+        'pairing code must be a non-empty string',
+      );
+    }
+    final info = _clientInfo(request);
+    final deviceKey = info.clientId.isNotEmpty ? info.clientId : info.deviceId;
+    if (deviceKey.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'client_id_required',
+        'X-Client-Id is required for pairing',
+      );
+    }
+    if (_pairing.find(rawCode) == null) {
+      // Неизвестный, истёкший и уже использованный код выглядят одинаково:
+      // иначе можно было бы отличить «почти угадал» от «не угадал».
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'pairing_code_invalid',
+        'pairing code is invalid or expired',
+      );
+    }
+    // Устройство могло ещё ни разу не появляться в реестре: записываем его
+    // описание до выдачи ключа, иначе доверять будет нечему. Код гасим только
+    // после этого: сбой записи не должен сжигать единственную попытку.
+    final recorded = await _recordDevice(info);
+    if (recorded == null) {
+      throw const AgentApiException(
+        HttpStatus.serviceUnavailable,
+        'devices_unavailable',
+        'device registry is not available',
+      );
+    }
+    final claim = _pairing.claim(rawCode, deviceKey);
+    if (claim == null) {
+      // Окно закрыли или погасили параллельным запросом, пока мы записывали
+      // устройство.
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'pairing_code_invalid',
+        'pairing code is invalid or expired',
+      );
+    }
+    final token = ApiTokenStore.generateApiToken();
+    final device = await store.setTrust(
+      id: deviceKey,
+      credentialHash: _deviceCredentialHash(token),
+      at: _clientSessions.now,
+    );
+    if (device == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'device_not_found',
+        'device is not registered',
+      );
+    }
+    _deviceCache[device.id] = device;
+    _hasTrustedDevices = true;
+    // Сопряжённое устройство может уже держать живое окно: обновляем признак
+    // у всех его сессий, чтобы интерфейс не ждал нового рукопожатия.
+    _clientSessions.setDeviceTrusted(deviceKey, true);
+    // Устройство, которое показывало код, сразу узнаёт об успехе. Событие
+    // глобальное, но интерфейс сопоставляет его по id окна сопряжения.
+    if (!_stateEvents.isClosed) {
+      final name = device.name.isNotEmpty
+          ? device.name
+          : ClientDevice.fallbackName(app: info.app, platform: info.platform);
+      _stateEvents.add(
+        _DevicePaired(
+          pairingId: claim.grant.id,
+          deviceId: deviceKey,
+          deviceName: name,
+          trustedAt: _clientSessions.now,
+        ),
+      );
+    }
+    _json(request.response, HttpStatus.ok, {
+      'deviceId': deviceKey,
+      'deviceToken': token,
+      'trustedAt': (_clientSessions.now).toUtc().toIso8601String(),
+      'trustRequired': _trustRequired,
+      'trustRevision': _trustRevision,
+      'recoveryKeySet': _recoveryKeySet,
+    });
+  }
+
+  /// Включает или выключает требование доверенного устройства.
+  ///
+  /// Включить требование может только сопряжённое устройство: забор ставит
+  /// тот, кто уже внутри. При включении сервер выдаёт одноразовый ключ
+  /// восстановления — единственный способ снять требование, если все ключи
+  /// устройств потеряны. Выключение стирает старый ключ: следующее включение
+  /// выдаст новый.
+  Future<void> _setTrustRequired(HttpRequest request) async {
+    final store = _requireDeviceStore();
+    final body = await _body(request);
+    final required = body['required'];
+    if (required is! bool) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_trust_setting',
+        'required must be a boolean',
+      );
+    }
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.gone,
+        'session_expired',
+        'session is unknown or expired',
+      );
+    }
+    if (required && !_isSessionDevicePaired(session)) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'device_not_paired',
+        'pair this device before requiring trusted devices',
+      );
+    }
+    if ((required || _hasTrustedDevices) && !session.trusted) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'trusted_device_required',
+        'trust settings can be changed from a trusted device only',
+      );
+    }
+    if (required && !await store.hasTrustedDevices()) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'no_trusted_devices',
+        'pair a device before requiring trusted devices',
+      );
+    }
+    final expected = body['expectedRevision'];
+    final expectedRevision = expected is num && expected.isFinite
+        ? expected.toInt()
+        : null;
+    // Ключ восстановления выдаётся один раз — при включении, если его ещё нет.
+    final issueRecoveryKey = required && !await store.hasRecoveryKey();
+    final recoveryKey = issueRecoveryKey
+        ? ApiTokenStore.generateApiToken()
+        : null;
+    final DeviceTrustConfig config;
+    try {
+      config = await store.setTrustRequired(
+        required: required,
+        expectedRevision: expectedRevision,
+        recoveryHash: recoveryKey == null ? null : _recoveryHash(recoveryKey),
+        // Выключение инвалидирует старую калитку: следующее включение
+        // выдаст новый ключ.
+        clearRecovery: !required,
+      );
+    } on DeviceTrustRevisionConflict catch (error, stackTrace) {
+      Error.throwWithStackTrace(
+        AgentApiException(
+          HttpStatus.conflict,
+          'trust_revision_conflict',
+          'trust setting has revision ${error.currentRevision}',
+        ),
+        stackTrace,
+      );
+    }
+    _trustRequired = config.required;
+    _trustRevision = config.revision;
+    _recoveryKeySet = config.recoveryKeySet;
+    _hasTrustedDevices = await store.hasTrustedDevices();
+    if (required) {
+      // Ранее подключённые непроверенные окна больше не должны работать:
+      // устройство без ключа сможет вернуться только после сопряжения.
+      for (final item in _clientSessions.list()) {
+        if (!item.trusted) _clientSessions.remove(item.id);
+      }
+    }
+    _clientSessions.notifyChanged();
+    _json(request.response, HttpStatus.ok, {
+      'required': _trustRequired,
+      'revision': _trustRevision,
+      'trustDegraded': _trustRequired && !_hasTrustedDevices,
+      'recoveryKeySet': _recoveryKeySet,
+      // Сырой ключ возвращается только в момент выпуска. Клиент показывает
+      // его один раз; в базе остаётся только хеш.
+      'recoveryKey': recoveryKey,
+      'devicePaired': _isSessionDevicePaired(_requestSession(request)),
+      'canPairCurrentDevice': _canPairCurrentDevice(request),
+    });
+  }
+
+  /// Снимает требование сопряжения по одноразовому ключу восстановления.
+  ///
+  /// Маршрут не требует сессии: он нужен именно тогда, когда ни одно
+  /// устройство не может пройти рукопожатие. Bearer-токен обязателен, ключ
+  /// сравнивается с хешем в базе. После успеха ключ стирается, а следующее
+  /// включение требования выдаст новый.
+  Future<void> _recoverTrust(HttpRequest request) async {
+    final store = _requireDeviceStore();
+    final body = await _body(request);
+    final raw = body['recoveryKey'];
+    if (raw is! String || raw.trim().isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_recovery_key',
+        'recoveryKey must be a non-empty string',
+      );
+    }
+    final valid = await store.verifyRecoveryKey(_recoveryHash(raw.trim()));
+    if (!valid) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'recovery_key_invalid',
+        'recovery key is invalid or already used',
+      );
+    }
+    final DeviceTrustConfig config;
+    try {
+      config = await store.setTrustRequired(
+        required: false,
+        clearRecovery: true,
+      );
+    } on DeviceTrustRevisionConflict catch (error, stackTrace) {
+      Error.throwWithStackTrace(
+        AgentApiException(
+          HttpStatus.conflict,
+          'trust_revision_conflict',
+          'trust setting has revision ${error.currentRevision}',
+        ),
+        stackTrace,
+      );
+    }
+    _trustRequired = false;
+    _trustRevision = config.revision;
+    _recoveryKeySet = false;
+    _hasTrustedDevices = await store.hasTrustedDevices();
+    AppLog.root.warning(
+      'device trust requirement disabled with a recovery key',
+    );
+    _clientSessions.notifyChanged();
+    _json(request.response, HttpStatus.ok, {
+      'required': false,
+      'revision': _trustRevision,
+      'trustDegraded': false,
+      'recoveryKeySet': false,
+    });
+  }
+
+  /// Отзывает доверие устройства и закрывает его окна.
+  ///
+  /// Последнее доверенное устройство нельзя отозвать, пока действует
+  /// требование: это заперло бы владельца снаружи. Сначала нужно выключить
+  /// требование или сопрячь другое устройство.
+  Future<void> _revokeDeviceTrust(HttpRequest request, String deviceId) async {
+    final store = _requireDeviceStore();
+    final session = _requestSession(request);
+    if (_hasTrustedDevices && !(session?.trusted ?? false)) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'trusted_device_required',
+        'devices can be revoked from a trusted device only',
+      );
+    }
+    final existing = _deviceCache[deviceId];
+    if (existing != null && existing.trusted && _trustRequired) {
+      final remaining = await store.hasTrustedDevices(exceptId: deviceId);
+      if (!remaining) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'last_trusted_device',
+          'cannot revoke the last trusted device while trust is required',
+        );
+      }
+    }
+    final device = await store.revokeTrust(deviceId);
+    if (device == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'device_not_found',
+        'device is not registered',
+      );
+    }
+    _deviceCache[device.id] = device;
+    _hasTrustedDevices = await store.hasTrustedDevices();
+    // Отзыв должен действовать сразу: закрываем все окна устройства, а не
+    // ждём, пока они истекут по TTL.
+    _clientSessions
+      ..removeDeviceSessions(deviceId)
+      ..notifyChanged();
+    _json(request.response, HttpStatus.ok, {
+      'id': device.id,
+      'trusted': false,
+      'trustRequired': _trustRequired,
+      'trustRevision': _trustRevision,
+      'trustDegraded': _trustRequired && !_hasTrustedDevices,
+      'recoveryKeySet': _recoveryKeySet,
+      'devicePaired': _isSessionDevicePaired(_requestSession(request)),
+      'canPairCurrentDevice': _canPairCurrentDevice(request),
+    });
+  }
 
   /// Чтение и изменение push-настроек одного устройства.
   ///
@@ -1700,6 +2336,10 @@ final class ApiServer {
       } on Object catch (error) {
         AppLog.root.warning('cannot load client devices', error);
       }
+      // Настройка доверия читается отдельно от списка: ошибка списка не должна
+      // оставлять забор выключенным, иначе сервер молча принимал бы
+      // несопряжённые рукопожатия.
+      await _refreshTrustState();
     }
     // Push-настройки грузятся независимо от реестра устройств: у них своя
     // таблица, и узкая сборка без реестра всё равно должна отдавать снимок.
@@ -1714,6 +2354,29 @@ final class ApiServer {
         );
     } on Object catch (error) {
       AppLog.root.warning('cannot load device push settings', error);
+    }
+  }
+
+  /// Перечитывает настройку доверия и наличие сопряжённых устройств.
+  ///
+  /// Ошибка хранилища не должна ронять API: остаётся последнее известное
+  /// значение, а доверие в худшем случае не включается.
+  Future<void> _refreshTrustState() async {
+    final store = clientDevices;
+    if (store == null) {
+      _trustRequired = false;
+      _trustRevision = 0;
+      _hasTrustedDevices = false;
+      return;
+    }
+    try {
+      final config = await store.trustConfig();
+      _trustRequired = config.required;
+      _trustRevision = config.revision;
+      _recoveryKeySet = config.recoveryKeySet;
+      _hasTrustedDevices = await store.hasTrustedDevices();
+    } on Object catch (error) {
+      AppLog.root.warning('cannot read device trust settings', error);
     }
   }
 
@@ -1897,6 +2560,10 @@ final class ApiServer {
       'online': sessions.any((session) => !session.isExpiredAt(now)),
       'sessionCount': sessions.length,
       'current': sessions.any((session) => session.id == currentSessionId),
+      // Доверие — свойство устройства, а не конкретного окна. Живая сессия
+      // может нести ещё не обновлённый признак, поэтому опираемся на запись.
+      'trusted': cached?.trusted ?? false,
+      'trustedAt': cached?.trustedAt?.toUtc().toIso8601String(),
       // null — push-настройки устройства ещё не заводились. Клиент тогда не
       // показывает политику и не притворяется, что токен есть.
       'push': _devicePushJson(push),
@@ -1959,6 +2626,9 @@ final class ApiServer {
       // должно выглядеть как «пользователь здесь» и глушить уведомления.
       'active': session.isPresentAt(now, _clientSessions.activeTimeout),
       'attention': deviceKey == attentionDeviceKey,
+      // Признак конкретного представления: после сопряжения он появляется у
+      // всех окон устройства, после отзыва — сессии закрываются.
+      'trusted': session.trusted,
       'presenceRevision': session.presenceRevision,
       'online': !session.isExpiredAt(now),
       'current': current,
@@ -4703,6 +5373,12 @@ bool _deviceMatchesSession(
     {
       'currentSessionId': currentSessionFingerprint,
       'presenceRevision': value.revision,
+      'trustRequired': value.trustRequired,
+      'trustRevision': value.trustRevision,
+      'trustDegraded': value.trustDegraded,
+      'recoveryKeySet': value.recoveryKeySet,
+      'canPairCurrentDevice':
+          value.canPairCurrentDevice[currentSessionFingerprint] ?? false,
       'sessions': [
         for (final session in value.sessions)
           {...session, 'current': session['id'] == currentSessionFingerprint},
@@ -4735,6 +5411,15 @@ bool _deviceMatchesSession(
   _DraftChanged value => (
     'draftChanged',
     {'chatId': value.chatId, 'revision': value.revision},
+  ),
+  _DevicePaired value => (
+    'devicePaired',
+    {
+      'pairingId': value.pairingId,
+      'deviceId': value.deviceId,
+      'deviceName': value.deviceName,
+      'trustedAt': value.trustedAt.toUtc().toIso8601String(),
+    },
   ),
   _ => ('unknown', {'type': event.runtimeType.toString()}),
 };
@@ -4777,11 +5462,30 @@ final class _ChatReadChanged {
 /// одно и то же событие получают все клиенты, а «текущая» сессия у каждого
 /// своя.
 final class _ClientSessionsChanged {
-  const _ClientSessionsChanged(this.sessions, this.revision, this.devices);
+  const _ClientSessionsChanged(
+    this.sessions,
+    this.revision,
+    this.devices, {
+    required this.trustRequired,
+    required this.trustRevision,
+    required this.trustDegraded,
+    required this.recoveryKeySet,
+    required this.canPairCurrentDevice,
+  });
 
   final List<Map<String, Object?>> sessions;
   final int revision;
   final List<Map<String, Object?>> devices;
+  final bool trustRequired;
+  final int trustRevision;
+  final bool trustDegraded;
+  final bool recoveryKeySet;
+
+  /// Доступность самопарения по fingerprint сессии.
+  ///
+  /// Событие одно на всех, а возможность зависит от того, можно ли ещё
+  /// поставить первый ключ: только до включения требования.
+  final Map<String, bool> canPairCurrentDevice;
 }
 
 final class _StateChanged {
@@ -4790,9 +5494,26 @@ final class _StateChanged {
   final String area;
 }
 
+/// Одноразовый код успешно погашен.
+///
+/// Событие нужно устройству, которое показало код: оно меняет диалог на
+/// «устройство сопряжено», не дожидаясь закрытия окна.
+final class _DevicePaired {
+  const _DevicePaired({
+    required this.pairingId,
+    required this.deviceId,
+    required this.deviceName,
+    required this.trustedAt,
+  });
+
+  final String pairingId;
+  final String deviceId;
+  final String deviceName;
+  final DateTime trustedAt;
+}
+
 final class _DraftChanged {
   const _DraftChanged(this.chatId, this.revision);
-
   final String chatId;
   final int revision;
 }

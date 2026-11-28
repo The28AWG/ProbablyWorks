@@ -71,6 +71,7 @@ final class ClientSession {
     required this.lastSeenAt,
     required this.ttl,
     this.capabilities,
+    this.trusted = false,
   }) : deviceId = info.deviceId,
        clientId = info.clientId,
        clientApp = info.app,
@@ -115,6 +116,13 @@ final class ClientSession {
   /// сохраняет прежнее поведение и считает доступными все поверхности. Само
   /// поле не даёт прав: это описание интерфейса, а не доверие устройства.
   DeviceCapabilities? capabilities;
+
+  /// Устройство этой сессии прошло сопряжение и подтвердило свой секрет.
+  ///
+  /// Это runtime-признак конкретного представления: после отзыва устройства
+  /// сессия удаляется, а новое рукопожатие без действующего секрета получает
+  /// `trusted = false`.
+  bool trusted;
 
   /// SSE-соединения этой сессии. Нужны, чтобы `DELETE /client/session`
   /// и истечение TTL закрывали поток, а не оставляли его висеть.
@@ -423,6 +431,7 @@ final class ClientSessionRegistry {
     DeviceCapabilities? capabilities,
     String? previousSessionId,
     String? previousSessionSecret,
+    bool trusted = false,
   }) {
     final at = now;
     if (previousSessionId != null && previousSessionId.isNotEmpty) {
@@ -436,6 +445,7 @@ final class ClientSessionRegistry {
             // Манифест заменяем целиком: после обновления клиента набор
             // возможностей мог измениться, а `null` означает старый клиент.
             ..capabilities = capabilities
+            ..trusted = trusted
             ..touch(at);
           _notify();
           return previous;
@@ -450,6 +460,7 @@ final class ClientSessionRegistry {
       lastSeenAt: at,
       ttl: ttl,
       capabilities: capabilities,
+      trusted: trusted,
     );
     _sessions[session.id] = session;
     _notify();
@@ -774,6 +785,38 @@ final class ClientSessionRegistry {
           session.activeChatId == chatId &&
           session.activeChatAtEnd,
     );
+  }
+
+  /// Помечает все живые сессии устройства доверенными или нет.
+  ///
+  /// Вызывается после сопряжения и отзыва. Сессия — представление устройства,
+  /// поэтому признак должен обновиться сразу во всех его окнах, не дожидаясь
+  /// нового рукопожатия.
+  void setDeviceTrusted(String deviceKey, bool trusted) {
+    var changed = false;
+    for (final session in _sessions.values) {
+      if (ClientSessionRegistry.deviceKeyOf(session) != deviceKey) continue;
+      if (session.trusted == trusted) continue;
+      session.trusted = trusted;
+      changed = true;
+    }
+    if (changed) _notify();
+  }
+
+  /// Закрывает все сессии устройства и возвращает их число.
+  ///
+  /// Используется при отзыве доверия: отозванный экран не должен продолжать
+  /// работать до истечения TTL.
+  int removeDeviceSessions(String deviceKey) {
+    final ids = [
+      for (final session in _sessions.values)
+        if (ClientSessionRegistry.deviceKeyOf(session) == deviceKey) session.id,
+    ];
+    for (final id in ids) {
+      _removeSession(id);
+    }
+    if (ids.isNotEmpty) _notify();
+    return ids.length;
   }
 
   /// Сортировка активных сессий: недавнее взаимодействие важнее свежести

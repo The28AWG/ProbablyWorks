@@ -9,6 +9,7 @@ import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
@@ -45,7 +46,10 @@ void main() {
 
   tearDown(() => db.close());
 
-  ProfileService service() => ProfileService(
+  ProfileService service({
+    PushApi? push,
+    LocalRuntimeMode mode = LocalRuntimeMode.embedded,
+  }) => ProfileService(
     clientSettings,
     secrets,
     (LocalAgentApisProvider()..set(
@@ -59,7 +63,8 @@ void main() {
         mcp: _FakeMcpApi(),
         plugins: _FakePluginApi(),
         audit: _FakeSecurityAuditApi(),
-        push: _FakePushApi(),
+        push: push ?? _FakePushApi(),
+        mode: mode,
       ),
     )),
     const ClientInfo.fallback(),
@@ -89,6 +94,16 @@ void main() {
     await second.removeRemote(remote.id);
     expect(second.byId(remote.id), isNull);
     expect(secrets.values[agentProfileTokenKey(remote.id)], isNull);
+  });
+
+  test('local daemon profile exposes device trust actions', () async {
+    final push = _FakeTrustPushApi();
+    final local = service(push: push, mode: LocalRuntimeMode.localDaemon);
+    await local.load();
+
+    final profile = local.profiles.single;
+    expect(local.trustApiFor(profile), same(push));
+    expect(local.isDevicePaired(profile), isFalse);
   });
 
   test('migrates GUI secrets to local daemon once', () async {
@@ -243,6 +258,28 @@ final class _FakePushApi implements PushApi {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('PushApi is not used in profile tests');
+}
+
+/// Push API, который одновременно умеет доверие устройств.
+///
+/// Нужен, чтобы проверить локальный daemon-профиль: он ходит в API демона и
+/// должен показывать те же действия сопряжения, что и удалённый профиль.
+final class _FakeTrustPushApi implements PushApi, DeviceTrustApi {
+  @override
+  bool get supportsDeviceTrust => true;
+
+  @override
+  DeviceTrustState get trustState => const DeviceTrustState();
+
+  @override
+  Stream<DeviceTrustState> get trustChanges => const Stream.empty();
+
+  @override
+  Stream<DevicePairingEvent> get pairingEvents => const Stream.empty();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('trust API is not used in this test');
 }
 
 final class _MigrationSettingsApi implements AgentSettingsApi {

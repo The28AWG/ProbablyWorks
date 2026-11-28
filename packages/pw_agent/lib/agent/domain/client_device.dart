@@ -19,6 +19,8 @@ final class ClientDevice {
     required this.lastSeenAt,
     this.nameCustom = false,
     this.capabilities,
+    this.trusted = false,
+    this.trustedAt,
   });
 
   /// `clientId` установки или запасной `deviceId`.
@@ -48,11 +50,22 @@ final class ClientDevice {
   /// устройства нет живой сессии. Это описание интерфейса, а не доверие.
   final DeviceCapabilities? capabilities;
 
+  /// Устройство прошло сопряжение и имеет собственный ключ-секрет.
+  ///
+  /// Сам секрет в реестре не хранится: только его SHA-256. Флаг означает, что
+  /// устройство можно считать доверенным при рукопожатии и, в дальнейшем, при
+  /// решениях по опасным действиям. Для старых записей — `false`.
+  final bool trusted;
+
+  /// Когда устройство последний раз успешно сопрягали. `null` — не сопряжено.
+  final DateTime? trustedAt;
+
   /// Копия записи с изменёнными полями.
   ///
   /// [capabilities] нельзя сбросить в `null`: манифест обновляется только
   /// новым рукопожатием, а старый клиент не должен стирать последний известный
-  /// набор.
+  /// набор. [trustedAt] тоже не сбрасывается неявно: отзыв доверия выполняется
+  /// отдельным методом репозитория.
   ClientDevice copyWith({
     String? id,
     String? name,
@@ -63,6 +76,8 @@ final class ClientDevice {
     DateTime? firstSeenAt,
     DateTime? lastSeenAt,
     DeviceCapabilities? capabilities,
+    bool? trusted,
+    DateTime? trustedAt,
   }) => ClientDevice(
     id: id ?? this.id,
     name: name ?? this.name,
@@ -73,6 +88,8 @@ final class ClientDevice {
     firstSeenAt: firstSeenAt ?? this.firstSeenAt,
     lastSeenAt: lastSeenAt ?? this.lastSeenAt,
     capabilities: capabilities ?? this.capabilities,
+    trusted: trusted ?? this.trusted,
+    trustedAt: trustedAt ?? this.trustedAt,
   );
 
   /// Предел длины имени. Ограничение защищает заголовки, журнал и интерфейс
@@ -138,4 +155,66 @@ enum ClientDeviceNameProblem {
 
   /// Имя длиннее [ClientDevice.maxNameLength].
   tooLong,
+}
+
+/// Общая настройка доверия устройств.
+///
+/// Когда [required] включено, рукопожатие без действующего ключа устройства
+/// отклоняется. Ревизия растёт при каждом изменении, чтобы два окна не
+/// перезаписывали решение друг друга молча.
+final class DeviceTrustConfig {
+  const DeviceTrustConfig({
+    this.required = false,
+    this.revision = 0,
+    this.recoveryKeySet = false,
+  });
+
+  /// Требовать ли сопряжённое устройство для подключения.
+  final bool required;
+
+  /// Монотонная ревизия настройки.
+  final int revision;
+
+  /// Задан ли одноразовый ключ восстановления.
+  ///
+  /// Сам ключ в базе не хранится — только его хеш. Флаг нужен интерфейсу,
+  /// чтобы предупредить, что калитка восстановления не настроена.
+  final bool recoveryKeySet;
+
+  /// Копия с изменёнными полями.
+  DeviceTrustConfig copyWith({
+    bool? required,
+    int? revision,
+    bool? recoveryKeySet,
+  }) => DeviceTrustConfig(
+    required: required ?? this.required,
+    revision: revision ?? this.revision,
+    recoveryKeySet: recoveryKeySet ?? this.recoveryKeySet,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceTrustConfig &&
+          other.required == required &&
+          other.revision == revision &&
+          other.recoveryKeySet == recoveryKeySet;
+
+  @override
+  int get hashCode => Object.hash(required, revision, recoveryKeySet);
+}
+
+/// Настройку доверия изменили из другого окна.
+///
+/// [currentRevision] — ревизия, которая уже лежит в хранилище. Сервер
+/// возвращает её клиенту, чтобы тот перечитал снимок и повторил решение с
+/// актуальным номером.
+final class DeviceTrustRevisionConflict implements Exception {
+  const DeviceTrustRevisionConflict(this.currentRevision);
+
+  final int currentRevision;
+
+  @override
+  String toString() =>
+      'DeviceTrustRevisionConflict(currentRevision: $currentRevision)';
 }

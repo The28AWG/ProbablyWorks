@@ -55,3 +55,34 @@ final class NoopClientSessionChannel implements ClientSessionChannel {
   // ignore: no-empty-block, у заглушки нет ресурсов для закрытия
   void close() {}
 }
+
+/// Хранилище секрета сопряжённого устройства.
+///
+/// Секрет живёт дольше сессии и переживает перезапуск приложения: именно им
+/// устройство подтверждает доверие при следующем рукопожатии. Абстракция
+/// отделяет `pw_client` от конкретного хранилища секретов приложения.
+abstract interface class DeviceCredentialStore {
+  /// Читает секрет профиля или null, если устройство не сопряжено.
+  Future<String?> read(String key);
+
+  /// Сохраняет секрет профиля.
+  Future<void> write(String key, String value);
+
+  /// Удаляет секрет профиля.
+  Future<void> delete(String key);
+}
+
+/// Хранилище секретов устройств в памяти: для тестов и профилей без
+/// защищённого хранилища. После перезапуска процессы сопряжение теряется.
+final class MemoryDeviceCredentialStore implements DeviceCredentialStore {
+  final Map<String, String> _values = {};
+
+  @override
+  Future<String?> read(String key) async => _values[key];
+
+  @override
+  Future<void> write(String key, String value) async => _values[key] = value;
+
+  @override
+  Future<void> delete(String key) async => _values.remove(key);
+}

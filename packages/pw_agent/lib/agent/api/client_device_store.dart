@@ -37,4 +37,60 @@ abstract interface class ClientDeviceStore {
 
   /// Обновляет последнюю активность устройства, не откатывая её назад.
   Future<void> touch(String id, DateTime lastSeenAt);
+
+  /// Помечает устройство доверенным и сохраняет хеш его секрета.
+  ///
+  /// [credentialHash] — SHA-256 от секрета в hex; сам секрет в реестр не
+  /// попадает. Повторное сопряжение заменяет хеш и увеличивает поколение.
+  /// Возвращает `null`, если устройства нет.
+  Future<ClientDevice?> setTrust({
+    required String id,
+    required String credentialHash,
+    required DateTime at,
+  });
+
+  /// Снимает доверие и удаляет хеш секрета.
+  ///
+  /// Возвращает `null`, если устройства нет. Повторный отзыв безопасен.
+  Future<ClientDevice?> revokeTrust(String id);
+
+  /// Совпадает ли секрет с сохранённым хешем.
+  ///
+  /// Сравнение постоянного времени не даёт подбирать хеш по задержке. Для
+  /// несопряжённого устройства всегда `false`.
+  Future<bool> verifyTrust(String id, String credentialHash);
+
+  /// Прошло ли устройство сопряжение.
+  ///
+  /// Смотрит на доверие записи в реестре, а не на конкретное представление.
+  /// Сервер проверяет им право выдавать коды сопряжения: ключ есть у
+  /// устройства, а его окна делят одну запись.
+  Future<bool> isTrusted(String id);
+
+  /// Есть ли хотя бы одно доверенное устройство.
+  ///
+  /// [exceptId] исключает одно устройство: перед отзывом последнего
+  /// доверенного серверу нужно знать, останется ли хоть кто-то.
+  Future<bool> hasTrustedDevices({String? exceptId});
+
+  /// Текущая общая настройка доверия.
+  Future<DeviceTrustConfig> trustConfig();
+
+  /// Сохраняет настройку доверия.
+  ///
+  /// [expectedRevision] — ревизия, которую видел клиент. Если она уже
+  /// устарела, бросает [DeviceTrustRevisionConflict], чтобы два окна не
+  /// перезаписывали решение друг друга молча.
+  Future<DeviceTrustConfig> setTrustRequired({
+    required bool required,
+    int? expectedRevision,
+    String? recoveryHash,
+    bool clearRecovery = false,
+  });
+
+  /// Задан ли одноразовый ключ восстановления.
+  Future<bool> hasRecoveryKey();
+
+  /// Проверяет ключ восстановления постоянным по времени сравнением.
+  Future<bool> verifyRecoveryKey(String recoveryHash);
 }

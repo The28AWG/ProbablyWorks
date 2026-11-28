@@ -331,11 +331,57 @@ class ClientDevices extends Table {
   /// не отправлял телефону действия и объём, которых тот не показывает.
   TextColumn get capabilities => text().withDefault(const Constant(''))();
 
+  /// Устройство прошло сопряжение.
+  ///
+  /// Сам ключ устройства здесь не хранится: только его SHA-256 в
+  /// [credentialHash]. Флаг нужен списку устройств и проверке рукопожатия.
+  BoolColumn get trusted => boolean().withDefault(const Constant(false))();
+
+  /// Когда устройство последний раз успешно сопрягали.
+  DateTimeColumn get trustedAt => dateTime().nullable()();
+
+  /// SHA-256 от секрета устройства в hex.
+  ///
+  /// Пустая строка — устройство не сопряжено. В базе нет самого секрета:
+  /// утечка файла базы не даёт подключиться как доверенное устройство.
+  TextColumn get credentialHash => text().withDefault(const Constant(''))();
+
+  /// Поколение ключа устройства. Растёт при сопряжении и отзыве.
+  ///
+  /// По нему можно отличить повтор старого запроса от нового сопряжения, не
+  /// раскрывая сам секрет.
+  IntColumn get trustGeneration => integer().withDefault(const Constant(0))();
+
   DateTimeColumn get firstSeenAt => dateTime()();
   DateTimeColumn get lastSeenAt => dateTime()();
 
   @override
   Set<Column<Object>> get primaryKey => {clientId};
+}
+
+/// Одна общая настройка доверия устройств.
+///
+/// Отдельная таблица, а не строка в `kv_settings`: настройка нужна серверу при
+/// рукопожатии, а не только сервису настроек агента. Строка всегда одна
+/// (`id = 0`), а [revision] защищает от гонки двух окон.
+@DataClassName('DeviceTrustConfigRow')
+class DeviceTrustConfigs extends Table {
+  IntColumn get id => integer()();
+
+  /// Требовать ли сопряжённое устройство для рукопожатия.
+  BoolColumn get required => boolean().withDefault(const Constant(false))();
+
+  /// SHA-256 одноразового ключа восстановления в hex.
+  ///
+  /// Пустая строка — ключ не задан или уже использован. Ключ позволяет один
+  /// раз выключить требование сопряжения, если все доверенные устройства
+  /// потеряны; после использования он стирается.
+  TextColumn get recoveryHash => text().withDefault(const Constant(''))();
+
+  IntColumn get revision => integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
 }
 
 /// Push-настройки устройства: политика, тихие часы и факт наличия токена.

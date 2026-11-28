@@ -18,6 +18,7 @@ import 'package:probably_works/core/notify/app_notifier_plugin.dart';
 import 'package:probably_works/core/notify/notification_action.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/core/platform/client_info.dart';
+import 'package:probably_works/core/session/device_credential_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/core/storage/download_notifications.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
@@ -37,6 +38,7 @@ import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/db/db_connection.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/notify/app_notifier.dart';
+import 'package:pw_agent/core/security/secret_store.dart';
 import 'package:pw_agent/core/security/system_secret_store.dart';
 import 'package:pw_agent/host/ssh_connection_pool.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
@@ -189,6 +191,7 @@ Future<bool> _bootstrapDaemon(
     token: daemon.token,
     clientHeaders: clientInfo.headers,
     capabilities: clientInfo.capabilities,
+    deviceCredentials: SecretDeviceCredentialStore(getIt<SecretStore>()),
   )..startEvents();
   getIt<LocalAgentApisProvider>().set(
     LocalAgentApis(

@@ -32,6 +32,7 @@ import 'package:probably_works/features/settings/presentation/widgets/push_notif
 import 'package:probably_works/features/settings/presentation/widgets/security_audit_section.dart';
 import 'package:probably_works/features/settings/presentation/widgets/security_profile_editor.dart';
 import 'package:probably_works/features/settings/presentation/widgets/settings_form_row.dart';
+import 'package:probably_works/features/settings/presentation/widgets/trusted_devices_section.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -237,6 +238,7 @@ class _SettingsViewState extends State<_SettingsView> {
     final Object pushSource = pushApi;
     final devicePushApi = pushSource is DevicePushApi ? pushSource : null;
     final clientDevicesApi = pushSource is ClientDevicesApi ? pushSource : null;
+    final deviceTrustApi = pushSource is DeviceTrustApi ? pushSource : null;
     // Пауза и входящие живут на одном адаптере чата: так раздел настроек не
     // делает отдельный HTTP-клиент и видит те же события, что и список чатов.
     final Object attentionSource = scope?.chatApi ?? getIt<ChatApi>();
@@ -326,6 +328,7 @@ class _SettingsViewState extends State<_SettingsView> {
                 pushApi,
                 devicePushApi,
                 clientDevicesApi,
+                deviceTrustApi,
                 attentionApi,
                 pauseApi,
                 offline: offline,
@@ -662,6 +665,7 @@ class _SettingsViewState extends State<_SettingsView> {
     PushApi pushApi,
     DevicePushApi? devicePushApi,
     ClientDevicesApi? clientDevicesApi,
+    DeviceTrustApi? deviceTrustApi,
     AttentionApi? attentionApi,
     AttentionPauseApi? pauseApi, {
     required bool offline,
@@ -834,6 +838,11 @@ class _SettingsViewState extends State<_SettingsView> {
     if (!offline && devicePushApi != null && clientDevicesApi != null)
       DevicePushSettingsSection(
         deviceApi: devicePushApi,
+        devicesApi: clientDevicesApi,
+      ),
+    if (!offline && deviceTrustApi != null && clientDevicesApi != null)
+      TrustedDevicesSection(
+        trustApi: deviceTrustApi,
         devicesApi: clientDevicesApi,
       ),
     if (!offline && attentionApi != null && pauseApi != null)

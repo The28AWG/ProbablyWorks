@@ -61,7 +61,14 @@ DELETE /api/v1/client/sessions/{id} убрать другое подключен
 GET    /api/v1/client/sessions
 GET    /api/v1/client/devices        реестр устройств: имя и последняя активность
 PATCH  /api/v1/client/devices/{id}   переименовать устройство
+PUT    /api/v1/client/devices/trust  требовать ли доверенное устройство
+POST   /api/v1/client/devices/self/pair  поставить ключ текущему устройству
+DELETE /api/v1/client/devices/{id}/trust  отозвать доверие устройства
+POST   /api/v1/client/trust/recover   снять требование одноразовым ключом
 DELETE /api/v1/client/devices/{id}/sessions  убрать остальные экраны устройства
+POST   /api/v1/client/pairing/start  открыть окно сопряжения и получить код
+POST   /api/v1/client/pairing/claim  погасить код и получить ключ устройства
+DELETE /api/v1/client/pairing/{id}   отменить окно сопряжения
 GET    /api/v1/client/devices/{id}/push     push-политика и наличие токена
 PUT    /api/v1/client/devices/{id}/push     зарегистрировать токен устройства
 PATCH  /api/v1/client/devices/{id}/push     политика и тихие часы устройства
@@ -200,6 +207,7 @@ Content-Type: application/json
   "protocol": 1,
   "previousSessionId": "...",
   "previousSessionSecret": "...",
+  "deviceToken": "...",
   "capabilities": {
     "diffView": true,
     "terminal": true,
@@ -215,8 +223,28 @@ Content-Type: application/json
 
 Ответ содержит `sessionId`, `resumeSecret`, `instanceId`, отпечаток
 `deviceId`, стабильный `clientId`, `deviceName`, срок `expiresAt`, интервал
-heartbeat, текущую `presenceRevision` и принятый `capabilities`. Дальше клиент
+heartbeat, текущую `presenceRevision`, принятый `capabilities`, а также
+`trusted`, `trustRequired`, `trustRevision`, `trustDegraded`, `recoveryKeySet`,
+`devicePaired` и `canPairCurrentDevice`. Дальше клиент
 передаёт `X-Client-Session: <sessionId>` на всех запросах, включая SSE.
+
+`deviceToken` — необязательный ключ сопряжённого устройства. Сервер хранит
+только его SHA-256 и при совпадении помечает сессию `trusted`. Если включено
+`trustRequired`, рукопожатие без действующего ключа получает `403
+device_not_trusted`, и исключений нет: требование действует и для `127.0.0.1`.
+Если доверенных устройств не осталось (например, базу восстановили из старой
+копии), ответ — `403 device_trust_degraded`: подключиться можно только ключом
+восстановления через `POST /client/trust/recover`, после чего требование
+снимается и устройство сопрягается заново. Сбой чтения реестра на агенте — `503
+device_store_unavailable`; это не отзыв ключа, и клиент сохраняет его.
+`deviceToken` не заменяет Bearer-токен и не является сессией: это второй фактор
+для решений и явного отзыва.
+
+`devicePaired` описывает именно это представление: `true` только если оно
+предъявило действующий ключ. Запись в реестре может оставаться доверенной, когда
+клиент уже потерял ключ (переустановка, сброс хранилища секретов); тогда
+`devicePaired` равен `false`, а `canPairCurrentDevice` — `true`, и устройство
+ставит новый ключ через `POST /client/devices/self/pair`.
 
 `capabilities` — необязательный манифест возможностей устройства. Поле
 описывает интерфейс, а не доверие и не права: сервер использует его, чтобы не
@@ -265,7 +293,9 @@ heartbeat, текущую `presenceRevision` и принятый `capabilities`.
 - `410 session_expired` означает, что запрос не выполнен и его можно
   безопасно повторить после нового рукопожатия.
 - `400 session_required` — заголовка нет. Исключения: `/health`,
-  `/client/probe` и `/client/handshake`.
+  `/client/probe`, `/client/handshake`, `/client/pairing/claim` и
+  `/client/trust/recover`. Последние два работают по Bearer, но без сессии:
+  устройство ещё не допущено или заперто требованием сопряжения.
 - `PUT /client/session` принимает `{"focused": true, "activeChatId": "..."}`
   для присутствия, необязательную `presenceRevision` и `{"closing": true}`
   для отложенного закрытия вкладки. Новый клиент добавляет
@@ -317,6 +347,48 @@ heartbeat, текущую `presenceRevision` и принятый `capabilities`.
   текущего. Это уборка представлений, а не отзыв доступа: открытые экраны
   пройдут рукопожатие заново. `clientId` и имя устройства — маршрутизация и
   подпись, а не граница безопасности.
+- Сопряжение и доверие. `POST /client/devices/self/pair` ставит ключ текущему
+  устройству без кода и возвращает его `deviceToken`. Это первый шаг, пока
+  требование выключено, и восстановление после потери ключа: новый ключ
+  заменяет старый. `POST /client/pairing/start` открывает окно на 5 минут
+  и возвращает `{id, code, expiresAt, ttlSeconds}`; код показывается один раз,
+  в памяти сервера лежит только `SHA-256`. Начинать сопряжение может только
+  уже сопряжённое устройство, иначе ответ — `403 device_not_paired`.
+  `POST /client/pairing/claim` принимает `{"code": "…"}` и заголовок
+  `X-Client-Id`, а в ответ отдаёт `deviceToken` — ключ устройства. После этого
+  рукопожатие с этим ключом получает `trusted: true`. Код одноразовый;
+  неизвестный, истёкший и уже использованный код одинаково дают
+  `403 pairing_code_invalid`. Отсутствие `X-Client-Id` — `400
+  client_id_required`. Успешное погашение приходит событием `devicePaired` с
+  `pairingId`, `deviceId`, `deviceName` и `trustedAt`: окно с кодом сразу
+  показывает «устройство сопряжено».
+  `PUT /client/devices/trust` с `{"required": true}` включает требование.
+  Включить его может только сопряжённое устройство (иначе `403
+  device_not_paired`); без хотя бы одного доверенного устройства ответ —
+  `409 no_trusted_devices`. `expectedRevision` защищает от гонки двух окон:
+  устаревшая ревизия даёт `409 trust_revision_conflict`. При включении сервер
+  выпускает одноразовый `recoveryKey` и отдаёт его в ответе (сырой ключ
+  возвращается только в этот момент, в базе хранится хеш). Выключение стирает
+  старый ключ; следующее включение выдаст новый.
+  `POST /client/trust/recover` с `{"recoveryKey": "…"}` работает без сессии и
+  снимает требование на один раз: после успеха ключ стирается. Это калитка на
+  случай, когда все ключи устройств потеряны. Неверный или уже использованный
+  ключ — `403 recovery_key_invalid`.
+  `DELETE /client/devices/{id}/trust` стирает хеш ключа и закрывает все окна
+  устройства; отозванный ключ больше не принимается. Пока требование
+  включено, последнее доверенное устройство отозвать нельзя —
+  `409 last_trusted_device`. Список устройств отдаёт `trusted`, `trustedAt`, а
+  снимок — `trustRequired`, `trustRevision`, `trustDegraded`,
+  `recoveryKeySet`, `devicePaired` и `canPairCurrentDevice`.
+  Неявных исключений нет: при включённом требовании рукопожатие без ключа
+  отклоняется и с `127.0.0.1`, и с удалённого адреса. `trustDegraded` означает,
+  что доверенных устройств не осталось; такое рукопожатие получает `403
+  device_trust_degraded`, и доступ открывает только ключ восстановления.
+  `devicePaired` и `canPairCurrentDevice` считаются по представлению, а не по
+  записи в реестре: потерянный ключ делает `devicePaired: false` и снова
+  разрешает `self/pair`, пока требование выключено. Клиент включает требование
+  на несопряжённом устройстве через самопарение: сначала `self/pair`, затем
+  `PUT /client/devices/trust`.
 - Push устройства: `PUT /client/devices/{id}/push` с `{"token": "…",
   "platform": "android", "utcOffsetMinutes": 180}` сохраняет токен в
   `SecretStore` и возвращает конверт `{deviceId, push}`. `platform` и

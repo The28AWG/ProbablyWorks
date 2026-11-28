@@ -4173,6 +4173,708 @@ void main() {
       );
       expect(current, HttpStatus.ok);
     });
+
+    test('pairing trusts devices and can be required for handshakes', () async {
+      final currentToken = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (trustedStatus, trustedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': currentToken},
+      );
+      expect(trustedStatus, HttpStatus.ok);
+      final trusted = jsonDecode(trustedBody) as Map;
+      expect(trusted['trusted'], isTrue);
+      expect(trusted['trustRequired'], isFalse);
+      expect(trusted['devicePaired'], isTrue);
+      expect(trusted['canPairCurrentDevice'], isFalse);
+      final trustedSession = trusted['sessionId'] as String;
+
+      final phoneHeaders = {
+        ...clientHeaders,
+        'x-client-id': 'phone-install',
+        'x-client-platform': 'android',
+      };
+      final phoneToken = await _pairDevice(
+        client,
+        sessionBase,
+        token: _token,
+        session: trustedSession,
+        deviceHeaders: phoneHeaders,
+      );
+      final (phoneStatus, phoneBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: phoneHeaders,
+        body: {'protocol': 1, 'deviceToken': phoneToken},
+      );
+      expect(phoneStatus, HttpStatus.ok);
+      expect((jsonDecode(phoneBody) as Map)['trusted'], isTrue);
+
+      final (requiredStatus, requiredBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/trust',
+        token: _token,
+        session: trustedSession,
+        body: {'required': true},
+      );
+      expect(requiredStatus, HttpStatus.ok, reason: requiredBody);
+      expect(jsonDecode(requiredBody), containsPair('required', true));
+
+      final (deniedStatus, deniedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'tablet-install'},
+        body: {'protocol': 1},
+      );
+      expect(deniedStatus, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(deniedBody) as Map)['error'] as Map)['code'],
+        'device_not_trusted',
+      );
+
+      final (_, devicesBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices',
+        token: _token,
+        session: trustedSession,
+      );
+      final devices = jsonDecode(devicesBody) as Map;
+      expect(devices['trustRequired'], isTrue);
+      expect(
+        (devices['devices'] as List).cast<Map>().every(
+          (device) =>
+              device['id'] == 'client-install-1' ||
+              device['id'] == 'phone-install',
+        ),
+        isTrue,
+      );
+      final phone = (devices['devices'] as List).cast<Map>().firstWhere(
+        (device) => device['id'] == 'phone-install',
+      );
+      expect(phone['trusted'], isTrue);
+    });
+
+    test('pairing emits devicePaired with the claimed device', () async {
+      final currentToken = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (_, handshakeBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': currentToken},
+      );
+      final trustedSession =
+          (jsonDecode(handshakeBody) as Map)['sessionId'] as String;
+      final (_, startBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/pairing/start',
+        token: _token,
+        session: trustedSession,
+      );
+      final offer = jsonDecode(startBody) as Map;
+
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events'),
+      );
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+        ..set('x-client-session', trustedSession);
+      final response = await request.close();
+      final lines = StreamIterator(
+        response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+      expect(lines.current, ': connected');
+
+      final phoneHeaders = {
+        ...clientHeaders,
+        'x-client-id': 'phone-install',
+        'x-client-platform': 'android',
+      };
+      final (claimStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/pairing/claim',
+        token: _token,
+        headers: phoneHeaders,
+        body: {'code': offer['code']},
+      );
+      expect(claimStatus, HttpStatus.ok);
+
+      String? event;
+      Map<String, dynamic>? data;
+      while (await lines.moveNext()) {
+        if (lines.current.startsWith('event:')) {
+          event = lines.current.replaceFirst('event:', '').trim();
+        } else if (lines.current.startsWith('data:') && event != null) {
+          data = Map<String, dynamic>.from(
+            jsonDecode(lines.current.replaceFirst('data:', '').trim()) as Map,
+          );
+          if (event == 'devicePaired') break;
+        }
+      }
+      await lines.cancel();
+
+      expect(event, 'devicePaired');
+      expect(data, isNotNull);
+      expect(data!['pairingId'], offer['id']);
+      expect(data['deviceId'], 'phone-install');
+      expect(data['deviceName'], isNotEmpty);
+      expect(data['trustedAt'], isA<String>());
+    });
+
+    test('revoking a device closes sessions and rejects its key', () async {
+      final currentToken = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (_, trustedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': currentToken},
+      );
+      final trustedSession =
+          (jsonDecode(trustedBody) as Map)['sessionId'] as String;
+
+      final phoneHeaders = {
+        ...clientHeaders,
+        'x-client-id': 'phone-install',
+        'x-client-platform': 'android',
+      };
+      final phoneToken = await _pairDevice(
+        client,
+        sessionBase,
+        token: _token,
+        session: trustedSession,
+        deviceHeaders: phoneHeaders,
+      );
+      final (_, phoneHandshake) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: phoneHeaders,
+        body: {'protocol': 1, 'deviceToken': phoneToken},
+      );
+      final phoneSession =
+          (jsonDecode(phoneHandshake) as Map)['sessionId'] as String;
+
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/trust',
+        token: _token,
+        session: trustedSession,
+        body: {'required': true},
+      );
+
+      final (revokeStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/devices/phone-install/trust',
+        token: _token,
+        session: trustedSession,
+      );
+      expect(revokeStatus, HttpStatus.ok);
+
+      final (gone, _) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/chats',
+        token: _token,
+        session: phoneSession,
+      );
+      expect(gone, HttpStatus.gone);
+
+      final (denied, deniedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: phoneHeaders,
+        body: {'protocol': 1, 'deviceToken': phoneToken},
+      );
+      expect(denied, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(deniedBody) as Map)['error'] as Map)['code'],
+        'device_not_trusted',
+      );
+    });
+
+    test('the last trusted device cannot be revoked while required', () async {
+      final token = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (_, trustedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': token},
+      );
+      final trustedSession =
+          (jsonDecode(trustedBody) as Map)['sessionId'] as String;
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/trust',
+        token: _token,
+        session: trustedSession,
+        body: {'required': true},
+      );
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/devices/client-install-1/trust',
+        token: _token,
+        session: trustedSession,
+      );
+      expect(status, HttpStatus.conflict);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'last_trusted_device',
+      );
+      expect(deviceStore.devices['client-install-1']?.trusted, isTrue);
+    });
+
+    test(
+      'enabled trust rejects unpaired handshakes even from loopback',
+      () async {
+        final token = await _pairSelf(
+          client,
+          sessionBase,
+          token: _token,
+          session: sessionId,
+          deviceHeaders: clientHeaders,
+        );
+        final (_, trustedBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: clientHeaders,
+          body: {'protocol': 1, 'deviceToken': token},
+        );
+        final trustedSession =
+            (jsonDecode(trustedBody) as Map)['sessionId'] as String;
+        final (enableStatus, enableBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/devices/trust',
+          token: _token,
+          session: trustedSession,
+          body: {'required': true},
+        );
+        expect(enableStatus, HttpStatus.ok);
+        expect((jsonDecode(enableBody) as Map)['recoveryKey'], isNotEmpty);
+
+        // Все тестовые запросы идут с loopback — исключения для него больше
+        // нет.
+        final tabletHeaders = {
+          ...clientHeaders,
+          'x-client-id': 'tablet-install',
+          'x-client-platform': 'linux',
+        };
+        final (handshakeStatus, handshakeBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: tabletHeaders,
+          body: {'protocol': 1},
+        );
+        expect(handshakeStatus, HttpStatus.forbidden);
+        expect(
+          ((jsonDecode(handshakeBody) as Map)['error'] as Map)['code'],
+          'device_not_trusted',
+        );
+
+        // При включённом требовании самопарение закрыто даже у текущего
+        // доверенного окна: новый ключ ставится только кодом.
+        final (selfStatus, selfBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/devices/self/pair',
+          token: _token,
+          session: trustedSession,
+          headers: clientHeaders,
+        );
+        expect(selfStatus, HttpStatus.forbidden);
+        expect(
+          ((jsonDecode(selfBody) as Map)['error'] as Map)['code'],
+          'pairing_not_allowed',
+        );
+      },
+    );
+
+    test('a one-time recovery key opens the fence and is burned', () async {
+      final token = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (_, trustedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': token},
+      );
+      final trustedSession =
+          (jsonDecode(trustedBody) as Map)['sessionId'] as String;
+      final (_, enableBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/trust',
+        token: _token,
+        session: trustedSession,
+        body: {'required': true},
+      );
+      final recoveryKey =
+          (jsonDecode(enableBody) as Map)['recoveryKey'] as String;
+      expect(recoveryKey, isNotEmpty);
+
+      final tabletHeaders = {
+        ...clientHeaders,
+        'x-client-id': 'tablet-install',
+        'x-client-platform': 'linux',
+      };
+      final (lockedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: tabletHeaders,
+        body: {'protocol': 1},
+      );
+      expect(lockedStatus, HttpStatus.forbidden);
+
+      final (badStatus, badBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/trust/recover',
+        token: _token,
+        body: {'recoveryKey': 'not-the-key'},
+      );
+      expect(badStatus, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(badBody) as Map)['error'] as Map)['code'],
+        'recovery_key_invalid',
+      );
+
+      final (recoverStatus, recoverBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/trust/recover',
+        token: _token,
+        body: {'recoveryKey': recoveryKey},
+      );
+      expect(recoverStatus, HttpStatus.ok);
+      expect(jsonDecode(recoverBody), containsPair('required', false));
+
+      final (openedStatus, openedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: tabletHeaders,
+        body: {'protocol': 1},
+      );
+      expect(openedStatus, HttpStatus.ok);
+      expect((jsonDecode(openedBody) as Map)['trusted'], isFalse);
+
+      // Ключ одноразовый: повтор после успеха не открывает забор.
+      final (reusedStatus, reusedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/trust/recover',
+        token: _token,
+        body: {'recoveryKey': recoveryKey},
+      );
+      expect(reusedStatus, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(reusedBody) as Map)['error'] as Map)['code'],
+        'recovery_key_invalid',
+      );
+    });
+
+    test('pairing the current device works before trust is enabled', () async {
+      final store = _FakeClientDeviceStore();
+      final localServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        clientDevices: store,
+        clientSessions: ClientSessionRegistry(
+          ttl: const Duration(seconds: 60),
+          sweepInterval: const Duration(hours: 1),
+          now: () => sessionNow,
+        ),
+      );
+      final port = await localServer.start();
+      addTearDown(localServer.stop);
+      final localBase = 'http://127.0.0.1:$port';
+      final (status, body) = await _request(
+        client,
+        localBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+      expect(status, HttpStatus.ok);
+      final handshake = jsonDecode(body) as Map;
+      expect(handshake['trusted'], isFalse);
+      expect(handshake['devicePaired'], isFalse);
+      expect(handshake['canPairCurrentDevice'], isTrue);
+      final localSession = handshake['sessionId'] as String;
+      expect(store.devices['client-install-1']?.trusted, isFalse);
+
+      final (selfStatus, selfBody) = await _request(
+        client,
+        localBase,
+        'POST',
+        '/api/v1/client/devices/self/pair',
+        token: _token,
+        session: localSession,
+        headers: clientHeaders,
+      );
+      expect(selfStatus, HttpStatus.ok);
+      expect((jsonDecode(selfBody) as Map)['devicePaired'], isTrue);
+      expect(store.devices['client-install-1']?.trusted, isTrue);
+    });
+
+    test('a lost device key is repaired by pairing again', () async {
+      final token = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      expect(deviceStore.devices['client-install-1']?.trusted, isTrue);
+
+      // Клиент потерял секрет, но запись в реестре ещё доверенная:
+      // представление не должно называть себя сопряжённым.
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+      expect(status, HttpStatus.ok);
+      final handshake = jsonDecode(body) as Map;
+      expect(handshake['trusted'], isFalse);
+      expect(handshake['devicePaired'], isFalse);
+      expect(handshake['canPairCurrentDevice'], isTrue);
+
+      final replacement = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: handshake['sessionId'] as String,
+        deviceHeaders: clientHeaders,
+      );
+      expect(replacement, isNot(token));
+      final (_, afterBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': replacement},
+      );
+      expect((jsonDecode(afterBody) as Map)['devicePaired'], isTrue);
+
+      // Новый ключ заменил старый: прежний секрет больше не доверенный.
+      final (_, staleBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': token},
+      );
+      expect((jsonDecode(staleBody) as Map)['trusted'], isFalse);
+    });
+
+    test('degraded trust explains how to get back in', () async {
+      final store = _FakeClientDeviceStore()
+        ..config = const DeviceTrustConfig(required: true, revision: 4);
+      final localServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        clientDevices: store,
+      );
+      final port = await localServer.start();
+      addTearDown(localServer.stop);
+      final localBase = 'http://127.0.0.1:$port';
+      final (status, body) = await _request(
+        client,
+        localBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+      expect(status, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'device_trust_degraded',
+      );
+    });
+
+    test('a store failure does not reject the device key', () async {
+      final store = _FakeClientDeviceStore()..failVerify = true;
+      final localServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        clientDevices: store,
+      );
+      final port = await localServer.start();
+      addTearDown(localServer.stop);
+      final (status, body) = await _request(
+        client,
+        'http://127.0.0.1:$port',
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': 'device-secret'},
+      );
+      // Отдельный код: клиент по `device_not_trusted` стирает ключ, а сбой
+      // хранилища его не отменяет.
+      expect(status, HttpStatus.serviceUnavailable);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'device_store_unavailable',
+      );
+    });
+
+    test('trust setting rejects a stale revision', () async {
+      final token = await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final (_, trustedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1, 'deviceToken': token},
+      );
+      final trustedSession =
+          (jsonDecode(trustedBody) as Map)['sessionId'] as String;
+      final (firstStatus, firstBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/trust',
+        token: _token,
+        session: trustedSession,
+        body: {'required': true, 'expectedRevision': 0},
+      );
+      expect(firstStatus, HttpStatus.ok);
+      expect(jsonDecode(firstBody), containsPair('revision', 1));
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/devices/trust',
+        token: _token,
+        session: trustedSession,
+        body: {'required': false, 'expectedRevision': 0},
+      );
+      expect(status, HttpStatus.conflict);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'trust_revision_conflict',
+      );
+    });
   });
 }
 
@@ -4350,6 +5052,12 @@ final class _FakeDevicePushApi implements DevicePushApi {
 /// Реестр устройств в памяти: тесты сервера не поднимают SQLite.
 final class _FakeClientDeviceStore implements ClientDeviceStore {
   final devices = <String, ClientDevice>{};
+  final credentials = <String, String>{};
+  DeviceTrustConfig config = const DeviceTrustConfig();
+  var recoveryHash = '';
+
+  /// Имитирует сбой хранилища при проверке ключа.
+  var failVerify = false;
 
   @override
   Future<List<ClientDevice>> list() async => devices.values.toList();
@@ -4389,6 +5097,8 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
           ? existing.lastSeenAt
           : lastSeenAt,
       capabilities: capabilities ?? existing?.capabilities,
+      trusted: existing?.trusted ?? false,
+      trustedAt: existing?.trustedAt,
     );
     devices[id] = device;
     return device;
@@ -4408,6 +5118,8 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       firstSeenAt: existing.firstSeenAt,
       lastSeenAt: existing.lastSeenAt,
       capabilities: existing.capabilities,
+      trusted: existing.trusted,
+      trustedAt: existing.trustedAt,
     );
     devices[id] = renamed;
     return renamed;
@@ -4427,8 +5139,135 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       firstSeenAt: existing.firstSeenAt,
       lastSeenAt: lastSeenAt,
       capabilities: existing.capabilities,
+      trusted: existing.trusted,
+      trustedAt: existing.trustedAt,
     );
   }
+
+  @override
+  Future<ClientDevice?> setTrust({
+    required String id,
+    required String credentialHash,
+    required DateTime at,
+  }) async {
+    final existing = devices[id];
+    if (existing == null) return null;
+    credentials[id] = credentialHash;
+    final device = existing.copyWith(trusted: true, trustedAt: at);
+    devices[id] = device;
+    return device;
+  }
+
+  @override
+  Future<ClientDevice?> revokeTrust(String id) async {
+    final existing = devices[id];
+    if (existing == null) return null;
+    credentials.remove(id);
+    final device = existing.copyWith(trusted: false);
+    devices[id] = device;
+    return device;
+  }
+
+  @override
+  Future<bool> verifyTrust(String id, String credentialHash) async {
+    if (failVerify) throw StateError('device store is busy');
+    return credentials[id] == credentialHash;
+  }
+
+  @override
+  Future<bool> isTrusted(String id) async => devices[id]?.trusted ?? false;
+
+  @override
+  Future<bool> hasTrustedDevices({String? exceptId}) async =>
+      devices.values.any((device) => device.trusted && device.id != exceptId);
+
+  @override
+  Future<DeviceTrustConfig> trustConfig() async => config;
+
+  @override
+  Future<DeviceTrustConfig> setTrustRequired({
+    required bool required,
+    int? expectedRevision,
+    String? recoveryHash,
+    bool clearRecovery = false,
+  }) async {
+    if (expectedRevision != null && expectedRevision != config.revision) {
+      throw DeviceTrustRevisionConflict(config.revision);
+    }
+    if (clearRecovery) {
+      this.recoveryHash = '';
+    } else if (recoveryHash != null) {
+      this.recoveryHash = recoveryHash;
+    }
+    config = DeviceTrustConfig(
+      required: required,
+      revision: config.revision + 1,
+      recoveryKeySet: this.recoveryHash.isNotEmpty,
+    );
+    return config;
+  }
+
+  @override
+  Future<bool> hasRecoveryKey() async => recoveryHash.isNotEmpty;
+
+  @override
+  Future<bool> verifyRecoveryKey(String hash) async =>
+      recoveryHash.isNotEmpty && recoveryHash == hash;
+}
+
+/// Сопрягает устройство с сервером и возвращает выданный секрет.
+///
+/// Код открывается из уже действующей сессии, а гасится заголовками нового
+/// устройства: так же поступает настоящий клиент.
+Future<String> _pairDevice(
+  HttpClient client,
+  String base, {
+  required String token,
+  required String session,
+  required Map<String, String> deviceHeaders,
+}) async {
+  final (startStatus, startBody) = await _request(
+    client,
+    base,
+    'POST',
+    '/api/v1/client/pairing/start',
+    token: token,
+    session: session,
+  );
+  expect(startStatus, HttpStatus.ok);
+  final code = (jsonDecode(startBody) as Map)['code'] as String;
+  final (claimStatus, claimBody) = await _request(
+    client,
+    base,
+    'POST',
+    '/api/v1/client/pairing/claim',
+    token: token,
+    headers: deviceHeaders,
+    body: {'code': code},
+  );
+  expect(claimStatus, HttpStatus.ok);
+  return (jsonDecode(claimBody) as Map)['deviceToken'] as String;
+}
+
+/// Сопрягает текущее устройство без кода и возвращает выданный секрет.
+Future<String> _pairSelf(
+  HttpClient client,
+  String base, {
+  required String token,
+  required String session,
+  required Map<String, String> deviceHeaders,
+}) async {
+  final (status, body) = await _request(
+    client,
+    base,
+    'POST',
+    '/api/v1/client/devices/self/pair',
+    token: token,
+    session: session,
+    headers: deviceHeaders,
+  );
+  expect(status, HttpStatus.ok);
+  return (jsonDecode(body) as Map)['deviceToken'] as String;
 }
 
 Future<(int, String)> _request(

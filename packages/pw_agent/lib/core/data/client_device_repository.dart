@@ -123,6 +123,8 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         firstSeenAt: existing?.firstSeenAt ?? lastSeenAt,
         lastSeenAt: nextLastSeen,
         capabilities: DeviceCapabilities.fromEncoded(nextCapabilities),
+        trusted: existing?.trusted ?? false,
+        trustedAt: existing?.trustedAt,
       );
     });
   }
@@ -158,6 +160,8 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         firstSeenAt: existing.firstSeenAt,
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+        trusted: existing.trusted,
+        trustedAt: existing.trustedAt,
       );
     });
   }
@@ -178,6 +182,196 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     });
   }
 
+  @override
+  Future<ClientDevice?> setTrust({
+    required String id,
+    required String credentialHash,
+    required DateTime at,
+  }) {
+    final key = id.trim();
+    if (key.isEmpty || credentialHash.isEmpty) return Future.value();
+    return _db.transaction(() async {
+      final table = _db.clientDevices;
+      final existing = await (_db.select(
+        table,
+      )..where((row) => row.clientId.equals(key))).getSingleOrNull();
+      if (existing == null) return null;
+      final generation = existing.trustGeneration + 1;
+      await (_db.update(table)..where((row) => row.clientId.equals(key))).write(
+        ClientDevicesCompanion(
+          trusted: const Value(true),
+          trustedAt: Value(at),
+          credentialHash: Value(credentialHash),
+          trustGeneration: Value(generation),
+        ),
+      );
+      return ClientDevice(
+        id: existing.clientId,
+        name: existing.name,
+        nameCustom: existing.nameCustom,
+        platform: existing.platform,
+        app: existing.app,
+        appVersion: existing.appVersion,
+        firstSeenAt: existing.firstSeenAt,
+        lastSeenAt: existing.lastSeenAt,
+        capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+        trusted: true,
+        trustedAt: at,
+      );
+    });
+  }
+
+  @override
+  Future<ClientDevice?> revokeTrust(String id) {
+    final key = id.trim();
+    if (key.isEmpty) return Future.value();
+    return _db.transaction(() async {
+      final table = _db.clientDevices;
+      final existing = await (_db.select(
+        table,
+      )..where((row) => row.clientId.equals(key))).getSingleOrNull();
+      if (existing == null) return null;
+      await (_db.update(table)..where((row) => row.clientId.equals(key))).write(
+        ClientDevicesCompanion(
+          trusted: const Value(false),
+          trustedAt: const Value(null),
+          credentialHash: const Value(''),
+          trustGeneration: Value(existing.trustGeneration + 1),
+        ),
+      );
+      // Секрет больше не действует, даже если клиент пришлёт его повторно:
+      // хеш удалён, а не просто помечен недействительным.
+      return ClientDevice(
+        id: existing.clientId,
+        name: existing.name,
+        nameCustom: existing.nameCustom,
+        platform: existing.platform,
+        app: existing.app,
+        appVersion: existing.appVersion,
+        firstSeenAt: existing.firstSeenAt,
+        lastSeenAt: existing.lastSeenAt,
+        capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+      );
+    });
+  }
+
+  @override
+  Future<bool> verifyTrust(String id, String credentialHash) async {
+    final key = id.trim();
+    if (key.isEmpty || credentialHash.isEmpty) return false;
+    final table = _db.clientDevices;
+    final row =
+        await (_db.select(table)..where(
+              (row) => row.clientId.equals(key) & row.trusted.equals(true),
+            ))
+            .getSingleOrNull();
+    if (row == null) return false;
+    final stored = row.credentialHash;
+    if (stored.isEmpty) return false;
+    return _constantTimeEquals(stored, credentialHash);
+  }
+
+  @override
+  Future<bool> isTrusted(String id) async {
+    final key = id.trim();
+    if (key.isEmpty) return false;
+    final table = _db.clientDevices;
+    final row =
+        await (_db.select(table)..where(
+              (row) => row.clientId.equals(key) & row.trusted.equals(true),
+            ))
+            .getSingleOrNull();
+    return row != null;
+  }
+
+  @override
+  Future<bool> hasTrustedDevices({String? exceptId}) async {
+    final key = exceptId?.trim() ?? '';
+    final table = _db.clientDevices;
+    final row =
+        await (_db.select(table)
+              ..where(
+                (row) =>
+                    row.trusted.equals(true) &
+                    (key.isEmpty
+                        ? const Constant(true)
+                        : row.clientId.equals(key).not()),
+              )
+              ..limit(1))
+            .getSingleOrNull();
+    return row != null;
+  }
+
+  @override
+  Future<DeviceTrustConfig> trustConfig() async {
+    final table = _db.deviceTrustConfigs;
+    final row = await (_db.select(
+      table,
+    )..where((row) => row.id.equals(0))).getSingleOrNull();
+    return DeviceTrustConfig(
+      required: row?.required ?? false,
+      revision: row?.revision ?? 0,
+      recoveryKeySet: row != null && row.recoveryHash.isNotEmpty,
+    );
+  }
+
+  @override
+  Future<DeviceTrustConfig> setTrustRequired({
+    required bool required,
+    int? expectedRevision,
+    String? recoveryHash,
+    bool clearRecovery = false,
+  }) => _db.transaction(() async {
+    final table = _db.deviceTrustConfigs;
+    final row = await (_db.select(
+      table,
+    )..where((row) => row.id.equals(0))).getSingleOrNull();
+    final currentRevision = row?.revision ?? 0;
+    if (expectedRevision != null && expectedRevision != currentRevision) {
+      throw DeviceTrustRevisionConflict(currentRevision);
+    }
+    final nextRecoveryHash = clearRecovery
+        ? ''
+        : (recoveryHash ?? row?.recoveryHash ?? '');
+    final next = DeviceTrustConfig(
+      required: required,
+      revision: currentRevision + 1,
+      recoveryKeySet: nextRecoveryHash.isNotEmpty,
+    );
+    await _db
+        .into(table)
+        .insertOnConflictUpdate(
+          DeviceTrustConfigsCompanion.insert(
+            id: const Value(0),
+            required: Value(next.required),
+            revision: Value(next.revision),
+            recoveryHash: Value(nextRecoveryHash),
+          ),
+        );
+    return next;
+  });
+
+  @override
+  Future<bool> hasRecoveryKey() async {
+    final table = _db.deviceTrustConfigs;
+    final row = await (_db.select(
+      table,
+    )..where((row) => row.id.equals(0))).getSingleOrNull();
+    return row != null && row.recoveryHash.isNotEmpty;
+  }
+
+  @override
+  Future<bool> verifyRecoveryKey(String recoveryHash) async {
+    if (recoveryHash.isEmpty) return false;
+    final table = _db.deviceTrustConfigs;
+    final row = await (_db.select(
+      table,
+    )..where((row) => row.id.equals(0))).getSingleOrNull();
+    final stored = row?.recoveryHash ?? '';
+    if (stored.isEmpty) return false;
+    return _constantTimeEquals(stored, recoveryHash);
+  }
+
   ClientDevice _toDomain(ClientDeviceRow row) => ClientDevice(
     id: row.clientId,
     name: row.name,
@@ -188,5 +382,20 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     firstSeenAt: row.firstSeenAt,
     lastSeenAt: row.lastSeenAt,
     capabilities: DeviceCapabilities.fromEncoded(row.capabilities),
+    trusted: row.trusted,
+    trustedAt: row.trustedAt,
   );
+
+  /// Сравнение строк постоянного времени для хешей.
+  ///
+  /// Хеши открыты не больше самого секрета, но сравнение по времени всё равно
+  /// не должно подсказывать, на каком символе строки разошлись.
+  static bool _constantTimeEquals(String left, String right) {
+    if (left.length != right.length) return false;
+    var diff = 0;
+    for (var index = 0; index < left.length; index++) {
+      diff |= left.codeUnitAt(index) ^ right.codeUnitAt(index);
+    }
+    return diff == 0;
+  }
 }

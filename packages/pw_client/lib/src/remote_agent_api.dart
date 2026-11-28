@@ -77,6 +77,7 @@ class RemoteAgentApi
         StateEventsApi,
         ClientSessionApi,
         ClientDevicesApi,
+        DeviceTrustApi,
         DevicePushApi,
         AttentionApi,
         AttentionDigestApi,
@@ -94,10 +95,12 @@ class RemoteAgentApi
     this.reconnectJitter = 0.2,
     ClientSessionStore? sessionStore,
     ClientSessionChannel? sessionChannel,
+    DeviceCredentialStore? deviceCredentials,
     this.sessionKey = 'default',
   }) : _client = client ?? http.Client(),
        _sessionStore = sessionStore ?? MemoryClientSessionStore(),
-       _sessionChannel = sessionChannel ?? const NoopClientSessionChannel() {
+       _sessionChannel = sessionChannel ?? const NoopClientSessionChannel(),
+       _deviceCredentials = deviceCredentials ?? MemoryDeviceCredentialStore() {
     assert(
       reconnectBaseDelay > Duration.zero,
       'reconnectBaseDelay must be positive',
@@ -149,11 +152,15 @@ class RemoteAgentApi
   final String sessionKey;
   final ClientSessionStore _sessionStore;
   final ClientSessionChannel _sessionChannel;
+  final DeviceCredentialStore _deviceCredentials;
 
   /// Секрет продолжения сессии лежит рядом с id, но под отдельным ключом.
   /// Так существующие хранилища со старым значением id читаются как раньше,
   /// а список сессий и соседние окна секрета не видят.
   String get _resumeSecretKey => '$sessionKey.resume';
+
+  /// Ключ секрета сопряжённого устройства.
+  String get _deviceCredentialKey => '$sessionKey.deviceCredential';
 
   String? _sessionId;
   String? _instanceId;
@@ -344,6 +351,15 @@ class RemoteAgentApi
   final _clientDeviceChanges =
       StreamController<List<ClientDeviceView>>.broadcast();
   List<ClientDeviceView> _clientDevices = const [];
+  final _trustChanges = StreamController<DeviceTrustState>.broadcast();
+  final _pairingEvents = StreamController<DevicePairingEvent>.broadcast();
+  var _trustState = const DeviceTrustState();
+
+  /// Поддерживает ли сервер сопряжение и доверие устройств.
+  ///
+  /// Признак — поле `trustRequired` в снимке реестра. Старый демон его не
+  /// присылает, поэтому раздел сопряжения скрыт.
+  var _supportsDeviceTrust = false;
 
   /// Поддерживает ли подключённый сервер постоянный реестр устройств.
   ///
@@ -854,6 +870,230 @@ class RemoteAgentApi
   }
 
   @override
+  bool get supportsDeviceTrust => _supportsDeviceTrust;
+
+  @override
+  DeviceTrustState get trustState => _trustState;
+
+  @override
+  Stream<DeviceTrustState> get trustChanges => _trustChanges.stream;
+
+  @override
+  Stream<DevicePairingEvent> get pairingEvents => _pairingEvents.stream;
+
+  @override
+  Future<DeviceTrustState> refreshDeviceTrust() async {
+    await refreshClientDevices();
+    return _trustState;
+  }
+
+  @override
+  Future<DevicePairingOffer> startDevicePairing() async {
+    try {
+      final json = await _send('POST', '/client/pairing/start');
+      _supportsDeviceTrust = true;
+      final map = _asMap(json);
+      final id = map['id'];
+      final code = map['code'];
+      final expiresAt = _date(map['expiresAt']);
+      if (id is! String ||
+          id.isEmpty ||
+          code is! String ||
+          code.isEmpty ||
+          expiresAt == null) {
+        throw const AgentApiException(
+          500,
+          'bad_response',
+          'pairing response is incomplete',
+        );
+      }
+      return DevicePairingOffer(id: id, code: code, expiresAt: expiresAt);
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDeviceTrust = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> cancelDevicePairing(String id) async {
+    await _send('DELETE', '/client/pairing/${Uri.encodeComponent(id)}');
+  }
+
+  @override
+  Future<void> revokeDeviceTrust(String deviceId) async {
+    try {
+      await _send(
+        'DELETE',
+        '/client/devices/${Uri.encodeComponent(deviceId)}/trust',
+      );
+      _supportsDeviceTrust = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsDeviceTrust = false;
+      rethrow;
+    }
+    await _refreshClientSessionsQuietly();
+    await _refreshClientDevicesQuietly();
+  }
+
+  @override
+  Future<DeviceTrustUpdate> setTrustRequired(bool required) async {
+    try {
+      final json = await _send(
+        'PUT',
+        '/client/devices/trust',
+        body: {'required': required, 'expectedRevision': _trustState.revision},
+      );
+      _supportsDeviceTrust = true;
+      final map = _asMap(json);
+      final state = DeviceTrustState(
+        required: map['required'] == true,
+        revision: map['revision'] is num
+            ? (map['revision'] as num).toInt()
+            : _trustState.revision + 1,
+        degraded: map['trustDegraded'] == true,
+        recoveryKeySet: map['recoveryKeySet'] == true,
+        devicePaired: map['devicePaired'] == true || _trustState.devicePaired,
+        canPairCurrentDevice: map['canPairCurrentDevice'] == true,
+      );
+      _applyTrustState(state);
+      return DeviceTrustUpdate(
+        state: state,
+        recoveryKey: map['recoveryKey'] is String
+            ? map['recoveryKey'] as String
+            : null,
+      );
+    } on AgentApiException catch (error) {
+      if (error.code == 'trust_revision_conflict') {
+        // Снимок устарел: перечитываем, чтобы следующая попытка отправляла
+        // актуальную ревизию, а не тот же отказ.
+        await _refreshClientDevicesQuietly();
+      }
+      if (_isMissingDevicesRoute(error)) _supportsDeviceTrust = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> recoverDeviceTrust(String recoveryKey) async {
+    final Object? json;
+    try {
+      json = await _sendRaw(
+        'POST',
+        '/client/trust/recover',
+        body: {'recoveryKey': recoveryKey},
+        session: null,
+      );
+    } on AgentApiException {
+      _setStatus(AgentStatus.offline);
+      rethrow;
+    }
+    final map = _asMap(json);
+    _applyTrustState(
+      DeviceTrustState(
+        required: false,
+        revision: map['revision'] is num
+            ? (map['revision'] as num).toInt()
+            : _trustState.revision,
+        degraded: false,
+        recoveryKeySet: false,
+        canPairCurrentDevice: true,
+      ),
+    );
+    // Сессии не было: открываем её заново уже без требования. Ключ уже
+    // сгорел на сервере, поэтому отказ нового рукопожатия не делает
+    // восстановление неуспешным: профиль догонит следующий повтор.
+    try {
+      await _restartSession();
+    } on Object {
+      // Ошибка уже отметила профиль офлайн; отдельного сообщения не нужно.
+    }
+  }
+
+  @override
+  Future<void> claimDevicePairing(String code) async {
+    final Object? json;
+    try {
+      json = await _sendRaw(
+        'POST',
+        '/client/pairing/claim',
+        body: {'code': code},
+        session: null,
+      );
+    } on AgentApiException {
+      // Без сессии профиль не «на связи», даже если сервер ответил отказом.
+      _setStatus(AgentStatus.offline);
+      rethrow;
+    }
+    final map = _asMap(json);
+    final token = map['deviceToken'];
+    if (token is! String || token.isEmpty) {
+      throw const AgentApiException(
+        500,
+        'bad_response',
+        'deviceToken is missing in pairing response',
+      );
+    }
+    await _deviceCredentials.write(_deviceCredentialKey, token);
+    _supportsDeviceTrust = true;
+    await _restartSession();
+  }
+
+  @override
+  Future<void> pairCurrentDevice() async {
+    final json = await _send('POST', '/client/devices/self/pair');
+    final map = _asMap(json);
+    final token = map['deviceToken'];
+    if (token is! String || token.isEmpty) {
+      throw const AgentApiException(
+        500,
+        'bad_response',
+        'deviceToken is missing in self-pairing response',
+      );
+    }
+    await _deviceCredentials.write(_deviceCredentialKey, token);
+    _supportsDeviceTrust = true;
+    _applyTrustState(
+      DeviceTrustState(
+        required: _trustState.required,
+        revision: _trustState.revision,
+        degraded: _trustState.degraded,
+        recoveryKeySet: _trustState.recoveryKeySet,
+        devicePaired: true,
+      ),
+    );
+    await _restartSession();
+  }
+
+  /// Начинает рукопожатие заново после смены ключа устройства.
+  ///
+  /// Текущая сессия могла остаться непроверенной, а сервер — уже пометить
+  /// устройство доверенным. Сначала дожидаемся возможного рукопожатия без
+  /// ключа (его мог начать `checkConnection`): single-flight вернул бы именно
+  /// его, и результат зависел бы от гонки с таймером переподключения.
+  Future<void> _restartSession() async {
+    final pending = _sessionInFlight;
+    if (pending != null) {
+      try {
+        await pending;
+      } on Object {
+        // Ожидаемый отказ без ключа: ниже начинаем рукопожатие заново.
+      }
+    }
+    _sessionId = null;
+    _sessionStore.delete(sessionKey);
+    _sessionStore.delete(_resumeSecretKey);
+    try {
+      await _ensureSession();
+    } on AgentApiException catch (error) {
+      // Сервер отверг именно этот секрет: хранить мёртвый ключ незачем.
+      if (error.code == 'device_not_trusted') {
+        await _deviceCredentials.delete(_deviceCredentialKey);
+      }
+      rethrow;
+    }
+  }
+
+  @override
   Future<DevicePushRegistration?> devicePush(String deviceId) async {
     try {
       final json = await _get(
@@ -1034,6 +1274,33 @@ class RemoteAgentApi
     if (changed && !_clientDeviceChanges.isClosed) {
       _clientDeviceChanges.add(devices);
     }
+    // Новый сервер присылает настройку доверия даже при значении `false`.
+    // Сопряжённость берём из ответа сервера: он знает, предъявило ли это
+    // представление ключ. Запись в списке устройств говорит только о том, что
+    // доверие на агенте ещё не отозвано, а клиент мог уже потерять ключ.
+    if (json.containsKey('trustRequired')) {
+      _supportsDeviceTrust = true;
+      final paired = json['devicePaired'];
+      _applyTrustState(
+        DeviceTrustState(
+          required: json['trustRequired'] == true,
+          revision: json['trustRevision'] is num
+              ? (json['trustRevision'] as num).toInt()
+              : _trustState.revision,
+          degraded: json['trustDegraded'] == true,
+          recoveryKeySet: json['recoveryKeySet'] == true,
+          devicePaired: paired is bool ? paired : _trustState.devicePaired,
+          canPairCurrentDevice: json['canPairCurrentDevice'] == true,
+        ),
+      );
+    }
+  }
+
+  /// Применяет настройку доверия и публикует её при изменении.
+  void _applyTrustState(DeviceTrustState state) {
+    if (state == _trustState) return;
+    _trustState = state;
+    if (!_trustChanges.isClosed) _trustChanges.add(state);
   }
 
   /// Применяет снимок присутствия из события, не делая отдельный запрос.
@@ -1159,6 +1426,8 @@ class RemoteAgentApi
     await _resolutions.close();
     await _clientSessionChanges.close();
     await _clientDeviceChanges.close();
+    await _trustChanges.close();
+    await _pairingEvents.close();
     await _attentionChanges.close();
     await _attentionDue.close();
     await _pauseDigestDue.close();
@@ -2296,16 +2565,21 @@ class RemoteAgentApi
       _setStatus(AgentStatus.offline);
       rethrow;
     }
-    // Пока SSE-поток не восстановлен, REST-ответ не делает клиент online:
-    // события всё ещё не доставляются, и UI не должен показывать «на связи».
+    final failed = response.statusCode < 200 || response.statusCode >= 300;
+    final error = failed ? _error(response) : null;
+    // 401, потерянная сессия и отказ по доверию устройства означают, что
+    // профиль сейчас не может работать с агентом. Оставлять его «на связи»
+    // нельзя: интерфейс продолжит показывать разделы, которые будут падать.
+    final sessionLost =
+        response.statusCode == 401 ||
+        error?.code == 'session_expired' ||
+        error?.code == 'session_required' ||
+        error?.code == 'device_not_trusted' ||
+        error?.code == 'device_trust_degraded';
     _setStatus(
-      response.statusCode == 401 || _streamBroken
-          ? AgentStatus.offline
-          : AgentStatus.online,
+      sessionLost || _streamBroken ? AgentStatus.offline : AgentStatus.online,
     );
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _error(response);
-    }
+    if (error != null) throw error;
     if (response.body.isEmpty) return null;
     return jsonDecode(response.body);
   }
@@ -2336,17 +2610,50 @@ class RemoteAgentApi
         previousSecret = null;
       }
     }
-    final json = await _sendRaw(
-      'POST',
-      '/client/handshake',
-      body: {
-        'protocol': 1,
-        'previousSessionId': ?previous,
-        'previousSessionSecret': ?previousSecret,
-        if (capabilities != null) 'capabilities': capabilities!.toJson(),
-      },
-      session: null,
-    );
+    final deviceToken = await _deviceCredentials.read(_deviceCredentialKey);
+    final Object? json;
+    try {
+      json = await _sendRaw(
+        'POST',
+        '/client/handshake',
+        body: {
+          'protocol': 1,
+          'previousSessionId': ?previous,
+          'previousSessionSecret': ?previousSecret,
+          if (deviceToken != null && deviceToken.isNotEmpty)
+            'deviceToken': deviceToken,
+          if (capabilities != null) 'capabilities': capabilities!.toJson(),
+        },
+        session: null,
+      );
+    } on AgentApiException catch (error) {
+      // Рукопожатие не состоялось: профиль не должен выглядеть «на связи»
+      // из-за того, что HTTP-ответ всё же пришёл.
+      _setStatus(AgentStatus.offline);
+      // Сервер знает устройство, но секрет больше не действует (например,
+      // доверие отозвали). Хранить мёртвый секрет незачем: следующее
+      // сопряжение выдаст новый. Другие коды (сбой хранилища агента) ключ не
+      // отменяют: стирать его из-за временной ошибки нельзя.
+      if (error.code == 'device_not_trusted' &&
+          deviceToken != null &&
+          deviceToken.isNotEmpty) {
+        await _deviceCredentials.delete(_deviceCredentialKey);
+      }
+      // Требование включено, а доверенных устройств на агенте не осталось:
+      // без этого признака интерфейс не подскажет, что доступ открывается
+      // ключом восстановления.
+      if (error.code == 'device_trust_degraded') {
+        _applyTrustState(
+          DeviceTrustState(
+            required: true,
+            revision: _trustState.revision,
+            degraded: true,
+            recoveryKeySet: _trustState.recoveryKeySet,
+          ),
+        );
+      }
+      rethrow;
+    }
     if (_disposed) return;
     final map = _asMap(json);
     final sessionId = map['sessionId'];
@@ -2380,6 +2687,21 @@ class RemoteAgentApi
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
         milliseconds: heartbeat.clamp(5000, 60000).toInt(),
+      );
+    }
+    if (map.containsKey('trustRequired')) {
+      _supportsDeviceTrust = true;
+      _applyTrustState(
+        DeviceTrustState(
+          required: map['trustRequired'] == true,
+          revision: map['trustRevision'] is num
+              ? (map['trustRevision'] as num).toInt()
+              : _trustState.revision,
+          degraded: map['trustDegraded'] == true,
+          recoveryKeySet: map['recoveryKeySet'] == true,
+          devicePaired: map['devicePaired'] == true,
+          canPairCurrentDevice: map['canPairCurrentDevice'] == true,
+        ),
       );
     }
     _startHeartbeat();
@@ -2421,7 +2743,9 @@ class RemoteAgentApi
     // может не иметь маршрутов, а старый список не должен всплыть до сверки.
     _supportsClientDevices = false;
     _supportsDevicePush = false;
+    _supportsDeviceTrust = false;
     _clientDevices = const [];
+    _applyTrustState(const DeviceTrustState());
     _notifyReconnect();
   }
 
@@ -2822,6 +3146,21 @@ class RemoteAgentApi
         } else {
           // Старый сервер присылал пустое событие: снимок читается запросом.
           unawaited(_refreshClientSessionsQuietly());
+        }
+      case 'devicePaired':
+        final pairingId = _string(json, 'pairingId');
+        final trustedAt = _date(json['trustedAt']);
+        if (pairingId.isNotEmpty && trustedAt != null) {
+          if (!_pairingEvents.isClosed) {
+            _pairingEvents.add(
+              DevicePairingEvent(
+                pairingId: pairingId,
+                deviceId: _string(json, 'deviceId'),
+                deviceName: _string(json, 'deviceName'),
+                trustedAt: trustedAt,
+              ),
+            );
+          }
         }
       case 'chatStatusChanged':
         // Новый сервер присылает `snoozed` в каждом снимке. Отсутствие поля
@@ -3362,6 +3701,8 @@ ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
     online: item['online'] == true,
     sessionCount: _int(item, 'sessionCount'),
     current: item['current'] == true,
+    trusted: item['trusted'] == true,
+    trustedAt: _date(item['trustedAt']),
     push: RemoteAgentApi._devicePushRegistration(
       item['push'],
       deviceId: '${item['id'] ?? ''}',
@@ -3392,6 +3733,8 @@ bool _sameClientDevices(
         a.online != b.online ||
         a.sessionCount != b.sessionCount ||
         a.current != b.current ||
+        a.trusted != b.trusted ||
+        a.trustedAt != b.trustedAt ||
         a.capabilities != b.capabilities ||
         !_sameDevicePush(a.push, b.push)) {
       return false;

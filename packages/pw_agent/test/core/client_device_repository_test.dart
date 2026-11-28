@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/core/data/client_device_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
@@ -164,5 +165,86 @@ void main() {
     expect(() => repository.rename('install-1', '   '), throwsArgumentError);
     expect(() => repository.rename('install-1', 'a' * 65), throwsArgumentError);
     expect((await repository.list()).single.name, 'Mac');
+  });
+
+  test('trust survives a later handshake and can be revoked', () async {
+    await repository.recordSeen(
+      id: 'install-1',
+      name: 'Mac',
+      platform: 'macos',
+      app: 'ProbablyWorks',
+      appVersion: '2.0.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 10),
+    );
+    const hash =
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    final trusted = await repository.setTrust(
+      id: 'install-1',
+      credentialHash: hash,
+      at: DateTime.utc(2026, 11, 24, 12),
+    );
+    expect(trusted?.trusted, isTrue);
+    expect(trusted?.trustedAt?.toUtc(), DateTime.utc(2026, 11, 24, 12));
+    expect(await repository.verifyTrust('install-1', hash), isTrue);
+    expect(await repository.verifyTrust('install-1', 'b' * 64), isFalse);
+    expect(await repository.hasTrustedDevices(), isTrue);
+
+    // Новое рукопожатие обновляет описание, но не снимает доверие.
+    final after = await repository.recordSeen(
+      id: 'install-1',
+      name: 'Mac',
+      platform: 'macos',
+      app: 'ProbablyWorks',
+      appVersion: '2.1.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 13),
+    );
+    expect(after.trusted, isTrue);
+    expect(after.trustedAt?.toUtc(), DateTime.utc(2026, 11, 24, 12));
+
+    final revoked = await repository.revokeTrust('install-1');
+    expect(revoked?.trusted, isFalse);
+    expect(revoked?.trustedAt, isNull);
+    expect(await repository.verifyTrust('install-1', hash), isFalse);
+    expect(await repository.hasTrustedDevices(), isFalse);
+  });
+
+  test('trust configuration uses a revision', () async {
+    expect(await repository.trustConfig(), const DeviceTrustConfig());
+
+    final first = await repository.setTrustRequired(required: true);
+    expect(first.required, isTrue);
+    expect(first.revision, 1);
+
+    expect(
+      () => repository.setTrustRequired(required: false, expectedRevision: 0),
+      throwsA(isA<DeviceTrustRevisionConflict>()),
+    );
+    final second = await repository.setTrustRequired(
+      required: false,
+      expectedRevision: 1,
+    );
+    expect(second.required, isFalse);
+    expect(second.revision, 2);
+  });
+
+  test('a recovery key is stored as a hash and can be burned', () async {
+    final hash = 'c' * 64;
+    final config = await repository.setTrustRequired(
+      required: true,
+      recoveryHash: hash,
+    );
+    expect(config.recoveryKeySet, isTrue);
+    expect((await repository.trustConfig()).recoveryKeySet, isTrue);
+    expect(await repository.hasRecoveryKey(), isTrue);
+    expect(await repository.verifyRecoveryKey(hash), isTrue);
+    expect(await repository.verifyRecoveryKey('d' * 64), isFalse);
+
+    final disabled = await repository.setTrustRequired(
+      required: false,
+      clearRecovery: true,
+    );
+    expect(disabled.recoveryKeySet, isFalse);
+    expect(await repository.hasRecoveryKey(), isFalse);
+    expect(await repository.verifyRecoveryKey(hash), isFalse);
   });
 }

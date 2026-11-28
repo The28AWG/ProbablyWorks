@@ -483,4 +483,44 @@ final class _ManifestDeviceStore implements ClientDeviceStore {
 
   @override
   Future<void> touch(String id, DateTime lastSeenAt) => Future<void>.value();
+
+  @override
+  Future<ClientDevice?> setTrust({
+    required String id,
+    required String credentialHash,
+    required DateTime at,
+  }) async => null;
+
+  @override
+  Future<ClientDevice?> revokeTrust(String id) async => null;
+
+  @override
+  Future<bool> verifyTrust(String id, String credentialHash) async => false;
+
+  @override
+  Future<bool> isTrusted(String id) async => false;
+
+  @override
+  Future<bool> hasTrustedDevices({String? exceptId}) async => false;
+
+  @override
+  Future<DeviceTrustConfig> trustConfig() async => const DeviceTrustConfig();
+
+  @override
+  Future<DeviceTrustConfig> setTrustRequired({
+    required bool required,
+    int? expectedRevision,
+    String? recoveryHash,
+    bool clearRecovery = false,
+  }) async => DeviceTrustConfig(
+    required: required,
+    revision: 1,
+    recoveryKeySet: !clearRecovery && (recoveryHash?.isNotEmpty ?? false),
+  );
+
+  @override
+  Future<bool> hasRecoveryKey() async => false;
+
+  @override
+  Future<bool> verifyRecoveryKey(String hash) async => false;
 }

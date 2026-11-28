@@ -1359,6 +1359,357 @@ void main() {
     expect(emitted.last.single.name, 'Новое имя');
   });
 
+  test('pairs a device and restores trust on handshake', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final now = DateTime.now().toUtc();
+    final expiresAt = now.add(const Duration(minutes: 5)).toIso8601String();
+    var paired = false;
+    var required = false;
+    var revision = 0;
+    final requests = <String>[];
+    final credentials = MemoryDeviceCredentialStore();
+    httpServer.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      requests.add('${request.method} ${request.uri.path}');
+      final response = request.response..headers.contentType = ContentType.json;
+      final path = request.uri.path;
+      final json = body.isEmpty
+          ? const <String, dynamic>{}
+          : jsonDecode(body) as Map<String, dynamic>;
+      if (path == '/api/v1/client/handshake') {
+        paired = json['deviceToken'] == 'device-secret';
+        response.write(
+          jsonEncode({
+            'sessionId': paired ? 'trusted-session' : 'untrusted-session',
+            'resumeSecret': 'resume',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'clientId': 'device-1',
+            'protocol': 1,
+            'expiresAt': expiresAt,
+            'heartbeatIntervalMs': 60000,
+            'trusted': paired,
+            'trustRequired': required,
+            'trustRevision': revision,
+            'trustDegraded': required && !paired,
+          }),
+        );
+      } else if (path == '/api/v1/client/pairing/start') {
+        response.write(
+          jsonEncode({
+            'id': 'pair-1',
+            'code': 'ABCDE-FGHJK',
+            'expiresAt': expiresAt,
+          }),
+        );
+      } else if (path == '/api/v1/client/pairing/claim') {
+        response.write(
+          jsonEncode({
+            'deviceId': 'device-1',
+            'deviceToken': 'device-secret',
+            'trustedAt': now.toIso8601String(),
+          }),
+        );
+      } else if (path == '/api/v1/client/devices/trust' &&
+          request.method == 'PUT') {
+        required = json['required'] as bool;
+        revision++;
+        response.write(
+          jsonEncode({
+            'required': required,
+            'revision': revision,
+            'trustDegraded': false,
+            'recoveryKeySet': required,
+            'recoveryKey': required ? 'recovery-secret' : null,
+          }),
+        );
+      } else if (path == '/api/v1/client/trust/recover') {
+        required = false;
+        revision++;
+        response.write(jsonEncode({'required': false, 'revision': revision}));
+      } else if (path.startsWith('/api/v1/client/devices')) {
+        response.write(
+          jsonEncode({
+            'trustRequired': required,
+            'trustRevision': revision,
+            'trustDegraded': false,
+            'devices': [
+              {
+                'id': 'device-1',
+                'name': 'Device',
+                'trusted': paired,
+                'trustedAt': paired ? now.toIso8601String() : null,
+                'online': true,
+                'sessionCount': 1,
+                'current': true,
+              },
+            ],
+          }),
+        );
+      } else {
+        response
+          ..statusCode = HttpStatus.notFound
+          ..write(
+            jsonEncode({
+              'error': {'code': 'not_found', 'message': 'unknown endpoint'},
+            }),
+          );
+      }
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+      deviceCredentials: credentials,
+      sessionKey: 'profile-1',
+    );
+    addTearDown(api.dispose);
+
+    final devices = await api.refreshClientDevices();
+    expect(api.supportsDeviceTrust, isTrue);
+    expect(api.trustState.required, isFalse);
+    expect(devices.single.trusted, isFalse);
+
+    final offer = await api.startDevicePairing();
+    expect(offer.code, 'ABCDE-FGHJK');
+    expect(requests, contains('POST /api/v1/client/pairing/start'));
+
+    await api.claimDevicePairing(offer.code);
+    expect(
+      await credentials.read('profile-1.deviceCredential'),
+      'device-secret',
+    );
+    expect(api.sessionId, 'trusted-session');
+
+    final update = await api.setTrustRequired(true);
+    expect(update.state.required, isTrue);
+    expect(update.state.revision, 1);
+    expect(update.recoveryKey, 'recovery-secret');
+
+    await api.revokeDeviceTrust('device-1');
+    expect(requests, contains('DELETE /api/v1/client/devices/device-1/trust'));
+
+    await api.recoverDeviceTrust('recovery-secret');
+    expect(
+      api.trustState,
+      isA<DeviceTrustState>()
+          .having((state) => state.required, 'required', isFalse)
+          .having((state) => state.recoveryKeySet, 'recoveryKeySet', isFalse),
+    );
+    expect(requests, contains('POST /api/v1/client/trust/recover'));
+  });
+
+  test('pairs the current device without a code', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final now = DateTime.now().toUtc();
+    final expiresAt = now.add(const Duration(minutes: 5)).toIso8601String();
+    final requests = <String>[];
+    final credentials = MemoryDeviceCredentialStore();
+    var paired = false;
+    httpServer.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      requests.add('${request.method} ${request.uri.path}');
+      final json = body.isEmpty
+          ? const <String, dynamic>{}
+          : jsonDecode(body) as Map<String, dynamic>;
+      final response = request.response..headers.contentType = ContentType.json;
+      if (request.uri.path == '/api/v1/client/handshake') {
+        paired = paired || json['deviceToken'] == 'self-secret';
+        response.write(
+          jsonEncode({
+            'sessionId': paired ? 'trusted-session' : 'untrusted-session',
+            'resumeSecret': 'resume',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'clientId': 'device-1',
+            'protocol': 1,
+            'expiresAt': expiresAt,
+            'heartbeatIntervalMs': 60000,
+            'trusted': paired,
+            'devicePaired': paired,
+            'trustRequired': false,
+            'trustRevision': 0,
+            'canPairCurrentDevice': !paired,
+          }),
+        );
+      } else if (request.uri.path == '/api/v1/client/devices/self/pair') {
+        paired = true;
+        response.write(
+          jsonEncode({
+            'deviceId': 'device-1',
+            'deviceToken': 'self-secret',
+            'trustedAt': now.toIso8601String(),
+            'devicePaired': true,
+            'canPairCurrentDevice': false,
+          }),
+        );
+      } else {
+        response
+          ..statusCode = HttpStatus.notFound
+          ..write(
+            jsonEncode({
+              'error': {'code': 'not_found', 'message': 'unknown endpoint'},
+            }),
+          );
+      }
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+      deviceCredentials: credentials,
+      sessionKey: 'profile-self',
+    );
+    addTearDown(api.dispose);
+
+    await api.pairCurrentDevice();
+    expect(api.trustState.devicePaired, isTrue);
+    expect(api.trustState.canPairCurrentDevice, isFalse);
+    expect(
+      await credentials.read('profile-self.deviceCredential'),
+      'self-secret',
+    );
+    expect(
+      requests.where((line) => line == 'POST /api/v1/client/devices/self/pair'),
+      hasLength(1),
+    );
+  });
+
+  test('device_not_trusted drops the saved key and keeps offline', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    httpServer.listen((request) async {
+      await request.drain<void>();
+      final response = request.response
+        ..statusCode = HttpStatus.forbidden
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'error': {
+              'code': 'device_not_trusted',
+              'message': 'this device is not paired with the agent',
+            },
+          }),
+        );
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final credentials = MemoryDeviceCredentialStore();
+    await credentials.write('profile-drop.deviceCredential', 'device-secret');
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+      deviceCredentials: credentials,
+      sessionKey: 'profile-drop',
+    );
+    addTearDown(api.dispose);
+
+    await expectLater(
+      api.refreshClientDevices(),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'device_not_trusted',
+        ),
+      ),
+    );
+    expect(api.status, AgentStatus.offline);
+    // Ключ отвергнут сервером: хранить мёртвый секрет незачем.
+    expect(await credentials.read('profile-drop.deviceCredential'), isNull);
+  });
+
+  test('a store failure keeps the saved device key', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    httpServer.listen((request) async {
+      await request.drain<void>();
+      final response = request.response
+        ..statusCode = HttpStatus.serviceUnavailable
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'error': {
+              'code': 'device_store_unavailable',
+              'message': 'cannot verify the device credential',
+            },
+          }),
+        );
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final credentials = MemoryDeviceCredentialStore();
+    await credentials.write('profile-store.deviceCredential', 'device-secret');
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+      deviceCredentials: credentials,
+      sessionKey: 'profile-store',
+    );
+    addTearDown(api.dispose);
+
+    await expectLater(
+      api.refreshClientDevices(),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'device_store_unavailable',
+        ),
+      ),
+    );
+    // Сбой хранилища — не отзыв ключа: секрет остаётся до следующей попытки.
+    expect(
+      await credentials.read('profile-store.deviceCredential'),
+      'device-secret',
+    );
+  });
+
+  test('a degraded agent tells the profile how to get back in', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    httpServer.listen((request) async {
+      await request.drain<void>();
+      final response = request.response
+        ..statusCode = HttpStatus.forbidden
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'error': {
+              'code': 'device_trust_degraded',
+              'message': 'no trusted device is left',
+            },
+          }),
+        );
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+    );
+    addTearDown(api.dispose);
+
+    await expectLater(
+      api.refreshClientDevices(),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'device_trust_degraded',
+        ),
+      ),
+    );
+    expect(api.status, AgentStatus.offline);
+    // Интерфейс должен предложить ключ восстановления, а не просто «офлайн».
+    expect(
+      api.trustState,
+      isA<DeviceTrustState>()
+          .having((state) => state.required, 'required', isTrue)
+          .having((state) => state.degraded, 'degraded', isTrue)
+          .having((state) => state.devicePaired, 'devicePaired', isFalse),
+    );
+  });
+
   test('hides the device registry on a server without the routes', () async {
     final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final now = DateTime.now().toUtc();

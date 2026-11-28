@@ -261,6 +261,49 @@ AppDatabase _openReadV33() => AppDatabase(
   ),
 );
 
+/// База v34 с устройством без доверия: проверяет колонки сопряжения.
+AppDatabase _openReadV34() => AppDatabase(
+  NativeDatabase.memory(
+    setup: (raw) {
+      raw
+        ..execute(_chatsV4)
+        ..execute(
+          'CREATE TABLE client_devices ('
+          'client_id TEXT NOT NULL PRIMARY KEY, '
+          "name TEXT NOT NULL DEFAULT '', "
+          'name_custom INTEGER NOT NULL DEFAULT 0, '
+          "platform TEXT NOT NULL DEFAULT '', "
+          "app TEXT NOT NULL DEFAULT '', "
+          "app_version TEXT NOT NULL DEFAULT '', "
+          "capabilities TEXT NOT NULL DEFAULT '', "
+          'first_seen_at INTEGER NOT NULL, '
+          'last_seen_at INTEGER NOT NULL)',
+        )
+        ..execute(
+          'INSERT INTO client_devices (client_id, first_seen_at, last_seen_at) '
+          "VALUES ('phone', 0, 0)",
+        )
+        ..execute('PRAGMA user_version = 34');
+    },
+  ),
+);
+
+/// База v35 с настройкой доверия без ключа восстановления.
+AppDatabase _openReadV35() => AppDatabase(
+  NativeDatabase.memory(
+    setup: (raw) {
+      raw
+        ..execute(
+          'CREATE TABLE device_trust_configs ('
+          'id INTEGER NOT NULL PRIMARY KEY, '
+          'required INTEGER NOT NULL DEFAULT 0, '
+          'revision INTEGER NOT NULL DEFAULT 0)',
+        )
+        ..execute('PRAGMA user_version = 35');
+    },
+  ),
+);
+
 /// База v17 с сообщениями и (опционально) старым FTS-индексом.
 AppDatabase _openSearchV17({bool withIndex = true}) => AppDatabase(
   NativeDatabase.memory(
@@ -1099,6 +1142,55 @@ void main() {
         .customSelect('SELECT COUNT(*) AS n FROM chats')
         .get();
     expect(chats.single.read<int>('n'), 1);
+  });
+
+  test('v34 → v35 adds device trust columns and configuration', () async {
+    final db = _openReadV34();
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect("SELECT name FROM pragma_table_info('client_devices')")
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(
+      columns,
+      containsAll([
+        'trusted',
+        'trusted_at',
+        'credential_hash',
+        'trust_generation',
+      ]),
+    );
+    final device = await db
+        .customSelect(
+          'SELECT trusted, credential_hash, trust_generation '
+          'FROM client_devices',
+        )
+        .getSingle();
+    expect(device.read<bool>('trusted'), isFalse);
+    expect(device.read<String>('credential_hash'), '');
+    expect(device.read<int>('trust_generation'), 0);
+    final config = await db
+        .customSelect(
+          "SELECT name FROM pragma_table_info('device_trust_configs')",
+        )
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(config, containsAll(['id', 'required', 'revision']));
+  });
+
+  test('v35 → v36 adds the recovery hash to trust settings', () async {
+    final db = _openReadV35();
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect(
+          "SELECT name, dflt_value FROM pragma_table_info('device_trust_configs') "
+          "WHERE name = 'recovery_hash'",
+        )
+        .getSingle();
+    expect(columns.read<String>('name'), 'recovery_hash');
+    expect(columns.read<String>('dflt_value'), "''");
   });
 
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
