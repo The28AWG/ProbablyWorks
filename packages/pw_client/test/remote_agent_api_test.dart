@@ -1281,6 +1281,129 @@ void main() {
     expect(after.single.current, isTrue);
   });
 
+  test('reads and renames devices from the registry', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final now = DateTime.now().toUtc();
+    final expiresAt = now.add(const Duration(minutes: 1)).toIso8601String();
+    var name = 'Рабочий Mac';
+    final requests = <String>[];
+    httpServer.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      requests.add('${request.method} ${request.uri.path}');
+      final response = request.response..headers.contentType = ContentType.json;
+      final path = request.uri.path;
+      if (path == '/api/v1/client/handshake') {
+        response.write(
+          jsonEncode({
+            'sessionId': 's1',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'clientId': 'device-1',
+            'protocol': 1,
+            'expiresAt': expiresAt,
+            'heartbeatIntervalMs': 60000,
+          }),
+        );
+      } else if (path.startsWith('/api/v1/client/devices')) {
+        if (request.method == 'PATCH') {
+          name = (jsonDecode(body) as Map)['name'] as String;
+        }
+        response.write(
+          jsonEncode({
+            'presenceRevision': 1,
+            'devices': [
+              {
+                'id': 'device-1',
+                'name': name,
+                'platform': 'macos',
+                'app': 'ProbablyWorks',
+                'version': '2.0.0',
+                'firstSeenAt': now.toIso8601String(),
+                'lastSeenAt': now.toIso8601String(),
+                'online': true,
+                'sessionCount': 1,
+                'current': true,
+              },
+            ],
+          }),
+        );
+      } else {
+        response.statusCode = HttpStatus.notFound;
+      }
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+    );
+    addTearDown(api.dispose);
+
+    final emitted = <List<ClientDeviceView>>[];
+    final sub = api.clientDevices.listen(emitted.add);
+    addTearDown(sub.cancel);
+
+    final devices = await api.refreshClientDevices();
+    expect(api.supportsClientDevices, isTrue);
+    expect(devices.single.name, 'Рабочий Mac');
+    expect(devices.single.online, isTrue);
+    expect(devices.single.sessionCount, 1);
+    expect(devices.single.current, isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(emitted, hasLength(1));
+
+    await api.renameClientDevice('device-1', 'Новое имя');
+    await Future<void>.delayed(Duration.zero);
+    expect(requests, contains('PATCH /api/v1/client/devices/device-1'));
+    expect(emitted.last.single.name, 'Новое имя');
+  });
+
+  test('hides the device registry on a server without the routes', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final now = DateTime.now().toUtc();
+    httpServer.listen((request) async {
+      await request.drain<void>();
+      final response = request.response..headers.contentType = ContentType.json;
+      if (request.uri.path == '/api/v1/client/handshake') {
+        response.write(
+          jsonEncode({
+            'sessionId': 's1',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'clientId': 'device-1',
+            'protocol': 1,
+            'expiresAt': now.add(const Duration(minutes: 1)).toIso8601String(),
+            'heartbeatIntervalMs': 60000,
+          }),
+        );
+      } else {
+        // Старый демон: поля `devices` нет, маршрута тоже.
+        response
+          ..statusCode = HttpStatus.notFound
+          ..write(
+            jsonEncode({
+              'error': {'code': 'not_found', 'message': 'unknown endpoint'},
+            }),
+          );
+      }
+      await response.close();
+    });
+    addTearDown(() => httpServer.close(force: true));
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+    );
+    addTearDown(api.dispose);
+
+    final before = api.supportsClientDevices;
+    expect(before, isFalse);
+    await expectLater(
+      api.refreshClientDevices(),
+      throwsA(isA<AgentApiException>()),
+    );
+    expect(api.supportsClientDevices, isFalse);
+  });
+
   test('presence changes from another client arrive as a snapshot', () async {
     await remote.startEvents();
     await remote.eventsReady;

@@ -59,6 +59,7 @@ class WorkspacePage extends StatelessWidget {
                   ? getIt<StartupHosts>().value
                   : const [],
               chatApi: chatApi,
+              settings: getIt<ClientSettings>(),
             ),
           ),
           BlocProvider(

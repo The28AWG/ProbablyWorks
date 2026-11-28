@@ -4,6 +4,7 @@ import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_list_updates.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
@@ -52,6 +53,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     this.onChatCreated,
     ChatState? initialState,
     ModelRuntimeSource? modelRuntime,
+    this._settings,
   }) : _runtimeOverride = modelRuntime,
        super(initialState ?? _seedState(_hub, _drafts, seedChat, seedHosts)) {
     _composerText = state.draft;
@@ -121,6 +123,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final ChatApi _hub;
   final LiveOutputBus _bus;
   final ChatDraftStore _drafts;
+
+  /// Локальные настройки клиента: подсказка имени текущего устройства.
+  ///
+  /// Null в тестах и сценариях без платформенного хранилища. Ошибка чтения
+  /// или записи не мешает переименованию на сервере.
+  final ClientSettings? _settings;
 
   /// Подмена runtime для виджет-тестов, где за `ChatApi` стоит пустышка.
   final ModelRuntimeSource? _runtimeOverride;
@@ -1362,6 +1370,61 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     if (sessions == null) return false;
     try {
       await sessions.closeClientSession(id);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  ClientDevicesApi? get _devices {
+    final Object hub = _hub;
+    return hub is ClientDevicesApi ? hub : null;
+  }
+
+  /// Умеет ли подключённый агент постоянный реестр устройств.
+  ///
+  /// Старый сервер и встроенный агент реестра не имеют: диалог экранов не
+  /// показывает действия с устройством.
+  bool get supportsClientDevices {
+    final Object hub = _hub;
+    return hub is ClientDevicesApi && hub.supportsClientDevices;
+  }
+
+  /// Загружает реестр устройств для списка экранов.
+  Future<List<ClientDeviceView>> loadClientDevices() async {
+    final devices = _devices;
+    if (devices == null) return const [];
+    try {
+      return await devices.refreshClientDevices();
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// Переименовывает устройство. `false` — запрос не прошёл.
+  Future<bool> renameClientDevice(String id, String name) async {
+    final devices = _devices;
+    if (devices == null) return false;
+    try {
+      await devices.renameClientDevice(id, name);
+      await rememberCurrentDeviceName(
+        settings: _settings,
+        sessions: state.clientSessions,
+        deviceId: id,
+        name: name,
+      );
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Отключает остальные экраны устройства по его ключу.
+  Future<bool> disconnectClientDevice(String id) async {
+    final devices = _devices;
+    if (devices == null) return false;
+    try {
+      await devices.disconnectClientDevice(id);
       return true;
     } on Object {
       return false;

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
@@ -58,6 +59,33 @@ void main() {
     expect(cubit.state.sessions, isEmpty);
     expect(cubit.state.otherOnlineSessions, isEmpty);
   });
+
+  test('remembers the current device name as a client hint', () async {
+    final sessions = StreamController<List<ClientSessionView>>.broadcast();
+    final settings = MemoryClientSettings();
+    final api = _FakePresence(sessions.stream);
+    final cubit = ChatListCubit(
+      api,
+      ChatDraftStore.unbound(),
+      settings: settings,
+    );
+    addTearDown(() async {
+      await cubit.close();
+      await sessions.close();
+    });
+
+    sessions.add([_session('s1', current: true)]);
+    await pumpEventQueue();
+
+    expect(await cubit.renameClientDevice('s1', 'Рабочий Mac'), isTrue);
+    final hint = settings.values[ClientSettingsKeys.deviceName];
+    expect(hint, 'Рабочий Mac');
+    expect(api.renamedDevices, [('s1', 'Рабочий Mac')]);
+
+    // Чужое устройство не должно перетирать подсказку этого клиента.
+    expect(await cubit.renameClientDevice('other', 'Планшет'), isTrue);
+    expect(settings.values[ClientSettingsKeys.deviceName], hint);
+  });
 }
 
 ClientSessionView _session(
@@ -82,12 +110,36 @@ ClientSessionView _session(
   current: current,
 );
 
-final class _FakePresence implements AgentApi, ClientSessionApi {
+final class _FakePresence
+    implements AgentApi, ClientSessionApi, ClientDevicesApi {
   _FakePresence(this._sessions, [Stream<AgentStatus>? statuses])
     : _statuses = statuses ?? const Stream.empty();
 
   final Stream<List<ClientSessionView>> _sessions;
   final Stream<AgentStatus> _statuses;
+
+  /// Переименования, которые получил тестовый API.
+  final renamedDevices = <(String, String)>[];
+
+  @override
+  bool get supportsClientDevices => true;
+
+  @override
+  Stream<List<ClientDeviceView>> get clientDevices => const Stream.empty();
+
+  @override
+  Future<List<ClientDeviceView>> refreshClientDevices() async => const [];
+
+  @override
+  Future<void> renameClientDevice(String id, String name) async {
+    renamedDevices.add((id, name));
+  }
+
+  @override
+  // ignore: no-empty-block, экраны устройства в этом тесте не отключаются
+  Future<void> disconnectClientDevice(String id) async {
+    // Отключение целого устройства проверяет отдельный тест диалога.
+  }
 
   @override
   Stream<List<ClientSessionView>> get clientSessions => _sessions;

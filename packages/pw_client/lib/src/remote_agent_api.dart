@@ -73,6 +73,7 @@ class RemoteAgentApi
         InteractionEventsApi,
         StateEventsApi,
         ClientSessionApi,
+        ClientDevicesApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -327,6 +328,16 @@ class RemoteAgentApi
   final _resolutions = StreamController<InteractionResolution>.broadcast();
   final _clientSessionChanges =
       StreamController<List<ClientSessionView>>.broadcast();
+  final _clientDeviceChanges =
+      StreamController<List<ClientDeviceView>>.broadcast();
+  List<ClientDeviceView> _clientDevices = const [];
+
+  /// Поддерживает ли подключённый сервер постоянный реестр устройств.
+  ///
+  /// Признак — поле `devices` в снимке присутствия или успешный ответ
+  /// `/client/devices`. Старый демон поле не присылает и отвечает 404, поэтому
+  /// до первого успешного ответа действия с устройствами скрыты.
+  var _supportsClientDevices = false;
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
 
@@ -678,6 +689,13 @@ class RemoteAgentApi
       _clientSessionChanges.stream;
 
   @override
+  Stream<List<ClientDeviceView>> get clientDevices =>
+      _clientDeviceChanges.stream;
+
+  @override
+  bool get supportsClientDevices => _supportsClientDevices;
+
+  @override
   Stream<SharedResource> get sharedStateChanges =>
       _stateChanges.stream.expand((area) {
         // После обрыва перечитываем все ресурсы: часть событий могла не дойти.
@@ -738,6 +756,7 @@ class RemoteAgentApi
       _clientSessionsRevision = value;
     }
     _clientSessions = sessions;
+    _applyClientDevices(json);
     if (announced && !_clientSessionChanges.isClosed) {
       _clientSessionChanges.add(sessions);
     }
@@ -757,6 +776,98 @@ class RemoteAgentApi
     await _refreshClientSessionsQuietly();
   }
 
+  @override
+  Future<List<ClientDeviceView>> refreshClientDevices() async {
+    try {
+      final json = await _get('/client/devices');
+      // Маршрут ответил: даже пустой список означает новый сервер.
+      _supportsClientDevices = true;
+      _applyClientDevices(json);
+      return _clientDevices;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsClientDevices = false;
+      rethrow;
+    }
+  }
+
+  /// Переименовывает устройство и обновляет снимок реестра.
+  ///
+  /// Список перечитывается, а не правится по ответу: вместе с именем сервер
+  /// мог обновить последнюю активность и состав живых сессий. Сессии тоже
+  /// перечитываются: подпись живого устройства берётся из снимка присутствия,
+  /// и без нового снимка диалог показал бы старое имя, если событие SSE
+  /// задержалось.
+  @override
+  Future<void> renameClientDevice(String id, String name) async {
+    try {
+      await _send(
+        'PATCH',
+        '/client/devices/${Uri.encodeComponent(id)}',
+        body: {'name': name},
+      );
+      _supportsClientDevices = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsClientDevices = false;
+      rethrow;
+    }
+    await _refreshClientSessionsQuietly();
+    await _refreshClientDevicesQuietly();
+  }
+
+  @override
+  Future<void> disconnectClientDevice(String id) async {
+    try {
+      await _send(
+        'DELETE',
+        '/client/devices/${Uri.encodeComponent(id)}/sessions',
+      );
+      _supportsClientDevices = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) _supportsClientDevices = false;
+      rethrow;
+    }
+    await _refreshClientSessionsQuietly();
+    await _refreshClientDevicesQuietly();
+  }
+
+  /// Ошибка означает, что подключённый сервер не знает маршруты устройств.
+  ///
+  /// `404 device_not_found` сюда не входит: это ответ нового сервера на
+  /// переименование неизвестного устройства, и он не должен скрывать
+  /// действие реестра.
+  static bool _isMissingDevicesRoute(AgentApiException error) =>
+      error.code == 'not_supported' ||
+      (error.status == 404 && error.code == 'not_found');
+
+  Future<void> _refreshClientDevicesQuietly() async {
+    try {
+      await refreshClientDevices();
+    } on Object {
+      // Следующее событие присутствия или открытие списка повторит попытку.
+    }
+  }
+
+  /// Применяет снимок реестра устройств из ответа или события.
+  ///
+  /// Публикует поток только при реальном изменении: снимок приходит вместе с
+  /// каждым heartbeat-событием присутствия, и повторная отправка заставляла бы
+  /// открытый список перестраиваться без причины.
+  void _applyClientDevices(Map<String, dynamic> json) {
+    final raw = json['devices'];
+    if (raw is! List) return;
+    // Поле присылает только новый сервер, даже когда список пуст.
+    _supportsClientDevices = true;
+    final devices = [
+      for (final item in raw)
+        if (item is Map) _clientDeviceView(Map<String, dynamic>.from(item)),
+    ];
+    final changed = !_sameClientDevices(_clientDevices, devices);
+    _clientDevices = devices;
+    if (changed && !_clientDeviceChanges.isClosed) {
+      _clientDeviceChanges.add(devices);
+    }
+  }
+
   /// Применяет снимок присутствия из события, не делая отдельный запрос.
   ///
   /// Устаревший снимок отбрасывается по монотонной ревизии: событие и
@@ -773,6 +884,7 @@ class RemoteAgentApi
     // чтобы запоздавший ответ не перезаписал этот снимок.
     _clientSessionsRefreshSequence++;
     _clientSessions = sessions;
+    _applyClientDevices(json);
     if (!_clientSessionChanges.isClosed) {
       _clientSessionChanges.add(sessions);
     }
@@ -878,6 +990,7 @@ class RemoteAgentApi
     await _editChanges.close();
     await _resolutions.close();
     await _clientSessionChanges.close();
+    await _clientDeviceChanges.close();
     await _attentionChanges.close();
     await _attentionDue.close();
     await _pauseDigestDue.close();
@@ -2135,6 +2248,10 @@ class RemoteAgentApi
     // может быть старой версии, поэтому до первого снимка действие скрыто.
     _supportsSnooze = false;
     _supportsPause = false;
+    // Реестр устройств тоже принадлежит прошлому экземпляру: новый сервер
+    // может не иметь маршрутов, а старый список не должен всплыть до сверки.
+    _supportsClientDevices = false;
+    _clientDevices = const [];
     _notifyReconnect();
   }
 
@@ -3038,6 +3155,7 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
     clientVersion: '${item['clientVersion'] ?? ''}',
     clientBuild: '${item['clientBuild'] ?? ''}',
     clientPlatform: '${item['clientPlatform'] ?? ''}',
+    deviceName: '${item['deviceName'] ?? ''}',
     activeChatId: item['activeChatId'] as String?,
     createdAt: _time(item, 'createdAt'),
     lastSeenAt: _time(item, 'lastSeenAt'),
@@ -3056,6 +3174,52 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
     online: item['online'] != false,
     current: item['current'] == true,
   );
+}
+
+ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
+  final firstSeen = _date(item['firstSeenAt']);
+  final lastSeen = _date(item['lastSeenAt']);
+  final now = DateTime.now();
+  return ClientDeviceView(
+    id: '${item['id'] ?? ''}',
+    name: '${item['name'] ?? ''}',
+    platform: '${item['platform'] ?? ''}',
+    app: '${item['app'] ?? ''}',
+    version: '${item['version'] ?? ''}',
+    firstSeenAt: firstSeen ?? lastSeen ?? now,
+    lastSeenAt: lastSeen ?? firstSeen ?? now,
+    online: item['online'] == true,
+    sessionCount: _int(item, 'sessionCount'),
+    current: item['current'] == true,
+  );
+}
+
+/// Совпадают ли два снимка реестра для целей публикации.
+///
+/// Сравнение по значимым полям, а не по идентичности: каждый ответ создаёт
+/// новые объекты, и без этого поток устройств шумел бы на каждом присутствии.
+bool _sameClientDevices(
+  List<ClientDeviceView> left,
+  List<ClientDeviceView> right,
+) {
+  if (left.length != right.length) return false;
+  for (var index = 0; index < left.length; index++) {
+    final a = left[index];
+    final b = right[index];
+    if (a.id != b.id ||
+        a.name != b.name ||
+        a.platform != b.platform ||
+        a.app != b.app ||
+        a.version != b.version ||
+        a.firstSeenAt != b.firstSeenAt ||
+        a.lastSeenAt != b.lastSeenAt ||
+        a.online != b.online ||
+        a.sessionCount != b.sessionCount ||
+        a.current != b.current) {
+      return false;
+    }
+  }
+  return true;
 }
 
 TurnSnapshot _turnSnapshot(Map<String, dynamic> json) => TurnSnapshot(

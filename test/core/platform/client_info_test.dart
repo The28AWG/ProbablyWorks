@@ -80,10 +80,26 @@ void main() {
     expect(info.buildNumber, ClientInfo.fallbackBuildNumber);
   });
 
-  test('resetting interface preferences keeps the device id', () {
+  test('device name is url-encoded for the HTTP header', () {
+    const info = ClientInfo(
+      packageName: 'probably_works',
+      version: '1.2.3',
+      buildNumber: '42',
+      deviceName: 'Рабочий Mac',
+    );
+
+    expect(info.headers['x-client-name'], Uri.encodeComponent('Рабочий Mac'));
+    expect(info.headers['x-client-name'], isNot(contains(' ')));
+  });
+
+  test('resetting interface preferences keeps the device id and name', () {
     expect(
       ClientSettingsKeys.interfacePreferences,
       isNot(contains(ClientSettingsKeys.clientId)),
+    );
+    expect(
+      ClientSettingsKeys.interfacePreferences,
+      isNot(contains(ClientSettingsKeys.deviceName)),
     );
   });
 }

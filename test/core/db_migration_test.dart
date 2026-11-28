@@ -205,6 +205,21 @@ AppDatabase _openReadV30() => AppDatabase(
   ),
 );
 
+/// База v31 с чатом: проверяет появление реестра устройств.
+AppDatabase _openReadV31() => AppDatabase(
+  NativeDatabase.memory(
+    setup: (raw) {
+      raw
+        ..execute(_chatsV4)
+        ..execute(
+          'INSERT INTO chats (id, host_id, title, created_at, updated_at) '
+          "VALUES ('c1', 'local', 'chat', 0, 0)",
+        )
+        ..execute('PRAGMA user_version = 31');
+    },
+  ),
+);
+
 /// База v17 с сообщениями и (опционально) старым FTS-индексом.
 AppDatabase _openSearchV17({bool withIndex = true}) => AppDatabase(
   NativeDatabase.memory(
@@ -963,6 +978,33 @@ void main() {
     expect(
       columns.map((row) => row.read<String>('name')),
       containsAll(['id', 'until', 'reason', 'revision']),
+    );
+    final chats = await db
+        .customSelect('SELECT COUNT(*) AS n FROM chats')
+        .get();
+    expect(chats.single.read<int>('n'), 1);
+  });
+
+  test('v31 → v32 creates the client device registry', () async {
+    final db = _openReadV31();
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect("SELECT name FROM pragma_table_info('client_devices')")
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(
+      columns,
+      containsAll([
+        'client_id',
+        'name',
+        'name_custom',
+        'platform',
+        'app',
+        'app_version',
+        'first_seen_at',
+        'last_seen_at',
+      ]),
     );
     final chats = await db
         .customSelect('SELECT COUNT(*) AS n FROM chats')

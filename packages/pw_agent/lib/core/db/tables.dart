@@ -297,6 +297,40 @@ class NotificationPauses extends Table {
   Set<Column<Object>> get primaryKey => {id};
 }
 
+/// Долгоживущая запись устройства.
+///
+/// Сессии живут только в памяти и исчезают после перезапуска сервера, а
+/// устройство должно переживать обновление приложения и перезапуск: у него
+/// есть редактируемое имя и последняя активность. Ключ — стабильный `clientId`
+/// установки, а для старых клиентов без него — отпечаток `deviceId`.
+///
+/// Запись не является границей безопасности: имя и последняя активность нужны
+/// для маршрутизации и подписи, а не для доступа. Доверие и отзыв устройства —
+/// отдельная модель.
+@DataClassName('ClientDeviceRow')
+class ClientDevices extends Table {
+  TextColumn get clientId => text()();
+
+  /// Имя, которое видит пользователь. Пустое значение означает, что имя ещё
+  /// не задано: сервер подставит приложение, платформу или заголовок клиента.
+  TextColumn get name => text().withDefault(const Constant(''))();
+
+  /// Имя изменено пользователем. Такой заголовок `X-Client-Name` при
+  /// следующем рукопожатии не затирает: иначе переименование жило бы до
+  /// перезапуска вкладки.
+  BoolColumn get nameCustom => boolean().withDefault(const Constant(false))();
+
+  TextColumn get platform => text().withDefault(const Constant(''))();
+  TextColumn get app => text().withDefault(const Constant(''))();
+  TextColumn get appVersion => text().withDefault(const Constant(''))();
+
+  DateTimeColumn get firstSeenAt => dateTime()();
+  DateTimeColumn get lastSeenAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {clientId};
+}
+
 @DataClassName('MessageRow')
 @TableIndex(
   name: 'messages_chat_client_message_id',

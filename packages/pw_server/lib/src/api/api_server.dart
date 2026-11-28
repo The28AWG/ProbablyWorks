@@ -12,6 +12,7 @@ import 'package:pw_agent/agent/api/attention_digest_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
@@ -22,6 +23,7 @@ import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -77,6 +79,7 @@ final class ApiServer {
     this.requestTimeout = const Duration(minutes: 5),
     ApiRateLimiter? rateLimiter,
     ClientSessionRegistry? clientSessions,
+    this.clientDevices,
     this.domainChanges,
     String? instanceId,
   }) : _address = address ?? InternetAddress.loopbackIPv4,
@@ -88,6 +91,21 @@ final class ApiServer {
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
        assert(maxConcurrentRequests > 0),
        assert(requestTimeout > Duration.zero) {
+    // Сессия исчезает раньше следующего снимка: сохраняем её последнюю
+    // активность в реестре устройств, иначе офлайн-устройство показывало бы
+    // время рукопожатия вместо последнего запроса.
+    _clientSessions.onSessionRemoved = (session) {
+      final key = ClientSessionRegistry.deviceKeyOf(session);
+      final cached = _deviceCache[key];
+      if (cached != null && cached.lastSeenAt.isBefore(session.lastSeenAt)) {
+        // Кэш обновляется сразу: снимок присутствия уходит синхронно, и
+        // офлайн-устройство не должно показать время до последнего запроса.
+        _deviceCache[key] = cached.copyWith(lastSeenAt: session.lastSeenAt);
+      }
+      final store = clientDevices;
+      if (store == null) return;
+      unawaited(store.touch(key, session.lastSeenAt));
+    };
     // Одна подписка на весь сервер: иначе каждая SSE-подписка добавляла бы
     // своё событие в общий _stateEvents и N клиентов получали бы N^2 копий.
     _sessionChangesSub = _clientSessions.changes.listen((_) {
@@ -98,15 +116,19 @@ final class ApiServer {
         final at = _clientSessions.now;
         final attentionKey = _clientSessions.attentionDeviceKeyAt(at);
         _stateEvents.add(
-          _ClientSessionsChanged([
-            for (final session in _clientSessions.list())
-              _clientSessionJson(
-                session,
-                current: false,
-                now: at,
-                attentionDeviceKey: attentionKey,
-              ),
-          ], _clientSessions.revision),
+          _ClientSessionsChanged(
+            [
+              for (final session in _clientSessions.list())
+                _clientSessionJson(
+                  session,
+                  current: false,
+                  now: at,
+                  attentionDeviceKey: attentionKey,
+                ),
+            ],
+            _clientSessions.revision,
+            _clientDevicesJson(currentSessionId: null),
+          ),
         );
       }
     });
@@ -145,6 +167,20 @@ final class ApiServer {
   final PluginApi? pluginApi;
   final SecurityAuditApi? securityAuditApi;
   final PushApi? pushApi;
+
+  /// Долгоживущий реестр устройств.
+  ///
+  /// `null` в узких тестах сервера: сессии и присутствие работают как раньше,
+  /// а имя устройства остаётся подсказкой из заголовков.
+  final ClientDeviceStore? clientDevices;
+
+  /// Снимок реестра для синхронной сборки JSON и SSE.
+  ///
+  /// Обращаться к базе из обработчика каждого события нельзя: `clientSessions`
+  /// собирается синхронно, а база асинхронна. Кэш обновляется при старте,
+  /// рукопожатии и переименовании.
+  final _deviceCache = <String, ClientDevice>{};
+
   final ApiAccessLog? accessLog;
 
   /// Статическая web-сборка. null — сервер работает только как API.
@@ -214,6 +250,7 @@ final class ApiServer {
   /// Запускает сервер и возвращает фактический порт (0 превращается в выбранный ОС).
   Future<int> start() async {
     if (_server != null) throw StateError('API server is already running');
+    await _loadDevices();
     final server = await HttpServer.bind(_address, _port);
     _server = server;
     server
@@ -223,6 +260,7 @@ final class ApiServer {
   }
 
   Future<void> stop() async {
+    await _flushDeviceActivity();
     for (final response in [..._clients]) {
       await response.close();
     }
@@ -470,7 +508,8 @@ final class ApiServer {
         'Access-Control-Allow-Headers',
         'Authorization, Content-Type, x-request-id, '
             'x-client-id, x-client-app, x-client-package, x-client-version, '
-            'x-client-build, x-client-platform, x-client-session',
+            'x-client-build, x-client-platform, x-client-name, '
+            'x-client-session',
       )
       ..set('Access-Control-Max-Age', '600');
     if (request.method != 'OPTIONS') return false;
@@ -584,6 +623,31 @@ final class ApiServer {
     return String.fromCharCodes(digest.toString().codeUnits.take(16));
   }
 
+  /// Подсказка имени устройства из `X-Client-Name`.
+  ///
+  /// Имя может быть на любом языке, поэтому фильтр отличается от `clientId`:
+  /// убираются только управляющие символы, а длина ограничена так же, как в
+  /// реестре устройств.
+  static String _clientName(HttpRequest request) {
+    final raw = _clientHeader(request, 'x-client-name');
+    if (raw == null) return '';
+    String decoded;
+    try {
+      // Клиент кодирует имя как компонент URL: HTTP-заголовок не рассчитан на
+      // произвольный Unicode. Старый клиент мог прислать сырую ASCII-строку —
+      // её тоже принимаем.
+      decoded = Uri.decodeComponent(raw);
+    } on FormatException {
+      // Неполный UTF-8 в percent-последовательности.
+      decoded = raw;
+    } on ArgumentError {
+      // Некорректный percent-код вроде `%` или `%ZZ`: заголовок не должен
+      // превращать рукопожатие в 500.
+      decoded = raw;
+    }
+    return ClientDevice.sanitizeName(decoded);
+  }
+
   static ClientSessionInfo _clientInfo(HttpRequest request) =>
       ClientSessionInfo(
         deviceId: _deviceId(request),
@@ -593,6 +657,7 @@ final class ApiServer {
         version: _clientHeader(request, 'x-client-version') ?? '',
         build: _clientHeader(request, 'x-client-build') ?? '',
         platform: _clientHeader(request, 'x-client-platform') ?? '',
+        name: _clientName(request),
       );
 
   /// Публикует изменение общей области, склеивая близкие всплески.
@@ -974,6 +1039,22 @@ final class ApiServer {
       return _clientSessionList(request);
     }
     if (rest.length == 1 &&
+        rest.first == 'devices' &&
+        request.method == 'GET') {
+      return _clientDeviceList(request);
+    }
+    if (rest.length == 2 && rest.first == 'devices') {
+      if (request.method == 'PATCH') {
+        return _renameClientDevice(request, rest[1]);
+      }
+    }
+    if (rest.length == 3 &&
+        rest.first == 'devices' &&
+        rest[2] == 'sessions' &&
+        request.method == 'DELETE') {
+      return _deleteClientDeviceSessions(request, rest[1]);
+    }
+    if (rest.length == 1 &&
         rest.first == 'subscriptions' &&
         request.method == 'PUT') {
       return _updateChatSubscriptions(request);
@@ -1024,8 +1105,13 @@ final class ApiServer {
     final previousSecret = body['previousSessionSecret'] is String
         ? body['previousSessionSecret'] as String
         : null;
+    final info = _clientInfo(request);
+    // Устройство записывается до создания сессии: событие присутствия уже
+    // должно нести сохранённое имя, иначе первое подключение показывало бы
+    // подпись без имени до следующего heartbeat.
+    final device = await _recordDevice(info);
     final session = _clientSessions.handshake(
-      info: _clientInfo(request),
+      info: info,
       previousSessionId: previous,
       previousSessionSecret: previousSecret,
     );
@@ -1037,6 +1123,7 @@ final class ApiServer {
       'instanceId': instanceId,
       'deviceId': session.deviceId,
       'clientId': session.clientId,
+      'deviceName': device?.name ?? session.clientName,
       'protocol': clientProtocol,
       'expiresAt': session.expiresAt.toUtc().toIso8601String(),
       'heartbeatIntervalMs': _clientSessions.heartbeatInterval.inMilliseconds,
@@ -1188,9 +1275,112 @@ final class ApiServer {
             attentionDeviceKey: attentionKey,
           ),
       ],
+      'devices': _clientDevicesJson(currentSessionId: current),
     });
     return Future<void>.value();
   }
+
+  /// Снимок реестра устройств.
+  ///
+  /// В отличие от списка сессий, здесь остаются и устройства без активных
+  /// экранов: последняя активность и имя переживают перезапуск. Маршрут нужен
+  /// интерфейсу для офлайн-устройств и будущей адресной доставке уведомлений.
+  Future<void> _clientDeviceList(HttpRequest request) {
+    final current = request.headers.value(_clientSessionHeader);
+    _json(request.response, HttpStatus.ok, {
+      'devices': _clientDevicesJson(currentSessionId: current),
+      'presenceRevision': _clientSessions.revision,
+    });
+    return Future<void>.value();
+  }
+
+  /// Переименовывает устройство в реестре.
+  ///
+  /// Это операция над подписью, а не над доступом: `clientId` не даёт прав, и
+  /// переименование не меняет сессии. Устройство без записи в реестре не
+  /// угадывается: клиент должен сначала подключиться, чтобы сервер узнал его
+  /// платформу и приложение.
+  Future<void> _renameClientDevice(HttpRequest request, String deviceId) async {
+    final store = clientDevices;
+    if (store == null) {
+      throw const AgentApiException(
+        HttpStatus.serviceUnavailable,
+        'devices_unavailable',
+        'device registry is not available',
+      );
+    }
+    final body = await _body(request);
+    final raw = body['name'];
+    if (raw is! String) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_device_name',
+        'name must be a string',
+      );
+    }
+    final problem = ClientDevice.validateName(raw);
+    if (problem != null) {
+      throw AgentApiException(
+        HttpStatus.badRequest,
+        'bad_device_name',
+        switch (problem) {
+          ClientDeviceNameProblem.empty => 'name must not be empty',
+          ClientDeviceNameProblem.tooLong =>
+            'name must not be longer than ${ClientDevice.maxNameLength} '
+                'characters',
+        },
+      );
+    }
+    final name = ClientDevice.normalizeName(raw);
+    final device = await store.rename(deviceId, name);
+    if (device == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'device_not_found',
+        'device is not registered',
+      );
+    }
+    _deviceCache[device.id] = device;
+    // Снимок присутствия несёт имена устройств: без нового события открытые
+    // списки показывали бы старое имя до следующего heartbeat.
+    _clientSessions.notifyChanged();
+    _json(
+      request.response,
+      HttpStatus.ok,
+      _clientDeviceJson(
+        key: device.id,
+        cached: device,
+        sessions: _sessionsOfDevice(device.id),
+        currentSessionId: request.headers.value(_clientSessionHeader),
+        now: _clientSessions.now,
+      ),
+    );
+  }
+
+  /// Отключает все экраны устройства, кроме текущего представления.
+  ///
+  /// Это уборка зависших представлений, а не отзыв доступа: открытый экран
+  /// пройдёт рукопожатие заново. Текущую сессию не трогаем, иначе нажатие на
+  /// собственном устройстве закрыло бы окно, из которого его нажали.
+  Future<void> _deleteClientDeviceSessions(
+    HttpRequest request,
+    String deviceId,
+  ) {
+    final current = request.headers.value(_clientSessionHeader);
+    for (final session in _clientSessions.list()) {
+      if (session.id == current) continue;
+      if (ClientSessionRegistry.deviceKeyOf(session) == deviceId) {
+        _clientSessions.remove(session.id);
+      }
+    }
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  List<ClientSession> _sessionsOfDevice(String deviceId) => [
+    for (final session in _clientSessions.list())
+      if (ClientSessionRegistry.deviceKeyOf(session) == deviceId) session,
+  ];
 
   /// Подписка экрана на тяжёлые события открытых чатов.
   ///
@@ -1231,6 +1421,169 @@ final class ApiServer {
     _json(request.response, HttpStatus.noContent, {});
   }
 
+  /// Загружает реестр устройств в память при старте.
+  ///
+  /// Ошибка базы не мешает поднять API: присутствие и сессии остаются
+  /// рабочими, а имя устройства будет браться из заголовка клиента.
+  Future<void> _loadDevices() async {
+    final store = clientDevices;
+    if (store == null) return;
+    try {
+      final devices = await store.list();
+      _deviceCache
+        ..clear()
+        ..addEntries(devices.map((device) => MapEntry(device.id, device)));
+    } on Object catch (error) {
+      AppLog.root.warning('cannot load client devices', error);
+    }
+  }
+
+  /// Сохраняет последнюю активность живых сессий перед остановкой сервера.
+  ///
+  /// Сессии живут в памяти, поэтому без этого шага после штатного перезапуска
+  /// «последняя активность» устройства осталась бы на времени рукопожатия.
+  Future<void> _flushDeviceActivity() async {
+    final store = clientDevices;
+    if (store == null) return;
+    for (final session in _clientSessions.list()) {
+      try {
+        await store.touch(
+          ClientSessionRegistry.deviceKeyOf(session),
+          session.lastSeenAt,
+        );
+      } on Object catch (error) {
+        AppLog.root.fine('cannot persist device activity: $error');
+      }
+    }
+  }
+
+  /// Записывает устройство из заголовков рукопожатия в кэш и хранилище.
+  Future<ClientDevice?> _recordDevice(ClientSessionInfo info) async {
+    final store = clientDevices;
+    if (store == null) return null;
+    final key = info.clientId.isNotEmpty ? info.clientId : info.deviceId;
+    if (key.isEmpty) return null;
+    try {
+      final device = await store.recordSeen(
+        id: key,
+        name: info.name,
+        platform: info.platform,
+        app: info.app,
+        appVersion: info.version,
+        lastSeenAt: _clientSessions.now,
+      );
+      _deviceCache[device.id] = device;
+      return device;
+    } on Object catch (error) {
+      AppLog.root.warning('cannot record client device', error);
+      return null;
+    }
+  }
+
+  /// Имя устройства для снимка присутствия.
+  String _deviceNameFor(ClientSession session) {
+    final device = _deviceCache[ClientSessionRegistry.deviceKeyOf(session)];
+    if (device != null && device.name.isNotEmpty) return device.name;
+    if (session.clientName.isNotEmpty) return session.clientName;
+    return ClientDevice.fallbackName(
+      app: session.clientApp,
+      platform: session.clientPlatform,
+    );
+  }
+
+  /// Снимок реестра устройств: persistent-записи вместе с живыми сессиями.
+  ///
+  /// Устройство без сессий остаётся в списке с сохранённой последней
+  /// активностью. Устройство в сети берёт максимум из записи и живых сессий:
+  /// база обновляется не на каждый heartbeat, а присутствие знает точное время.
+  List<Map<String, Object?>> _clientDevicesJson({
+    required String? currentSessionId,
+  }) {
+    final now = _clientSessions.now;
+    final sessions = _clientSessions.list();
+    final byDevice = <String, List<ClientSession>>{};
+    for (final session in sessions) {
+      byDevice
+          .putIfAbsent(ClientSessionRegistry.deviceKeyOf(session), () => [])
+          .add(session);
+    }
+    final keys = {..._deviceCache.keys, ...byDevice.keys};
+    final items = [
+      for (final key in keys)
+        _clientDeviceJson(
+          key: key,
+          cached: _deviceCache[key],
+          sessions: byDevice[key] ?? const [],
+          currentSessionId: currentSessionId,
+          now: now,
+        ),
+    ];
+    return [...items]..sort((a, b) {
+      final byOnline = (b['online'] == true ? 1 : 0).compareTo(
+        a['online'] == true ? 1 : 0,
+      );
+      if (byOnline != 0) return byOnline;
+      final left = a['lastSeenAt'];
+      final right = b['lastSeenAt'];
+      if (left is String && right is String) {
+        final bySeen = right.compareTo(left);
+        if (bySeen != 0) return bySeen;
+      }
+      return '${a['name']}'.compareTo('${b['name']}');
+    });
+  }
+
+  Map<String, Object?> _clientDeviceJson({
+    required String key,
+    required ClientDevice? cached,
+    required List<ClientSession> sessions,
+    required String? currentSessionId,
+    required DateTime now,
+  }) {
+    final firstSession = sessions.isEmpty ? null : sessions.first;
+    final platform = cached?.platform.isNotEmpty == true
+        ? cached!.platform
+        : firstSession?.clientPlatform ?? '';
+    final app = cached?.app.isNotEmpty == true
+        ? cached!.app
+        : firstSession?.clientApp ?? '';
+    final version = cached?.appVersion.isNotEmpty == true
+        ? cached!.appVersion
+        : firstSession?.clientVersion ?? '';
+    final fallbackName = ClientDevice.fallbackName(
+      app: app,
+      platform: platform,
+    );
+    final sessionName = firstSession?.clientName ?? '';
+    final name = switch (cached?.name) {
+      final value? when value.isNotEmpty => value,
+      _ when sessionName.isNotEmpty => sessionName,
+      _ => fallbackName,
+    };
+    var lastSeenAt = cached?.lastSeenAt ?? firstSession?.createdAt ?? now;
+    var firstSeenAt = cached?.firstSeenAt ?? firstSession?.createdAt ?? now;
+    for (final session in sessions) {
+      if (session.lastSeenAt.isAfter(lastSeenAt)) {
+        lastSeenAt = session.lastSeenAt;
+      }
+      if (session.createdAt.isBefore(firstSeenAt)) {
+        firstSeenAt = session.createdAt;
+      }
+    }
+    return {
+      'id': key,
+      'name': name,
+      'platform': platform,
+      'app': app,
+      'version': version,
+      'firstSeenAt': firstSeenAt.toUtc().toIso8601String(),
+      'lastSeenAt': lastSeenAt.toUtc().toIso8601String(),
+      'online': sessions.any((session) => !session.isExpiredAt(now)),
+      'sessionCount': sessions.length,
+      'current': sessions.any((session) => session.id == currentSessionId),
+    };
+  }
+
   Map<String, Object?> _clientSessionJson(
     ClientSession session, {
     required bool current,
@@ -1249,6 +1602,10 @@ final class ApiServer {
       'clientVersion': session.clientVersion,
       'clientBuild': session.clientBuild,
       'clientPlatform': session.clientPlatform,
+      // Имя устройства, если пользователь его задал или клиент прислал
+      // подсказку. Пустая строка — старый сервер/клиент: интерфейс соберёт
+      // подпись из приложения и платформы, как раньше.
+      'deviceName': _deviceNameFor(session),
       'createdAt': session.createdAt.toUtc().toIso8601String(),
       'lastSeenAt': session.lastSeenAt.toUtc().toIso8601String(),
       'expiresAt': session.expiresAt.toUtc().toIso8601String(),
@@ -3846,6 +4203,31 @@ String? _eventChatId(Object event) => switch (event) {
   _ => null,
 };
 
+/// Относится ли устройство к текущей сессии соединения.
+///
+/// Событие присутствия одно для всех окон, а флаг `current` у каждого свой.
+/// Устройство считается текущим, если хотя бы одна его сессия совпала с
+/// fingerprint соединения.
+bool _deviceMatchesSession(
+  Object? deviceId,
+  List<Map<String, Object?>> sessions,
+  String? currentSessionFingerprint,
+) {
+  if (deviceId is! String || currentSessionFingerprint == null) return false;
+  for (final session in sessions) {
+    if (session['id'] != currentSessionFingerprint) continue;
+    final clientId = session['clientId'];
+    final fallback = session['deviceId'];
+    final key = clientId is String && clientId.isNotEmpty
+        ? clientId
+        : fallback is String
+        ? fallback
+        : '';
+    return key == deviceId;
+  }
+  return false;
+}
+
 (String, Map<String, Object?>) _event(
   Object event, {
   String? currentSessionFingerprint,
@@ -3949,6 +4331,19 @@ String? _eventChatId(Object event) => switch (event) {
         for (final session in value.sessions)
           {...session, 'current': session['id'] == currentSessionFingerprint},
       ],
+      // Устройства приходят тем же снимком, чтобы переименование и последняя
+      // активность не требовали отдельного запроса на каждое окно.
+      'devices': [
+        for (final device in value.devices)
+          {
+            ...device,
+            'current': _deviceMatchesSession(
+              device['id'],
+              value.sessions,
+              currentSessionFingerprint,
+            ),
+          },
+      ],
     },
   ),
   AttentionSnapshot value => ('chatStatusChanged', _attentionJson(value)),
@@ -4003,10 +4398,11 @@ final class _ChatReadChanged {
 /// одно и то же событие получают все клиенты, а «текущая» сессия у каждого
 /// своя.
 final class _ClientSessionsChanged {
-  const _ClientSessionsChanged(this.sessions, this.revision);
+  const _ClientSessionsChanged(this.sessions, this.revision, this.devices);
 
   final List<Map<String, Object?>> sessions;
   final int revision;
+  final List<Map<String, Object?>> devices;
 }
 
 final class _StateChanged {

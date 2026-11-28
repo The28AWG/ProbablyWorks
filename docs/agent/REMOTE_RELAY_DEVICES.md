@@ -305,7 +305,7 @@ NotificationDelivery {
 
 | Идея | Что даёт relay | На агенте | На клиенте |
 |---|---|---|---|
-| B1. Реестр устройств | Связь с устройством вне LAN | `DeviceRecord`, allowlist, last seen | Имя, настройки, отзыв |
+| Реестр устройств | Связь с устройством вне LAN | `DeviceRecord`, allowlist, last seen | Имя, настройки, отзыв |
 | B2. Per-device push | Доставка токену | Токен ↔ device key, политика | Регистрация, prefs |
 | B3. Capabilities | Ничего | Учёт возможностей в событиях/push | Манифест в handshake |
 | B4. Доверенные устройства | Pairing/rendezvous | Allowlist, delegation, revoke | QR/ссылка, approve |

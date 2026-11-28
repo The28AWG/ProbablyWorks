@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_digest_api.dart';
@@ -172,6 +173,7 @@ class ChatListCubit extends Cubit<ChatListState> {
     this._drafts, {
     List<Host> initialHosts = const [],
     this.chatApi,
+    this._settings,
   }) : super(ChatListState(hosts: initialHosts)) {
     _chatsSub = _api.watchChats().listen((chats) {
       emit(state.copyWith(chats: chats));
@@ -243,6 +245,12 @@ class ChatListCubit extends Cubit<ChatListState> {
 
   final AgentApi _api;
   final ChatDraftStore _drafts;
+
+  /// Локальные настройки клиента: подсказка имени текущего устройства.
+  ///
+  /// Null в тестах и сценариях без платформенного хранилища. Ошибка чтения
+  /// или записи не мешает переименованию на сервере.
+  final ClientSettings? _settings;
 
   /// API чата нужен только для продолжения хода из входящих. Может быть null
   /// в тестовой раскладке, где список чатов собирается без экрана чата.
@@ -552,6 +560,59 @@ class ChatListCubit extends Cubit<ChatListState> {
     if (api is! ClientSessionApi) return false;
     try {
       await api.closeClientSession(id);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Загружает постоянный реестр устройств для списка экранов.
+  ///
+  /// Старый сервер и встроенный агент не умеют реестр: тогда строки офлайн-
+  /// устройств просто не показываются, а живые остаются как раньше.
+  Future<List<ClientDeviceView>> loadClientDevices() async {
+    final Object api = _api;
+    if (api is! ClientDevicesApi) return const [];
+    try {
+      return await api.refreshClientDevices();
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// Умеет ли подключённый агент постоянный реестр устройств.
+  ///
+  /// Старый сервер и встроенный агент реестра не имеют: диалог экранов не
+  /// показывает действия с устройством.
+  bool get supportsClientDevices {
+    final Object api = _api;
+    return api is ClientDevicesApi && api.supportsClientDevices;
+  }
+
+  /// Переименовывает устройство. `false` — запрос не прошёл.
+  Future<bool> renameClientDevice(String id, String name) async {
+    final Object api = _api;
+    if (api is! ClientDevicesApi) return false;
+    try {
+      await api.renameClientDevice(id, name);
+      await rememberCurrentDeviceName(
+        settings: _settings,
+        sessions: state.sessions,
+        deviceId: id,
+        name: name,
+      );
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Отключает остальные экраны устройства по его ключу.
+  Future<bool> disconnectClientDevice(String id) async {
+    final Object api = _api;
+    if (api is! ClientDevicesApi) return false;
+    try {
+      await api.disconnectClientDevice(id);
       return true;
     } on Object {
       return false;

@@ -4,6 +4,7 @@ import 'package:app_ui/app_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 
 /// Значок устройства по строке `X-Client-Platform`.
 ///
@@ -11,25 +12,29 @@ import 'package:pw_agent/agent/api/client_session_api.dart';
 /// вхождению: `linux`, `macos`, `windows` относятся к настольным экранам, а
 /// телефоны и браузер выглядят иначе. Неизвестное значение остаётся общим
 /// значком устройств, чтобы список не терял строку.
-IconData clientSessionIcon(ClientSessionView session) {
-  final platform = session.clientPlatform.toLowerCase();
-  if (platform.contains('android') ||
-      platform.contains('ios') ||
-      platform.contains('iphone') ||
-      platform.contains('ipad') ||
-      platform.contains('phone')) {
+IconData clientPlatformIcon(String platform) {
+  final value = platform.toLowerCase();
+  if (value.contains('android') ||
+      value.contains('ios') ||
+      value.contains('iphone') ||
+      value.contains('ipad') ||
+      value.contains('phone')) {
     return Icons.smartphone_outlined;
   }
-  if (platform.contains('web') || platform.contains('browser')) {
+  if (value.contains('web') || value.contains('browser')) {
     return Icons.language;
   }
-  if (platform.contains('macos') ||
-      platform.contains('windows') ||
-      platform.contains('linux')) {
+  if (value.contains('macos') ||
+      value.contains('windows') ||
+      value.contains('linux')) {
     return Icons.desktop_windows_outlined;
   }
   return Icons.devices_outlined;
 }
+
+/// Значок по сессии устройства.
+IconData clientSessionIcon(ClientSessionView session) =>
+    clientPlatformIcon(session.clientPlatform);
 
 /// Короткий фрагмент fingerprint сессии.
 ///
@@ -39,24 +44,37 @@ IconData clientSessionIcon(ClientSessionView session) {
 String clientSessionShortId(ClientSessionView session, {int length = 6}) =>
     session.id.characters.take(length).toString();
 
-/// Подпись клиента для подсказки в списке чатов: приложение с версией,
-/// платформа и короткий fingerprint сессии. Fingerprint нужен, когда у соседей
-/// совпадают все остальные поля — например, у нескольких вкладок браузера.
+/// Подпись клиента для подсказки в списке чатов: имя устройства, платформа и
+/// короткий fingerprint сессии. Fingerprint нужен, когда у соседей совпадают
+/// все остальные поля — например, у нескольких вкладок браузера.
 String clientSessionTooltipLabel(ClientSessionView session) => [
   if (session.label.isNotEmpty) session.label,
+  if (session.deviceName.isNotEmpty && session.deviceName != session.label)
+    session.deviceName,
   if (session.clientPlatform.isNotEmpty) session.clientPlatform,
   '#${clientSessionShortId(session)}',
 ].join(' · ');
 
-/// Название устройства в списке: приложение, версия и платформа.
+/// Название устройства в списке.
 ///
-/// Платформа входит в название, потому что один и тот же клиент на телефоне
-/// и на настольной машине — разные устройства, даже когда версия совпадает.
-String clientSessionDeviceLabel(ClientSessionView session) => [
-  if (session.clientApp.isNotEmpty) session.clientApp,
-  if (session.clientVersion.isNotEmpty) session.clientVersion,
-  if (session.clientPlatform.isNotEmpty) session.clientPlatform,
-].join(' · ');
+/// Пользовательское имя важнее отпечатка: «Рабочий Mac» понятнее, чем
+/// «ProbablyWorks 1.2.3 · linux». Пустое имя — старый сервер, тогда остаётся
+/// прежняя подпись из приложения, версии и платформы.
+String clientSessionDeviceLabel(ClientSessionView session) {
+  if (session.deviceName.isNotEmpty) return session.deviceName;
+  return [
+    if (session.clientApp.isNotEmpty) session.clientApp,
+    if (session.clientVersion.isNotEmpty) session.clientVersion,
+    if (session.clientPlatform.isNotEmpty) session.clientPlatform,
+  ].join(' · ');
+}
+
+/// Подпись устройства из постоянного реестра.
+///
+/// [fallback] приходит из локализации: доменный слой не знает язык
+/// интерфейса.
+String clientDeviceLabel(ClientDeviceView device, {String fallback = ''}) =>
+    device.label(fallback: fallback);
 
 /// Одно устройство в списке: все его вкладки и окна.
 ///
@@ -85,6 +103,9 @@ final class ClientSessionDeviceGroup {
   /// Есть ли в группе действительно активное устройство: приложение на экране
   /// и пользователь недавно взаимодействовал.
   bool get hasActive => sessions.any((session) => session.active);
+
+  /// Есть ли в группе экран, который можно отключить, не закрывая текущий.
+  bool get hasOtherScreens => sessions.any((session) => !session.current);
 }
 
 /// Группирует сессии по устройству и упорядочивает их для диалога.
@@ -115,6 +136,18 @@ List<ClientSessionDeviceGroup> groupClientSessions(
 /// ошибку в диалоге, но не закрывает список: пользователь может повторить.
 typedef ClientSessionCloser = Future<bool> Function(String sessionId);
 
+/// Загружает постоянный реестр устройств для офлайн-строк.
+typedef ClientDeviceLoader = Future<List<ClientDeviceView>> Function();
+
+/// Переименовывает устройство. `true` — сервер принял имя.
+typedef ClientDeviceRenamer = Future<bool> Function(
+  String deviceId,
+  String name,
+);
+
+/// Отключает все экраны устройства, кроме текущего. `true` — запрос прошёл.
+typedef ClientDeviceDisconnector = Future<bool> Function(String deviceId);
+
 /// Открывает список подключённых экранов.
 ///
 /// [chatTitles] переводит `activeChatId` в название чата: сервер хранит только
@@ -125,6 +158,9 @@ Future<void> showClientPresenceDialog(
   Stream<List<ClientSessionView>>? changes,
   Map<String, String> chatTitles = const {},
   ClientSessionCloser? onCloseSession,
+  ClientDeviceLoader? onLoadDevices,
+  ClientDeviceRenamer? onRenameDevice,
+  ClientDeviceDisconnector? onDisconnectDevice,
 }) async {
   final disconnected = await showDialog<bool>(
     context: context,
@@ -133,6 +169,9 @@ Future<void> showClientPresenceDialog(
       changes: changes,
       chatTitles: chatTitles,
       onCloseSession: onCloseSession,
+      onLoadDevices: onLoadDevices,
+      onRenameDevice: onRenameDevice,
+      onDisconnectDevice: onDisconnectDevice,
     ),
   );
   // Успех показываем после закрытия диалога: snackbar за модальным барьером
@@ -155,6 +194,9 @@ class ClientPresenceIconButton extends StatelessWidget {
     this.badgeCount,
     this.chatTitles = const {},
     this.onCloseSession,
+    this.onLoadDevices,
+    this.onRenameDevice,
+    this.onDisconnectDevice,
     super.key,
   });
 
@@ -177,6 +219,15 @@ class ClientPresenceIconButton extends StatelessWidget {
   /// агент соседей не имеет, а без API закрывать нечего.
   final ClientSessionCloser? onCloseSession;
 
+  /// Загрузка постоянного реестра: офлайн-устройства и последняя активность.
+  final ClientDeviceLoader? onLoadDevices;
+
+  /// Переименование устройства. null — старый сервер не умеет реестр.
+  final ClientDeviceRenamer? onRenameDevice;
+
+  /// Отключение всех экранов устройства. null — действие недоступно.
+  final ClientDeviceDisconnector? onDisconnectDevice;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -197,6 +248,9 @@ class ClientPresenceIconButton extends StatelessWidget {
               changes: changes,
               chatTitles: chatTitles,
               onCloseSession: onCloseSession,
+              onLoadDevices: onLoadDevices,
+              onRenameDevice: onRenameDevice,
+              onDisconnectDevice: onDisconnectDevice,
             ),
     );
   }
@@ -216,6 +270,9 @@ class ClientPresenceDialog extends StatefulWidget {
     this.changes,
     this.chatTitles = const {},
     this.onCloseSession,
+    this.onLoadDevices,
+    this.onRenameDevice,
+    this.onDisconnectDevice,
     super.key,
   });
 
@@ -223,6 +280,9 @@ class ClientPresenceDialog extends StatefulWidget {
   final Stream<List<ClientSessionView>>? changes;
   final Map<String, String> chatTitles;
   final ClientSessionCloser? onCloseSession;
+  final ClientDeviceLoader? onLoadDevices;
+  final ClientDeviceRenamer? onRenameDevice;
+  final ClientDeviceDisconnector? onDisconnectDevice;
 
   @override
   State<ClientPresenceDialog> createState() => _ClientPresenceDialogState();
@@ -231,6 +291,21 @@ class ClientPresenceDialog extends StatefulWidget {
 class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
   late List<ClientSessionView> _sessions = widget.sessions;
 
+  /// Постоянный реестр устройств: офлайн-устройства и последняя активность.
+  ///
+  /// Живые группы строятся по сессиям, но запись устройства остаётся после
+  /// закрытия всех окон. Список перечитывается при открытии, после действий и
+  /// при изменении присутствия.
+  List<ClientDeviceView> _devices = const [];
+  var _loadingDevices = false;
+
+  /// Пока шёл запрос реестра, его попросили обновить ещё раз.
+  ///
+  /// Переименование и присутствие могут совпасть с загрузкой: терять
+  /// повторный запрос нельзя, иначе новое имя не появится до следующего
+  /// события.
+  var _devicesLoadPending = false;
+
   /// Раскрытые группы устройств по [ClientSessionDeviceGroup.key].
   ///
   /// Группа с текущим или активным экраном открыта сразу, остальные можно
@@ -238,7 +313,7 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
   /// устройство остаётся в списке.
   final Map<String, bool> _expanded = {};
 
-  /// Ошибка последней попытки отключить экран.
+  /// Ошибка последней попытки действия.
   ///
   /// Показывается внутри диалога, а не snackbar-ом: сообщение за модальным
   /// барьером было бы затемнено, а пользователь должен увидеть, что попытка
@@ -252,6 +327,7 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
     super.initState();
     _syncExpanded(_sessions);
     _listen();
+    unawaited(_loadDevices());
   }
 
   @override
@@ -289,6 +365,35 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
       _sessions = sessions;
       _syncExpanded(sessions);
     });
+    // Переименование и последняя активность приходят вместе с присутствием,
+    // но офлайн-устройства есть только в реестре. Один небольшой запрос на
+    // реальное изменение присутствия дешевле отдельного потока событий.
+    unawaited(_loadDevices());
+  }
+
+  /// Перечитывает реестр устройств. Ошибка не ломает список экранов: живые
+  /// сессии остаются видны, просто без офлайн-строк.
+  Future<void> _loadDevices() async {
+    final loader = widget.onLoadDevices;
+    if (loader == null) return;
+    if (_loadingDevices) {
+      _devicesLoadPending = true;
+      return;
+    }
+    _loadingDevices = true;
+    try {
+      final devices = await loader();
+      if (!mounted) return;
+      setState(() => _devices = devices);
+    } on Object {
+      // Следующее изменение присутствия или открытие списка повторит попытку.
+    } finally {
+      _loadingDevices = false;
+      if (_devicesLoadPending && mounted) {
+        _devicesLoadPending = false;
+        unawaited(_loadDevices());
+      }
+    }
   }
 
   /// Добавляет новые устройства и убирает исчезнувшие.
@@ -347,11 +452,65 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
     setState(() => _error = l10n.chatPresenceDisconnectFailed);
   }
 
+  /// Отключает все экраны устройства, кроме текущего, после подтверждения.
+  ///
+  /// Действие повторяет уборку одного экрана, но для группы вкладок. Сервер
+  /// не трогает текущую сессию, поэтому нажатие на собственном устройстве не
+  /// закрывает окно, из которого его нажали.
+  Future<void> _disconnectDevice(ClientSessionDeviceGroup group) async {
+    final disconnect = widget.onDisconnectDevice;
+    if (disconnect == null) return;
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await ConfirmDialog.confirm(
+      context,
+      title: l10n.chatPresenceDisconnectDevice,
+      message: l10n.chatPresenceDisconnectDeviceConfirm(
+        clientSessionDeviceLabel(group.primary),
+      ),
+      cancelLabel: l10n.chatPresenceClose,
+      confirmLabel: l10n.chatPresenceDisconnectDevice,
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    final disconnected = await disconnect(group.key);
+    if (!mounted) return;
+    if (disconnected) {
+      Navigator.of(context).pop(true);
+      return;
+    }
+    setState(() => _error = l10n.chatPresenceDisconnectDeviceFailed);
+  }
+
+  /// Спрашивает новое имя устройства и сохраняет его на сервере.
+  Future<void> _renameDevice(String id, String currentName) async {
+    final rename = widget.onRenameDevice;
+    if (rename == null) return;
+    final l10n = AppLocalizations.of(context);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (_) => _DeviceNameDialog(initial: currentName),
+    );
+    if (name == null || !mounted) return;
+    final saved = await rename(id, name);
+    if (!mounted) return;
+    if (!saved) {
+      setState(() => _error = l10n.chatPresenceRenameFailed);
+      return;
+    }
+    setState(() => _error = null);
+    await _loadDevices();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final groups = groupClientSessions(_sessions);
+    final liveKeys = {for (final group in groups) group.key};
+    final offline = [
+      for (final device in _devices)
+        if (!liveKeys.contains(device.id)) device,
+    ];
     return AlertDialog(
       title: Text(
         l10n.chatPresenceTitle,
@@ -394,8 +553,43 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
                     onDisconnect: widget.onCloseSession == null
                         ? null
                         : _disconnect,
+                    onRename: widget.onRenameDevice == null
+                        ? null
+                        : () => _renameDevice(
+                            group.key,
+                            clientSessionDeviceLabel(group.primary),
+                          ),
+                    onDisconnectDevice:
+                        widget.onDisconnectDevice == null ||
+                            !group.hasOtherScreens
+                        ? null
+                        : () => _disconnectDevice(group),
                   ),
                 ),
+              if (offline.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  l10n.chatPresenceKnownDevices,
+                  style: theme.textTheme.titleSmall,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                for (final device in offline)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                    child: _OfflineDeviceRow(
+                      device: device,
+                      onRename: widget.onRenameDevice == null
+                          ? null
+                          : () => _renameDevice(
+                              device.id,
+                              clientDeviceLabel(
+                                device,
+                                fallback: l10n.chatPresenceUnknownDevice,
+                              ),
+                            ),
+                    ),
+                  ),
+              ],
             ],
           ),
         ),
@@ -418,6 +612,8 @@ class _DeviceGroup extends StatelessWidget {
     required this.onToggle,
     required this.chatTitles,
     required this.onDisconnect,
+    required this.onRename,
+    required this.onDisconnectDevice,
   });
 
   final ClientSessionDeviceGroup group;
@@ -428,6 +624,12 @@ class _DeviceGroup extends StatelessWidget {
   /// Подтверждает и убирает чужой экран. null — список только для чтения.
   final Future<void> Function(ClientSessionView session)? onDisconnect;
 
+  /// Переименовывает устройство. null — старый сервер не умеет реестр.
+  final VoidCallback? onRename;
+
+  /// Отключает остальные экраны устройства. null — действие недоступно.
+  final VoidCallback? onDisconnectDevice;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -436,6 +638,7 @@ class _DeviceGroup extends StatelessWidget {
     final multiple = group.sessions.length > 1;
     final name = clientSessionDeviceLabel(group.primary);
     final displayName = name.isEmpty ? l10n.chatPresenceUnknownDevice : name;
+    final hasMenu = onRename != null || onDisconnectDevice != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -485,6 +688,11 @@ class _DeviceGroup extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ],
+                if (hasMenu)
+                  _DeviceMenu(
+                    onRename: onRename,
+                    onDisconnect: onDisconnectDevice,
+                  ),
               ],
             ),
           ),
@@ -520,6 +728,98 @@ class _DeviceGroup extends StatelessWidget {
                 )
               : const SizedBox.shrink(),
         ),
+      ],
+    );
+  }
+}
+
+/// Меню устройства: переименование и отключение всех экранов.
+class _DeviceMenu extends StatelessWidget {
+  const _DeviceMenu({required this.onRename, required this.onDisconnect});
+
+  final VoidCallback? onRename;
+  final VoidCallback? onDisconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return PopupMenuButton<VoidCallback>(
+      tooltip: l10n.chatPresenceDeviceActions,
+      icon: const Icon(Icons.more_horiz, size: 18),
+      padding: EdgeInsets.zero,
+      onSelected: (action) => action(),
+      itemBuilder: (context) => [
+        if (onRename case final rename?)
+          PopupMenuItem(
+            value: rename,
+            child: Text(l10n.chatPresenceRenameDevice),
+          ),
+        if (onDisconnect case final disconnect?)
+          PopupMenuItem(
+            value: disconnect,
+            child: Text(l10n.chatPresenceDisconnectDevice),
+          ),
+      ],
+    );
+  }
+}
+
+/// Строка известного устройства без живых экранов.
+class _OfflineDeviceRow extends StatelessWidget {
+  const _OfflineDeviceRow({required this.device, required this.onRename});
+
+  final ClientDeviceView device;
+  final VoidCallback? onRename;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final name = clientDeviceLabel(
+      device,
+      fallback: l10n.chatPresenceUnknownDevice,
+    );
+    return Row(
+      children: [
+        Icon(
+          clientPlatformIcon(device.platform),
+          size: 20,
+          color: scheme.onSurfaceVariant,
+        ),
+        const SizedBox(width: AppSpacing.md),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium,
+              ),
+              Text(
+                l10n.chatPresenceLastSeen(
+                  _formatDeviceTime(context, device.lastSeenAt),
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (device.current)
+          MetaChip(label: l10n.chatPresenceCurrent)
+        else if (onRename != null)
+          IconButton(
+            tooltip: l10n.chatPresenceRenameDevice,
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            visualDensity: VisualDensity.compact,
+            onPressed: onRename,
+          ),
       ],
     );
   }
@@ -594,6 +894,92 @@ class _SessionRow extends StatelessWidget {
   }
 }
 
+/// Диалог нового имени устройства.
+///
+/// Контроллер живёт вместе с маршрутом, а не до конца анимации закрытия.
+class _DeviceNameDialog extends StatefulWidget {
+  const _DeviceNameDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_DeviceNameDialog> createState() => _DeviceNameDialogState();
+}
+
+class _DeviceNameDialogState extends State<_DeviceNameDialog> {
+  late final _name = TextEditingController(text: widget.initial);
+  var _error = '';
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  /// Сбрасывает ошибку, как только пользователь начал исправлять имя.
+  void _clearError(String _) {
+    if (_error.isNotEmpty) setState(() => _error = '');
+  }
+
+  void _submit() {
+    final l10n = AppLocalizations.of(context);
+    final value = ClientDevice.normalizeName(_name.text);
+    switch (ClientDevice.validateName(value)) {
+      case ClientDeviceNameProblem.empty:
+        setState(() => _error = l10n.chatPresenceRenameEmpty);
+        return;
+      case ClientDeviceNameProblem.tooLong:
+        setState(
+          () => _error = l10n.chatPresenceRenameTooLong(
+            ClientDevice.maxNameLength,
+          ),
+        );
+        return;
+      case null:
+        Navigator.pop(context, value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    return AlertDialog(
+      title: Text(
+        l10n.chatPresenceRenameTitle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      content: AppTextField(
+        controller: _name,
+        hint: l10n.chatPresenceRenameHint,
+        error: _error.isEmpty ? null : _error,
+        autofocus: true,
+        onChanged: _clearError,
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.commonCancel),
+        ),
+        FilledButton(onPressed: _submit, child: Text(l10n.commonSave)),
+      ],
+    );
+  }
+}
+
+/// Дата и время последней активности устройства в локальной зоне.
+String _formatDeviceTime(BuildContext context, DateTime at) {
+  final local = at.toLocal();
+  final material = MaterialLocalizations.of(context);
+  final date = material.formatShortDate(local);
+  final time = material.formatTimeOfDay(
+    TimeOfDay.fromDateTime(local),
+    alwaysUse24HourFormat: true,
+  );
+  return '$date, $time';
+}
+
 /// Текущий экран сверху, затем активные окна, затем остальные.
 int _compareSessions(ClientSessionView a, ClientSessionView b) {
   if (a.current != b.current) return a.current ? -1 : 1;
@@ -607,7 +993,8 @@ int _compareGroups(ClientSessionDeviceGroup a, ClientSessionDeviceGroup b) {
   if (a.hasCurrent != b.hasCurrent) return a.hasCurrent ? -1 : 1;
   if (a.hasActive != b.hasActive) return a.hasActive ? -1 : 1;
   if (a.hasFocused != b.hasFocused) return a.hasFocused ? -1 : 1;
-  final byName = a.primary.label.compareTo(b.primary.label);
+  final byName = clientSessionDeviceLabel(a.primary)
+      .compareTo(clientSessionDeviceLabel(b.primary));
   if (byName != 0) return byName;
   return a.key.compareTo(b.key);
 }

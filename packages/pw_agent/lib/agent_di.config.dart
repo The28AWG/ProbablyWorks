@@ -63,6 +63,7 @@ import 'core/appearance/appearance_port.dart' as _i196;
 import 'core/config/app_paths.dart' as _i342;
 import 'core/data/chat_draft_store.dart' as _i171;
 import 'core/data/chat_repository.dart' as _i906;
+import 'core/data/client_device_repository.dart' as _i619;
 import 'core/data/draft_persistence_module.dart' as _i855;
 import 'core/data/host_repository.dart' as _i985;
 import 'core/data/local_model_download_repository.dart' as _i914;
@@ -134,6 +135,9 @@ extension GetItInjectableX on _i174.GetIt {
     );
     gh.lazySingleton<_i906.ChatRepository>(
       () => _i906.ChatRepository(gh<_i232.AppDatabase>()),
+    );
+    gh.lazySingleton<_i619.ClientDeviceRepository>(
+      () => _i619.ClientDeviceRepository(gh<_i232.AppDatabase>()),
     );
     gh.lazySingleton<_i914.LocalModelDownloadRepository>(
       () => _i914.LocalModelDownloadRepository(gh<_i232.AppDatabase>()),

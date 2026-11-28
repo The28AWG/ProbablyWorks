@@ -20,6 +20,7 @@ final class ClientSessionInfo {
     required this.build,
     required this.platform,
     this.clientId = '',
+    this.name = '',
   });
 
   /// Отпечаток `X-Client-*`, а не уникальный id устройства.
@@ -46,6 +47,12 @@ final class ClientSessionInfo {
 
   /// Платформа из `X-Client-Platform`.
   final String platform;
+
+  /// Подсказка имени из `X-Client-Name`.
+  ///
+  /// Используется как имя нового устройства, пока пользователь не переименовал
+  /// его в списке экранов. Пустая строка означает старого клиента.
+  final String name;
 }
 
 /// Временная клиентская сессия. Живёт только в памяти процесса.
@@ -68,7 +75,8 @@ final class ClientSession {
        clientPackage = info.package,
        clientVersion = info.version,
        clientBuild = info.build,
-       clientPlatform = info.platform;
+       clientPlatform = info.platform,
+       clientName = info.name;
 
   /// Непрозрачный id, выданный сервером.
   final String id;
@@ -95,6 +103,9 @@ final class ClientSession {
   String clientVersion;
   String clientBuild;
   String clientPlatform;
+
+  /// Подсказка имени клиента из `X-Client-Name`.
+  String clientName;
 
   /// SSE-соединения этой сессии. Нужны, чтобы `DELETE /client/session`
   /// и истечение TTL закрывали поток, а не оставляли его висеть.
@@ -161,6 +172,7 @@ final class ClientSession {
     clientVersion = info.version;
     clientBuild = info.build;
     clientPlatform = info.platform;
+    clientName = info.name;
     if (info.clientId.isNotEmpty) clientId = info.clientId;
   }
 
@@ -346,6 +358,16 @@ final class ClientSessionRegistry {
 
   final DateTime Function() _now;
   final Map<String, ClientSession> _sessions = {};
+
+  /// Вызывается, когда живая сессия исчезает: истёк TTL, закрылась вкладка
+  /// или её убрали явно.
+  ///
+  /// Сервер сохраняет по этому сигналу последнюю активность устройства. Без
+  /// него реестр устройств показывал бы время рукопожатия, а не последнего
+  /// запроса, и после перезапуска «последняя активность» оказывалась бы в
+  /// прошлом на часы.
+  void Function(ClientSession session)? onSessionRemoved;
+
   Timer? _sweepTimer;
   final _changes = StreamController<void>.broadcast();
   var _revision = 0;
@@ -397,8 +419,7 @@ final class ClientSessionRegistry {
       final previous = _sessions[previousSessionId];
       if (previous != null) {
         if (previous.isExpiredAt(at)) {
-          _sessions.remove(previous.id);
-          _close(previous);
+          _removeSession(previous.id);
         } else if (_canResume(previous, info, previousSessionSecret)) {
           previous
             ..updateInfo(info)
@@ -448,8 +469,7 @@ final class ClientSessionRegistry {
     }
     final at = now;
     if (session.isExpiredAt(at)) {
-      _sessions.remove(id);
-      _close(session);
+      _removeSession(id);
       _notify();
       return const ClientSessionLookup.failure(ClientSessionProblem.expired);
     }
@@ -538,12 +558,18 @@ final class ClientSessionRegistry {
         if (current == null) return;
         final closing = current.closingAt;
         if (closing == null || _now().isBefore(closing)) return;
-        _sessions.remove(id);
-        _close(current);
+        _removeSession(id);
         _notify();
       });
     return session;
   }
+
+  /// Рассылает снимок присутствия после изменения метаданных устройства.
+  ///
+  /// Имя устройства хранится отдельно от сессий, но приходит клиентам вместе с
+  /// ними. После переименования снимок нужно отправить заново, иначе список
+  /// экранов показывал бы старое имя до следующего heartbeat.
+  void notifyChanged() => _notify();
 
   /// Все живые сессии. Список уже без истёкших записей.
   List<ClientSession> list() {
@@ -557,11 +583,17 @@ final class ClientSessionRegistry {
 
   /// Удаляет сессию и закрывает её SSE-соединения.
   ClientSession? remove(String id) {
+    final session = _removeSession(id);
+    if (session != null) _notify();
+    return session;
+  }
+
+  /// Убирает запись из карты, закрывает потоки и сообщает подписчику.
+  ClientSession? _removeSession(String id) {
     final session = _sessions.remove(id);
-    if (session != null) {
-      _close(session);
-      _notify();
-    }
+    if (session == null) return null;
+    _close(session);
+    onSessionRemoved?.call(session);
     return session;
   }
 
@@ -596,8 +628,7 @@ final class ClientSessionRegistry {
         if (entry.value.isExpiredAt(at)) entry.key,
     ];
     for (final id in expired) {
-      final session = _sessions.remove(id);
-      if (session != null) _close(session);
+      _removeSession(id);
     }
     // Устройство могло перестать быть активным без запроса: пользователь
     // просто ушёл. Смена набора активных сессий — такое же изменение

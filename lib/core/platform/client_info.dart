@@ -1,3 +1,4 @@
+import 'package:characters/characters.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -11,18 +12,23 @@ final class ClientInfo {
     required this.version,
     required this.buildNumber,
     this.clientId,
+    this.deviceName = '',
   });
 
-  factory ClientInfo.fromPackageInfo(PackageInfo info, {String? clientId}) =>
-      ClientInfo(
-        packageName: _safe(info.packageName, fallback: fallbackPackageName),
-        version: _safe(info.version, fallback: fallbackVersion),
-        buildNumber: _safe(info.buildNumber, fallback: fallbackBuildNumber),
-        clientId: _safeId(clientId),
-      );
+  factory ClientInfo.fromPackageInfo(
+    PackageInfo info, {
+    String? clientId,
+    String deviceName = '',
+  }) => ClientInfo(
+    packageName: _safe(info.packageName, fallback: fallbackPackageName),
+    version: _safe(info.version, fallback: fallbackVersion),
+    buildNumber: _safe(info.buildNumber, fallback: fallbackBuildNumber),
+    clientId: _safeId(clientId),
+    deviceName: _safeName(deviceName),
+  );
 
   /// Запасной вариант, если платформа не отдала PackageInfo.
-  const ClientInfo.fallback({this.clientId})
+  const ClientInfo.fallback({this.clientId, this.deviceName = ''})
     : packageName = fallbackPackageName,
       version = fallbackVersion,
       buildNumber = fallbackBuildNumber;
@@ -47,6 +53,13 @@ final class ClientInfo {
   /// клиент без сохранённого id; тогда сервер группирует по отпечатку.
   final String? clientId;
 
+  /// Подсказка имени устройства для нового реестра устройств.
+  ///
+  /// Пользователь может переименовать устройство в списке экранов; это имя
+  /// живёт на агенте и важнее заголовка. Заголовок нужен только для первого
+  /// появления и для клиентов, которые ещё не умеют переименование.
+  final String deviceName;
+
   Map<String, String> get headers => {
     'x-client-app': appName,
     'x-client-package': packageName,
@@ -56,6 +69,10 @@ final class ClientInfo {
         ? 'web'
         : defaultTargetPlatform.name.toLowerCase(),
     'x-client-id': ?clientId,
+    // HTTP-заголовок не несёт произвольный Unicode, а имя устройства может
+    // быть на любом языке. Кодируем его как компонент URL: сервер раскодирует
+    // и применит те же ограничения длины.
+    if (deviceName.isNotEmpty) 'x-client-name': Uri.encodeComponent(deviceName),
   };
 
   static String _safe(String value, {required String fallback}) {
@@ -74,5 +91,14 @@ final class ClientInfo {
     return cleaned.length <= 64
         ? cleaned
         : String.fromCharCodes(cleaned.codeUnits.take(64));
+  }
+
+  /// Имя устройства может быть на любом языке: убираем только управляющие
+  /// символы и ограничиваем длину так же, как сервер.
+  static String _safeName(String value) {
+    final cleaned = value.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
+    return cleaned.characters.length <= 64
+        ? cleaned
+        : cleaned.characters.take(64).toString().trim();
   }
 }

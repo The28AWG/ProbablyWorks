@@ -33,12 +33,13 @@ part 'app_database.g.dart';
     ScheduledTasks,
     LocalModels,
     LocalModelDownloads,
+    ClientDevices,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 31;
+  static const currentSchemaVersion = 32;
 
   static const _uuid = Uuid();
 
@@ -229,6 +230,9 @@ class AppDatabase extends _$AppDatabase {
       // Версия 31: общая пауза уведомлений. Одна строка на агента, чтобы срок
       // был один на все устройства и переживал перезапуск.
       if (from < 31) await m.createTable(notificationPauses);
+      // Версия 32: реестр устройств. Сессии остаются runtime-состоянием, а
+      // имя и последняя активность устройства должны переживать перезапуск.
+      if (from < 32) await m.createTable(clientDevices);
     },
   );
 

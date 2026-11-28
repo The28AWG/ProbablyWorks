@@ -11,6 +11,7 @@ import 'package:pw_agent/agent/api/attention_digest_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -21,6 +22,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -2694,9 +2696,11 @@ void main() {
     late String resumeSecret;
     late String instanceId;
     late String deviceId;
+    late _FakeClientDeviceStore deviceStore;
 
     setUp(() async {
       sessionNow = DateTime.utc(2026, 11, 24, 12);
+      deviceStore = _FakeClientDeviceStore();
       sessionServer = ApiServer(
         backend,
         _token,
@@ -2706,6 +2710,7 @@ void main() {
           sweepInterval: const Duration(hours: 1),
           now: () => sessionNow,
         ),
+        clientDevices: deviceStore,
       );
       final port = await sessionServer.start();
       sessionBase = 'http://127.0.0.1:$port';
@@ -3359,7 +3364,251 @@ void main() {
       );
       expect(unknown, HttpStatus.noContent);
     });
+
+    test('device registry carries name, last seen and live sessions', () async {
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices',
+        token: _token,
+        session: sessionId,
+      );
+      expect(status, HttpStatus.ok);
+      final json = jsonDecode(body) as Map;
+      final devices = (json['devices'] as List).cast<Map>();
+      expect(devices, hasLength(1));
+      final device = devices.single;
+      expect(device['id'], 'client-install-1');
+      expect(device['name'], 'ProbablyWorks · linux');
+      expect(device['online'], isTrue);
+      expect(device['sessionCount'], 1);
+      expect(device['current'], isTrue);
+      expect(device['lastSeenAt'], isA<String>());
+
+      final (_, sessionsBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/sessions',
+        token: _token,
+        session: sessionId,
+      );
+      final sessions = (jsonDecode(sessionsBody) as Map)['sessions'] as List;
+      expect((sessions.single as Map)['deviceName'], 'ProbablyWorks · linux');
+    });
+
+    test('rejects empty and overlong device names', () async {
+      for (final name in ['   ', 'a' * 65]) {
+        final (status, body) = await _request(
+          client,
+          sessionBase,
+          'PATCH',
+          '/api/v1/client/devices/client-install-1',
+          token: _token,
+          session: sessionId,
+          body: {'name': name},
+        );
+        expect(status, HttpStatus.badRequest);
+        final error = (jsonDecode(body) as Map)['error'] as Map;
+        expect(error['code'], 'bad_device_name');
+      }
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PATCH',
+        '/api/v1/client/devices/client-install-1',
+        token: _token,
+        session: sessionId,
+        body: {'name': ' \tРабочий Mac\n '},
+      );
+      expect(status, HttpStatus.ok);
+      expect((jsonDecode(body) as Map)['name'], 'Рабочий Mac');
+    });
+
+    test('malformed client name header does not break handshake', () async {
+      // Сырой `%` не является percent-кодированием: сервер обязан использовать
+      // заголовок как есть, а не отвечать 500 на рукопожатии.
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-name': '100%'},
+        body: {'protocol': 1},
+      );
+      expect(status, HttpStatus.ok);
+      expect((jsonDecode(body) as Map)['sessionId'], isA<String>());
+    });
+
+    test('renaming a device survives later handshakes', () async {
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PATCH',
+        '/api/v1/client/devices/client-install-1',
+        token: _token,
+        session: sessionId,
+        body: {'name': 'Рабочий Mac'},
+      );
+      expect(status, HttpStatus.ok);
+      expect((jsonDecode(body) as Map)['name'], 'Рабочий Mac');
+
+      final (_, handshakeBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-name': Uri.encodeComponent('Чужое имя'),
+        },
+        body: {'protocol': 1},
+      );
+      final handshake = jsonDecode(handshakeBody) as Map;
+      expect(handshake['deviceName'], 'Рабочий Mac');
+
+      final (_, listBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices',
+        token: _token,
+        session: sessionId,
+      );
+      final device = ((jsonDecode(listBody) as Map)['devices'] as List)
+          .cast<Map>()
+          .single;
+      expect(device['name'], 'Рабочий Mac');
+      expect(device['sessionCount'], 2);
+    });
+
+    test('disconnecting a device leaves the current screen alive', () async {
+      final (_, secondBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+      final secondSessionId =
+          (jsonDecode(secondBody) as Map)['sessionId'] as String;
+
+      final (status, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/devices/client-install-1/sessions',
+        token: _token,
+        session: sessionId,
+      );
+      expect(status, HttpStatus.noContent);
+
+      final (gone, _) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/chats',
+        token: _token,
+        session: secondSessionId,
+      );
+      expect(gone, HttpStatus.gone);
+      final (current, _) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/chats',
+        token: _token,
+        session: sessionId,
+      );
+      expect(current, HttpStatus.ok);
+    });
   });
+}
+
+/// Реестр устройств в памяти: тесты сервера не поднимают SQLite.
+final class _FakeClientDeviceStore implements ClientDeviceStore {
+  final devices = <String, ClientDevice>{};
+
+  @override
+  Future<List<ClientDevice>> list() async => devices.values.toList();
+
+  @override
+  Future<ClientDevice> recordSeen({
+    required String id,
+    required String name,
+    required String platform,
+    required String app,
+    required String appVersion,
+    required DateTime lastSeenAt,
+  }) async {
+    final existing = devices[id];
+    final fallback = ClientDevice.fallbackName(app: app, platform: platform);
+    final headerName = ClientDevice.sanitizeName(name);
+    final String nextName;
+    if (existing != null && existing.nameCustom) {
+      nextName = existing.name;
+    } else if (headerName.isNotEmpty) {
+      nextName = headerName;
+    } else if (existing != null && existing.name.isNotEmpty) {
+      nextName = existing.name;
+    } else {
+      nextName = fallback;
+    }
+    final device = ClientDevice(
+      id: id,
+      name: nextName,
+      nameCustom: existing?.nameCustom ?? false,
+      platform: platform,
+      app: app,
+      appVersion: appVersion,
+      firstSeenAt: existing?.firstSeenAt ?? lastSeenAt,
+      lastSeenAt: existing != null && existing.lastSeenAt.isAfter(lastSeenAt)
+          ? existing.lastSeenAt
+          : lastSeenAt,
+    );
+    devices[id] = device;
+    return device;
+  }
+
+  @override
+  Future<ClientDevice?> rename(String id, String name) async {
+    final existing = devices[id];
+    if (existing == null) return null;
+    final renamed = ClientDevice(
+      id: existing.id,
+      name: ClientDevice.sanitizeName(name),
+      nameCustom: true,
+      platform: existing.platform,
+      app: existing.app,
+      appVersion: existing.appVersion,
+      firstSeenAt: existing.firstSeenAt,
+      lastSeenAt: existing.lastSeenAt,
+    );
+    devices[id] = renamed;
+    return renamed;
+  }
+
+  @override
+  Future<void> touch(String id, DateTime lastSeenAt) async {
+    final existing = devices[id];
+    if (existing == null || existing.lastSeenAt.isAfter(lastSeenAt)) return;
+    devices[id] = ClientDevice(
+      id: existing.id,
+      name: existing.name,
+      nameCustom: existing.nameCustom,
+      platform: existing.platform,
+      app: existing.app,
+      appVersion: existing.appVersion,
+      firstSeenAt: existing.firstSeenAt,
+      lastSeenAt: lastSeenAt,
+    );
+  }
 }
 
 Future<(int, String)> _request(

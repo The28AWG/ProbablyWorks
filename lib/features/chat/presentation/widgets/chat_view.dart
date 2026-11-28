@@ -12,6 +12,7 @@ import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/shortcuts/keybinding_service.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_attention_dock.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_column.dart';
@@ -107,6 +108,9 @@ class _ChatViewState extends State<ChatView> {
       seedChat: widget.seedChat,
       seedHosts: widget.seedHosts,
       onChatCreated: (id) => widget.onCreated?.call(id),
+      settings: getIt.isRegistered<ClientSettings>()
+          ? getIt<ClientSettings>()
+          : null,
     )..add(_openEvent(widget.chatId));
     _stateSub = _bloc!.stream.listen(_onChatState);
   }
@@ -298,6 +302,7 @@ class _ChatBodyState extends State<ChatBody> {
         // а при загрузке ленты меняется только её область.
         if (chat == null) return _ChatLoadingBody(leading: widget.leading);
         final bloc = context.read<ChatBloc>();
+        final deviceActions = bloc.supportsClientDevices;
         final forkTitle = chat.title.isEmpty ? l10n.chatsNew : chat.title;
         // Пустой чат (в том числе новый): композер по центру под приветствием. Как только появилось
         // сообщение или ход начался, композер уходит вниз. Переход сохраняет состояние композера (фокус, текст).
@@ -382,6 +387,15 @@ class _ChatBodyState extends State<ChatBody> {
                                       : l10n.chatsNew,
                                 },
                           onCloseSession: bloc.disconnectClientSession,
+                          onLoadDevices: deviceActions
+                              ? bloc.loadClientDevices
+                              : null,
+                          onRenameDevice: deviceActions
+                              ? bloc.renameClientDevice
+                              : null,
+                          onDisconnectDevice: deviceActions
+                              ? bloc.disconnectClientDevice
+                              : null,
                         ),
                 ),
                 Expanded(

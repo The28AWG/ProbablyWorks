@@ -20,6 +20,7 @@ ClientSessionView _session(
   bool activeChatAtEnd = true,
   String platform = 'linux',
   String clientId = '',
+  String deviceName = '',
   String? deviceId,
 }) => ClientSessionView(
   id: id,
@@ -29,6 +30,7 @@ ClientSessionView _session(
   clientVersion: '2.0.0',
   clientBuild: '1',
   clientPlatform: platform,
+  deviceName: deviceName,
   activeChatId: activeChatId,
   createdAt: _now,
   lastSeenAt: _now,
@@ -77,6 +79,29 @@ void main() {
     expect(find.textContaining('Viewing: Alpha'), findsOneWidget);
     expect(find.textContaining('This screen'), findsOneWidget);
     expect(find.byIcon(Icons.smartphone_outlined), findsOneWidget);
+  });
+
+  testWidgets('hides device actions without a device registry', (tester) async {
+    final sessions = [
+      _session('s1', current: true, clientId: 'install-1'),
+      _session('s2', clientId: 'install-1'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: ClientPresenceIconButton(sessions: sessions)),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+
+    // Старый сервер не умеет реестр: меню с действиями устройства не должно
+    // появляться, иначе «Переименовать» заведомо завершится ошибкой.
+    expect(find.byIcon(Icons.more_horiz), findsNothing);
   });
 
   test('groups tabs by stable client id', () {
@@ -342,6 +367,231 @@ void main() {
     expect(closed, ['s2']);
     expect(find.text('Connected screens'), findsNothing);
     expect(find.text('Screen disconnected'), findsOneWidget);
+  });
+
+  testWidgets('shows the device name and an offline device with last seen', (
+    tester,
+  ) async {
+    final sessions = [
+      _session(
+        's1',
+        current: true,
+        clientId: 'install-1',
+        deviceName: 'Рабочий Mac',
+      ),
+    ];
+    final known = [
+      ClientDeviceView(
+        id: 'install-2',
+        name: 'Планшет в гостиной',
+        platform: 'android',
+        app: 'ProbablyWorks',
+        version: '2.0.0',
+        firstSeenAt: _now,
+        lastSeenAt: _now,
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onLoadDevices: () async => known,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Рабочий Mac'), findsOneWidget);
+    expect(find.text('Known devices'), findsOneWidget);
+    expect(find.text('Планшет в гостиной'), findsOneWidget);
+    expect(find.textContaining('Last active:'), findsOneWidget);
+  });
+
+  testWidgets('reloads the registry when a refresh was skipped', (
+    tester,
+  ) async {
+    final changes = StreamController<List<ClientSessionView>>.broadcast();
+    addTearDown(changes.close);
+    final loads = <Completer<List<ClientDeviceView>>>[];
+    final sessions = [_session('s1', current: true, clientId: 'install-1')];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            changes: changes.stream,
+            onLoadDevices: () {
+              final completer = Completer<List<ClientDeviceView>>();
+              loads.add(completer);
+              return completer.future;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    expect(loads, hasLength(1));
+
+    // Присутствие изменилось, пока первый запрос ещё в полёте. Повторный
+    // запрос нельзя терять: иначе переименование не появится до следующего
+    // события.
+    changes.add(sessions);
+    await tester.pump();
+    expect(loads, hasLength(1));
+
+    loads.first.complete(const []);
+    await tester.pumpAndSettle();
+    expect(loads, hasLength(2));
+
+    loads.last.complete(const []);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('renames a device from the group menu', (tester) async {
+    final renamed = <(String, String)>[];
+    final sessions = [
+      _session(
+        's1',
+        current: true,
+        clientId: 'install-1',
+        deviceName: 'Старое имя',
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onRenameDevice: (id, name) async {
+              renamed.add((id, name));
+              return true;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(AppTextField), 'Новое имя');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+
+    expect(renamed, [('install-1', 'Новое имя')]);
+  });
+
+  testWidgets('rejects empty and overlong device names', (tester) async {
+    final renamed = <(String, String)>[];
+    final sessions = [
+      _session(
+        's1',
+        current: true,
+        clientId: 'install-1',
+        deviceName: 'Старое имя',
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onRenameDevice: (id, name) async {
+              renamed.add((id, name));
+              return true;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Rename'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(AppTextField), '   ');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('The name cannot be empty'), findsOneWidget);
+
+    await tester.enterText(find.byType(AppTextField), 'a' * 65);
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('No more than 64 characters'), findsOneWidget);
+    expect(renamed, isEmpty);
+
+    await tester.enterText(find.byType(AppTextField), '  Новое имя  ');
+    await tester.tap(find.widgetWithText(FilledButton, 'Save'));
+    await tester.pumpAndSettle();
+    expect(renamed, [('install-1', 'Новое имя')]);
+  });
+
+  testWidgets('disconnects all other screens of a device', (tester) async {
+    final disconnected = <String>[];
+    final sessions = [
+      _session('s1', current: true, clientId: 'install-1'),
+      _session('s2', clientId: 'install-1'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            onDisconnectDevice: (id) async {
+              disconnected.add(id);
+              return true;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.more_horiz));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Disconnect all screens'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(FilledButton, 'Disconnect all screens'),
+    );
+    await tester.pumpAndSettle();
+
+    expect(disconnected, ['install-1']);
+    expect(find.text('Connected screens'), findsNothing);
   });
 
   testWidgets('keeps the list open and shows an error when disconnect fails', (

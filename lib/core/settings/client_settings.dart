@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -18,6 +19,13 @@ abstract final class ClientSettingsKeys {
   /// (через `shared_preferences`), поэтому дублированная вкладка его наследует,
   /// а другой профиль браузера получает свой.
   static const clientId = 'clientId';
+
+  /// Имя устройства, которое клиент подсказывает серверу при подключении.
+  ///
+  /// Основное имя хранится в реестре агента и редактируется в списке экранов.
+  /// Здесь лежит только подсказка для первого появления: сброс интерфейса её
+  /// не стирает, а сервер не перетирает уже заданное имя.
+  static const deviceName = 'deviceName';
 
   /// Порядок моделей в диалоге выбора: значение `ModelSort.name`.
   static const modelSort = 'modelSort';
@@ -84,6 +92,30 @@ final class MemoryClientSettings implements ClientSettings {
     } else {
       values[key] = value;
     }
+  }
+}
+
+/// Запоминает имя текущего устройства как подсказку `X-Client-Name`.
+///
+/// Сервер хранит имя в реестре; локальная копия нужна только для нового
+/// реестра — при подключении к другому агенту или после пересоздания БД
+/// агента. Ошибка записи не должна ломать переименование: имя уже сохранено
+/// на сервере, а подсказка нужна лишь при следующем запуске.
+Future<void> rememberCurrentDeviceName({
+  required ClientSettings? settings,
+  required Iterable<ClientSessionView> sessions,
+  required String deviceId,
+  required String name,
+}) async {
+  if (settings == null) return;
+  final current = sessions.any(
+    (session) => session.current && session.deviceKey == deviceId,
+  );
+  if (!current) return;
+  try {
+    await settings.write(ClientSettingsKeys.deviceName, name);
+  } on Object {
+    // Подсказка не критична для текущей сессии.
   }
 }
 

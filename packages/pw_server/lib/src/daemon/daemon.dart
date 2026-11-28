@@ -24,6 +24,7 @@ import 'package:pw_agent/agent_di.dart';
 import 'package:pw_agent/core/appearance/appearance_port.dart';
 import 'package:pw_agent/core/config/app_paths.dart';
 import 'package:pw_agent/core/config/local_daemon_info.dart';
+import 'package:pw_agent/core/data/client_device_repository.dart';
 import 'package:pw_agent/core/data/host_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
@@ -157,6 +158,7 @@ Future<int> runDaemon(List<String> args) async {
     web: web,
     allowedOrigins: options.allowedOrigins.toSet(),
     clientSessions: clientSessions,
+    clientDevices: getIt<ClientDeviceRepository>(),
     // Сервисы агента уже публикуют изменения в этот bus, включая те, что
     // пришли из фоновых задач, а не из HTTP-маршрута.
     domainChanges: getIt<DomainChangeBus>(),

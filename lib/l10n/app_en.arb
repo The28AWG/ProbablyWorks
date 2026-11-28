@@ -590,6 +590,72 @@
   "@chatPresenceDisconnectFailed": {
     "description": "Snackbar when removing another client session failed."
   },
+  "chatPresenceDeviceActions": "Device actions",
+  "@chatPresenceDeviceActions": {
+    "description": "Tooltip of the device menu in the connected screens list."
+  },
+  "chatPresenceRenameDevice": "Rename",
+  "@chatPresenceRenameDevice": {
+    "description": "Action that gives a device a human-readable name instead of the app fingerprint."
+  },
+  "chatPresenceRenameTitle": "Device name",
+  "@chatPresenceRenameTitle": {
+    "description": "Title of the device rename dialog."
+  },
+  "chatPresenceRenameHint": "For example, Work Mac",
+  "@chatPresenceRenameHint": {
+    "description": "Hint of the device name field."
+  },
+  "chatPresenceRenameFailed": "Could not rename the device",
+  "@chatPresenceRenameFailed": {
+    "description": "Error when saving a new device name failed."
+  },
+  "chatPresenceRenameEmpty": "The name cannot be empty",
+  "@chatPresenceRenameEmpty": {
+    "description": "Empty device name error."
+  },
+  "chatPresenceRenameTooLong": "No more than {count} characters",
+  "@chatPresenceRenameTooLong": {
+    "description": "Device name is too long.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "64"
+      }
+    }
+  },
+  "chatPresenceDisconnectDevice": "Disconnect all screens",
+  "@chatPresenceDisconnectDevice": {
+    "description": "Action that removes all stale screens of one device except the current one."
+  },
+  "chatPresenceDisconnectDeviceConfirm": "Disconnect all screens of {device}? If they are still open, they will reconnect.",
+  "@chatPresenceDisconnectDeviceConfirm": {
+    "description": "Confirmation before disconnecting all screens of a device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      }
+    }
+  },
+  "chatPresenceDisconnectDeviceFailed": "Could not disconnect the device screens",
+  "@chatPresenceDisconnectDeviceFailed": {
+    "description": "Error when disconnecting all screens of a device failed."
+  },
+  "chatPresenceKnownDevices": "Known devices",
+  "@chatPresenceKnownDevices": {
+    "description": "Section of devices that are offline but remain in the registry."
+  },
+  "chatPresenceLastSeen": "Last active: {time}",
+  "@chatPresenceLastSeen": {
+    "description": "When the device was last active.",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "24 Nov 2026, 12:00"
+      }
+    }
+  },
   "messageEditHint": "Editing restarts the turn",
   "@messageEditHint": {
     "description": "Placeholder in the inline editor that replaces a user message. Sending rewrites history from that message."

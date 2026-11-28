@@ -38,6 +38,7 @@ final class ClientSessionView {
     required this.online,
     required this.current,
     this.clientId = '',
+    this.deviceName = '',
     this.activeChatId,
     this.visibility,
     this.lastInteractionAt,
@@ -52,6 +53,13 @@ final class ClientSessionView {
   /// Стабильный id установки. Пустая строка — старый сервер или клиент без
   /// сохранённого id; тогда устройство определяется по [deviceId].
   final String clientId;
+
+  /// Имя устройства из реестра сервера.
+  ///
+  /// Пустая строка — старый сервер: интерфейс собирает подпись из приложения и
+  /// платформы, как раньше. Пользовательское имя важнее отпечатка и не
+  /// меняется при обновлении приложения.
+  final String deviceName;
 
   final String clientApp;
   final String clientVersion;
@@ -196,4 +204,85 @@ abstract interface class ClientSessionApi {
   /// отправляет его со следующим heartbeat. Частые вызовы не создают запрос на
   /// каждое движение: публикация сглаживается.
   void noteInteraction([DateTime? at]);
+}
+
+/// Устройство из реестра агента.
+///
+/// В отличие от [ClientSessionView], запись остаётся после закрытия всех окон
+/// и перезапуска сервера: у неё есть имя и последняя активность. Это не токен
+/// и не граница безопасности, а объект для списка устройств и маршрутизации
+/// уведомлений.
+final class ClientDeviceView {
+  const ClientDeviceView({
+    required this.id,
+    required this.name,
+    required this.platform,
+    required this.app,
+    required this.version,
+    required this.firstSeenAt,
+    required this.lastSeenAt,
+    this.online = false,
+    this.sessionCount = 0,
+    this.current = false,
+  });
+
+  /// `clientId` установки или запасной `deviceId` старого клиента.
+  final String id;
+
+  /// Имя, которое видит пользователь. Пустая строка — старый сервер.
+  final String name;
+
+  final String platform;
+  final String app;
+  final String version;
+  final DateTime firstSeenAt;
+  final DateTime lastSeenAt;
+
+  /// Есть ли у устройства хотя бы одна живая сессия.
+  final bool online;
+
+  /// Сколько окон/вкладок устройства подключено сейчас.
+  final int sessionCount;
+
+  /// Это устройство текущего экрана.
+  final bool current;
+
+  /// Подпись устройства: имя пользователя или приложение и платформа.
+  ///
+  /// [fallback] приходит из локализации: доменный пакет не знает язык
+  /// интерфейса.
+  String label({String fallback = ''}) {
+    if (name.isNotEmpty) return name;
+    final parts = [if (app.isNotEmpty) app, if (platform.isNotEmpty) platform];
+    if (parts.isNotEmpty) return parts.join(' · ');
+    return fallback;
+  }
+}
+
+/// Реестр устройств для списка экранов.
+///
+/// Отделён от [ClientSessionApi]: сессии и реестр меняются по разным причинам,
+/// а встроенный агент соседей не имеет. Наличие интерфейса говорит только о
+/// том, что клиент умеет реестр; умеет ли его сервер, решает
+/// [supportsClientDevices], чтобы старый демон не показывал заведомо
+/// неуспешные действия.
+abstract interface class ClientDevicesApi {
+  /// Умеет ли подключённый агент постоянный реестр устройств.
+  ///
+  /// false — старый сервер без маршрутов `/client/devices` или встроенный
+  /// агент: действия «переименовать» и «отключить все экраны» скрыты, а
+  /// присутствие работает как раньше.
+  bool get supportsClientDevices;
+
+  /// Изменения реестра. Новый снимок приходит вместе с присутствием.
+  Stream<List<ClientDeviceView>> get clientDevices;
+
+  /// Перечитывает реестр. Нужен при открытии списка и после переподключения.
+  Future<List<ClientDeviceView>> refreshClientDevices();
+
+  /// Переименовывает устройство. Пустое имя — ошибка.
+  Future<void> renameClientDevice(String id, String name);
+
+  /// Отключает все экраны устройства, кроме текущего представления.
+  Future<void> disconnectClientDevice(String id);
 }

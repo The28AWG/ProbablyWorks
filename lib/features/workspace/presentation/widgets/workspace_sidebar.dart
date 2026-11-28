@@ -377,6 +377,7 @@ class _SidebarPresence extends StatelessWidget {
           if (others.isEmpty) return const SizedBox.shrink();
           final l10n = AppLocalizations.of(context);
           final cubit = context.read<ChatListCubit>();
+          final deviceActions = cubit.supportsClientDevices;
           return _SidebarRow(
             icon: Icons.devices_other_outlined,
             label: l10n.chatPresenceOthers(others.length),
@@ -389,6 +390,11 @@ class _SidebarPresence extends StatelessWidget {
                   chat.id: chat.title.isEmpty ? l10n.chatsNew : chat.title,
               },
               onCloseSession: cubit.disconnectClientSession,
+              onLoadDevices: deviceActions ? cubit.loadClientDevices : null,
+              onRenameDevice: deviceActions ? cubit.renameClientDevice : null,
+              onDisconnectDevice: deviceActions
+                  ? cubit.disconnectClientDevice
+                  : null,
             ),
           );
         },
@@ -411,6 +417,7 @@ class WorkspacePresenceRail extends StatelessWidget {
           if (others.isEmpty) return const SizedBox.shrink();
           final l10n = AppLocalizations.of(context);
           final cubit = context.read<ChatListCubit>();
+          final deviceActions = cubit.supportsClientDevices;
           return ClientPresenceIconButton(
             sessions: state.sessions,
             changes: cubit.stream.map((state) => state.sessions).distinct(),
@@ -420,6 +427,11 @@ class WorkspacePresenceRail extends StatelessWidget {
                 chat.id: chat.title.isEmpty ? l10n.chatsNew : chat.title,
             },
             onCloseSession: cubit.disconnectClientSession,
+            onLoadDevices: deviceActions ? cubit.loadClientDevices : null,
+            onRenameDevice: deviceActions ? cubit.renameClientDevice : null,
+            onDisconnectDevice: deviceActions
+                ? cubit.disconnectClientDevice
+                : null,
           );
         },
       );

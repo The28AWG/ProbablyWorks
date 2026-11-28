@@ -15,14 +15,28 @@ import 'package:uuid/uuid.dart';
 /// наследует. Без настроек id не сохраняется и остаётся пустым.
 Future<ClientInfo> loadClientInfo({ClientSettings? settings}) async {
   final clientId = settings == null ? null : await ensureClientId(settings);
+  final deviceName = await _readDeviceName(settings);
   try {
     return ClientInfo.fromPackageInfo(
       await PackageInfo.fromPlatform(),
       clientId: clientId,
+      deviceName: deviceName,
     );
   } on Object catch (error) {
     AppLog.root.warning('cannot read package info', error);
-    return ClientInfo.fallback(clientId: clientId);
+    return ClientInfo.fallback(clientId: clientId, deviceName: deviceName);
+  }
+}
+
+/// Читает подсказку имени устройства. Ошибка хранилища не мешает запуску:
+/// сервер подставит приложение и платформу.
+Future<String> _readDeviceName(ClientSettings? settings) async {
+  if (settings == null) return '';
+  try {
+    return await settings.read(ClientSettingsKeys.deviceName) ?? '';
+  } on Object catch (error) {
+    AppLog.root.warning('cannot read device name', error);
+    return '';
   }
 }
 

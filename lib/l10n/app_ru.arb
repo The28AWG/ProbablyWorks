@@ -590,6 +590,72 @@
   "@chatPresenceDisconnectFailed": {
     "description": "Сообщение, когда удалить чужую клиентскую сессию не получилось."
   },
+  "chatPresenceDeviceActions": "Действия с устройством",
+  "@chatPresenceDeviceActions": {
+    "description": "Подсказка меню устройства в списке подключённых экранов."
+  },
+  "chatPresenceRenameDevice": "Переименовать",
+  "@chatPresenceRenameDevice": {
+    "description": "Действие, которое задаёт понятное имя устройству вместо отпечатка приложения."
+  },
+  "chatPresenceRenameTitle": "Имя устройства",
+  "@chatPresenceRenameTitle": {
+    "description": "Заголовок диалога переименования устройства."
+  },
+  "chatPresenceRenameHint": "Например, Рабочий Mac",
+  "@chatPresenceRenameHint": {
+    "description": "Подсказка поля имени устройства."
+  },
+  "chatPresenceRenameFailed": "Не удалось переименовать устройство",
+  "@chatPresenceRenameFailed": {
+    "description": "Ошибка сохранения нового имени устройства."
+  },
+  "chatPresenceRenameEmpty": "Имя не может быть пустым",
+  "@chatPresenceRenameEmpty": {
+    "description": "Ошибка пустого имени устройства."
+  },
+  "chatPresenceRenameTooLong": "Не больше {count} символов",
+  "@chatPresenceRenameTooLong": {
+    "description": "Ошибка слишком длинного имени устройства.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "64"
+      }
+    }
+  },
+  "chatPresenceDisconnectDevice": "Отключить все экраны",
+  "@chatPresenceDisconnectDevice": {
+    "description": "Действие, которое убирает все зависшие экраны одного устройства, кроме текущего."
+  },
+  "chatPresenceDisconnectDeviceConfirm": "Отключить все экраны {device}? Если они ещё открыты, они подключатся заново.",
+  "@chatPresenceDisconnectDeviceConfirm": {
+    "description": "Подтверждение отключения всех экранов устройства.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      }
+    }
+  },
+  "chatPresenceDisconnectDeviceFailed": "Не удалось отключить экраны устройства",
+  "@chatPresenceDisconnectDeviceFailed": {
+    "description": "Ошибка отключения всех экранов устройства."
+  },
+  "chatPresenceKnownDevices": "Известные устройства",
+  "@chatPresenceKnownDevices": {
+    "description": "Раздел списка с устройствами, которые сейчас не подключены, но остались в реестре."
+  },
+  "chatPresenceLastSeen": "Последняя активность: {time}",
+  "@chatPresenceLastSeen": {
+    "description": "Когда устройство последний раз было активно.",
+    "placeholders": {
+      "time": {
+        "type": "String",
+        "example": "24.11.2026, 12:00"
+      }
+    }
+  },
   "messageEditHint": "Правка запустит ход заново",
   "@messageEditHint": {
     "description": "Подсказка в поле правки сообщения. Отправка переписывает историю с этого сообщения."
