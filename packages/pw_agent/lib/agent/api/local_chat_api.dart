@@ -49,7 +49,8 @@ class LocalChatApi
         AttentionSnoozeApi,
         AttentionPauseApi,
         ApprovalLookupApi,
-        InteractionLookupApi {
+        InteractionLookupApi,
+        SideChatsApi {
   LocalChatApi(AgentHub hub, [this.runtime, this.changes]) : _hub = hub {
     _mentions = MentionSearchService(hub.projectStore, hub.hosts, hub.runtimes);
     // Удаление живёт в отдельном сервисе: тот же путь использует очистка истории.
@@ -65,6 +66,11 @@ class LocalChatApi
   }
 
   final AgentHub _hub;
+
+  /// Встроенный агент ветки умеет: это тот же процесс и та же база, что и у
+  /// остальных маршрутов чата.
+  @override
+  bool get supportsSideChats => true;
 
   late final MentionSearchService _mentions;
   late final ChatDeletionService _deletion;
@@ -313,6 +319,26 @@ class LocalChatApi
       return null;
     }
   }
+
+  @override
+  Future<Chat?> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  }) async {
+    try {
+      return await _hub.createSideChat(
+        chatId,
+        messageId: messageId,
+        title: title,
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<List<Chat>> sideChats(String chatId) => _hub.chats.sideChats(chatId);
 
   Future<List<String>> deleteChat(String chatId) async {
     final ids = await _deletion.delete(chatId);

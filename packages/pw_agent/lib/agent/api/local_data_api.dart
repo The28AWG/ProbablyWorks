@@ -50,11 +50,15 @@ final class LocalDataApi implements DataApi {
   @override
   Future<DataUsage> usage() async {
     final all = await _chats.allChats();
-    final chats = all.where((chat) => !chat.isSubagent).length;
+    // Боковые ветки и субагенты не видны в списке чатов, поэтому считаются
+    // отдельно: иначе «Данные» показывали бы больше чатов, чем список.
+    final chats = all.where((chat) => chat.kind == ChatKind.main).length;
+    final sideChats = all.where((chat) => chat.kind == ChatKind.side).length;
     final tasks = await _taskCounts();
     return DataUsage(
       chats: chats,
-      subagentChats: all.length - chats,
+      sideChats: sideChats,
+      subagentChats: all.length - chats - sideChats,
       messages: await _countRows('messages'),
       toolRuns: await _countRows('tool_runs'),
       scheduledTasks: tasks[ScheduledTaskStatus.pending.name] ?? 0,
@@ -99,8 +103,9 @@ final class LocalDataApi implements DataApi {
     final roots = <String>[];
     for (final chat in all) {
       final parentId = chat.parentChatId;
-      // Обычный чат или скрытый субагент без родителя. Субагенты с живым
-      // родителем уходят вместе с его деревом.
+      // Обычный чат, боковая ветка или скрытый субагент без родителя.
+      // Субагенты с живым родителем уходят вместе с его деревом; ветка тоже
+      // попадает в дерево, но остаётся отдельным корнем, если родителя уже нет.
       final orphanSubagent =
           chat.isSubagent && (parentId == null || !byId.containsKey(parentId));
       if (chat.isSubagent && !orphanSubagent) continue;

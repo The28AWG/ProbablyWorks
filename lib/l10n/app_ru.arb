@@ -2422,6 +2422,43 @@
   "@messageFork": {
     "description": "Подсказка действия, которое копирует чат до этого ответа."
   },
+  "messageSideChat": "Спросить отдельно",
+  "@messageSideChat": {
+    "description": "Подсказка действия, которое открывает небольшую ветку от этого ответа."
+  },
+  "chatSideChatTitle": "Ветка · {title}",
+  "@chatSideChatTitle": {
+    "description": "Заголовок ветки, начатой от сообщения другого чата.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "chatSideChats": "Ветки",
+  "@chatSideChats": {
+    "description": "Кнопка в шапке и заголовок списка веток текущего чата."
+  },
+  "chatSideChatsEmpty": "Веток пока нет. Начните её из ответа кнопкой «Спросить отдельно».",
+  "@chatSideChatsEmpty": {
+    "description": "Объясняет, как создать первую ветку."
+  },
+  "chatSideChatsFailed": "Не удалось загрузить ветки.",
+  "@chatSideChatsFailed": {
+    "description": "Показывается в окне веток, если список не удалось прочитать."
+  },
+  "chatSideChatDeleteFailed": "Не удалось удалить ветку.",
+  "@chatSideChatDeleteFailed": {
+    "description": "Показывается, если удаление боковой ветки не выполнено."
+  },
+  "chatSideChatBanner": "Ветка из другого разговора. Исходный чат не изменился.",
+  "@chatSideChatBanner": {
+    "description": "Плашка в ветке над лентой сообщений."
+  },
+  "chatSideChatOpenOriginal": "Открыть исходный",
+  "@chatSideChatOpenOriginal": {
+    "description": "Открывает исходный чат на сообщении, от которого начата ветка."
+  },
   "commonMore": "Ещё",
   "@commonMore": {
     "description": "Generic tooltip of the overflow menu button."
@@ -4547,6 +4584,8 @@
   "@dataUsageChats": {"description": "Число видимых чатов.", "placeholders": {"count": {"type": "int"}}},
   "dataUsageSubagentChats": "{count, plural, =0{Нет скрытых чатов} one{{count} скрытый чат} few{{count} скрытых чата} many{{count} скрытых чатов} other{{count} скрытых чатов}}",
   "@dataUsageSubagentChats": {"description": "Число скрытых чатов субагентов.", "placeholders": {"count": {"type": "int"}}},
+  "dataUsageSideChats": "{count, plural, =0{Нет веток} one{{count} ветка} few{{count} ветки} many{{count} веток} other{{count} веток}}",
+  "@dataUsageSideChats": {"description": "Число скрытых боковых веток, начатых от сообщений.", "placeholders": {"count": {"type": "int"}}},
   "dataUsageMessages": "{count, plural, =0{Нет сообщений} one{{count} сообщение} few{{count} сообщения} many{{count} сообщений} other{{count} сообщений}}",
   "@dataUsageMessages": {"description": "Число сохранённых сообщений.", "placeholders": {"count": {"type": "int"}}},
   "dataUsageRuns": "{count, plural, =0{Нет запусков} one{{count} запуск} few{{count} запуска} many{{count} запусков} other{{count} запусков}}",

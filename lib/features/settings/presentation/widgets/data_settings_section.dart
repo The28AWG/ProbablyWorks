@@ -241,6 +241,11 @@ class _DataSettingsSectionState extends State<DataSettingsSection> {
             icon: Icons.account_tree_outlined,
             text: l10n.dataUsageSubagentChats(usage.subagentChats),
           ),
+        if (usage.sideChats > 0)
+          _UsageLine(
+            icon: Icons.alt_route,
+            text: l10n.dataUsageSideChats(usage.sideChats),
+          ),
         _UsageLine(
           icon: Icons.chat_bubble_outline,
           text: l10n.dataUsageMessages(usage.messages),
@@ -301,7 +306,7 @@ class _DataSettingsSectionState extends State<DataSettingsSection> {
                   Text(
                     scope == _ClearScope.all
                         ? l10n.dataClearDialogMessage(
-                            usage.chats + usage.subagentChats,
+                            usage.chats + usage.sideChats + usage.subagentChats,
                             usage.messages,
                           )
                         : l10n.dataClearDaysMessage(scope.days!),

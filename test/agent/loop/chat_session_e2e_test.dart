@@ -2615,6 +2615,94 @@ void main() {
     ]);
   });
 
+  test('createSideChat branches from a message without changing the source', () async {
+    final chatId = await createChat();
+    final now = DateTime.now();
+    final messages = [
+      ('u1', MessageRole.user, 'first question'),
+      ('a1', MessageRole.assistant, 'first answer'),
+      ('u2', MessageRole.user, 'second question'),
+      ('a2', MessageRole.assistant, 'second answer'),
+    ];
+    for (var i = 0; i < messages.length; i++) {
+      final (id, role, text) = messages[i];
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: id,
+          chatId: chatId,
+          seq: i + 1,
+          role: role,
+          createdAt: now,
+          text: text,
+        ),
+      );
+    }
+    final source = (await hub.chats.chat(chatId))!;
+
+    final side = await hub.createSideChat(
+      chatId,
+      messageId: 'a1',
+      title: 'Why this file?',
+    );
+
+    expect(side.kind, ChatKind.side);
+    expect(side.parentChatId, chatId);
+    expect(side.rootChatId, chatId);
+    expect(side.depth, source.depth + 1);
+    expect(side.originMessageId, 'a1');
+    expect(side.title, 'Why this file?');
+    final copied = await hub.chats.messages(side.id);
+    expect(
+      [for (final message in copied) message.text],
+      ['first question', 'first answer'],
+    );
+    // Ветка не занимает место в основном списке, но доступна из исходного чата.
+    expect([
+      for (final chat in await hub.chats.watchChats().first) chat.id,
+    ], isNot(contains(side.id)));
+    expect(
+      [for (final chat in await hub.chats.sideChats(chatId)) chat.id],
+      [side.id],
+    );
+    expect((await hub.chats.messages(chatId)).length, 4);
+  });
+
+  test('createSideChat refuses to start from a tool step', () async {
+    final chatId = await createChat();
+    final now = DateTime.now();
+    await hub.chats.insertMessage(
+      ChatMessage(
+        id: 'u1',
+        chatId: chatId,
+        seq: 1,
+        role: MessageRole.user,
+        createdAt: now,
+        text: 'question',
+      ),
+    );
+    await hub.chats.insertMessage(
+      ChatMessage(
+        id: 'step',
+        chatId: chatId,
+        seq: 2,
+        role: MessageRole.assistant,
+        createdAt: now,
+        text: 'checking the file',
+        toolCalls: const [
+          ToolCallRef(id: 'call1', name: 'read_file', arguments: '{}'),
+        ],
+      ),
+    );
+
+    // Копия до этого шага закончилась бы вызовом без результата: после
+    // перезапуска она считалась бы незавершённым ходом и продолжилась бы сама.
+    await expectLater(
+      hub.createSideChat(chatId, messageId: 'step'),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(await hub.chats.sideChats(chatId), isEmpty);
+  });
+
   test('forkChat keeps finished tasks and copies pending ones by choice', () async {
     final chatId = await createChat();
     // Секунды без долей: drift хранит время с точностью до секунды.

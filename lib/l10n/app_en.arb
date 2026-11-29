@@ -2422,6 +2422,43 @@
   "@messageFork": {
     "description": "Tooltip of the action that copies the chat up to this answer."
   },
+  "messageSideChat": "Ask separately",
+  "@messageSideChat": {
+    "description": "Tooltip of the action that starts a small side chat from this answer."
+  },
+  "chatSideChatTitle": "Side chat · {title}",
+  "@chatSideChatTitle": {
+    "description": "Title of a side chat started from a message of another chat.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "chatSideChats": "Side chats",
+  "@chatSideChats": {
+    "description": "Header button and dialog title listing side chats of the current chat."
+  },
+  "chatSideChatsEmpty": "No side chats yet. Ask separately from an answer to start one.",
+  "@chatSideChatsEmpty": {
+    "description": "Explains how to create the first side chat."
+  },
+  "chatSideChatsFailed": "Could not load side chats.",
+  "@chatSideChatsFailed": {
+    "description": "Shown in the side chats dialog when the list request failed."
+  },
+  "chatSideChatDeleteFailed": "Could not delete the side chat.",
+  "@chatSideChatDeleteFailed": {
+    "description": "Shown when deleting a side chat failed."
+  },
+  "chatSideChatBanner": "Side chat from another conversation. The original chat is unchanged.",
+  "@chatSideChatBanner": {
+    "description": "Banner shown in a side chat above its message list."
+  },
+  "chatSideChatOpenOriginal": "Open original",
+  "@chatSideChatOpenOriginal": {
+    "description": "Opens the source chat at the message where the side chat started."
+  },
   "commonMore": "More",
   "@commonMore": {
     "description": "Generic tooltip of the overflow menu button."
@@ -4564,6 +4601,8 @@
   "@dataUsageChats": {"description": "Number of visible chats.", "placeholders": {"count": {"type": "int"}}},
   "dataUsageSubagentChats": "{count, plural, =0{No hidden chats} one{{count} hidden chat} other{{count} hidden chats}}",
   "@dataUsageSubagentChats": {"description": "Number of hidden subagent chats.", "placeholders": {"count": {"type": "int"}}},
+  "dataUsageSideChats": "{count, plural, =0{No side chats} one{{count} side chat} other{{count} side chats}}",
+  "@dataUsageSideChats": {"description": "Number of hidden side chats started from messages.", "placeholders": {"count": {"type": "int"}}},
   "dataUsageMessages": "{count, plural, =0{No messages} one{{count} message} other{{count} messages}}",
   "@dataUsageMessages": {"description": "Number of stored messages.", "placeholders": {"count": {"type": "int"}}},
   "dataUsageRuns": "{count, plural, =0{No tool runs} one{{count} tool run} other{{count} tool runs}}",

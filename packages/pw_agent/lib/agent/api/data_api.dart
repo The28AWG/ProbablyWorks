@@ -2,6 +2,7 @@
 final class DataUsage {
   const DataUsage({
     required this.chats,
+    this.sideChats = 0,
     required this.subagentChats,
     required this.messages,
     required this.toolRuns,
@@ -16,6 +17,7 @@ final class DataUsage {
   /// Восстанавливает сводку из JSON HTTP API. Отсутствующие числа — ноль.
   factory DataUsage.fromJson(Map<String, dynamic> json) => DataUsage(
     chats: _int(json['chats']),
+    sideChats: _int(json['sideChats']),
     subagentChats: _int(json['subagentChats']),
     messages: _int(json['messages']),
     toolRuns: _int(json['toolRuns']),
@@ -29,6 +31,9 @@ final class DataUsage {
 
   /// Обычные чаты, которые видны пользователю.
   final int chats;
+
+  /// Скрытые боковые ветки. Открываются из сообщения исходного чата.
+  final int sideChats;
 
   /// Скрытые чаты субагентов. Удаляются вместе с родителем.
   final int subagentChats;
@@ -55,6 +60,7 @@ final class DataUsage {
 
   Map<String, Object?> toJson() => {
     'chats': chats,
+    'sideChats': sideChats,
     'subagentChats': subagentChats,
     'messages': messages,
     'toolRuns': toolRuns,

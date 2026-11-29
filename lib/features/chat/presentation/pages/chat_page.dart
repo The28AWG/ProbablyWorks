@@ -7,6 +7,7 @@ import 'package:probably_works/app/router/app_router.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
@@ -47,6 +48,12 @@ class _ChatPageState extends State<ChatPage> {
           onCreated: (id) =>
               unawaited(context.router.push(ChatRoute(chatId: id))),
           onChatDeleted: _handleChatDeleted,
+          // Полоса открытых чатов подписывает вкладку тем же заголовком, что и
+          // шапка. Боковых веток нет в списке чатов, поэтому заголовок приходит
+          // отсюда, а не из ChatListCubit.
+          onChatLoaded: (chat) => context
+              .read<WorkspaceChatsCubit>()
+              .rememberTitle(chat.id, chat.title),
           leading: context.workspaceLayout == .compact
               ? const WorkspaceLeadingButton()
               : null,

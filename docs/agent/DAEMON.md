@@ -96,6 +96,8 @@ PUT    /api/v1/chats/{id}/presence   зарегистрировать карто
 PUT    /api/v1/chats/{id}/turn       продолжить ход после лимита шагов
 DELETE /api/v1/chats/{id}/turn       остановить текущий ход
 POST   /api/v1/chats/{id}/forks      форк чата
+GET    /api/v1/chats/{id}/side-chats список боковых веток
+POST   /api/v1/chats/{id}/side-chats {"messageId": "...", "title": "..."}
 POST   /api/v1/chats/{id}/regenerations
 POST   /api/v1/chats/{id}/compactions
 PATCH  /api/v1/chats/{id}/messages/{messageId}
@@ -237,9 +239,10 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `trusted`, `trustRequired`, `trustRevision`, `trustDegraded`, `recoveryKeySet`,
 `devicePaired` и `canPairCurrentDevice`. Новый сервер добавляет
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
-устройство или `null` — а также `supportsHandoff` и `supportsWorkspace`:
-клиент показывает передачу чата или рабочей области, только если сервер её
-подтвердил. Дальше клиент передаёт `X-Client-Session: <sessionId>`
+устройство или `null` — а также `supportsHandoff`, `supportsWorkspace` и
+`supportsSideChats`: клиент показывает передачу чата, перенос рабочей области
+или боковые ветки, только если сервер их подтвердил. Дальше клиент передаёт
+`X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
 `deviceToken` — необязательный ключ сопряжённого устройства. Сервер хранит
@@ -515,6 +518,17 @@ llama.cpp принимаются только тем же `SecretStore`, что 
 `PUT /chats/{id}/presence`
 идемпотентно регистрирует карточки после перезапуска — как открытие чата в GUI.
 `DELETE /chats/{id}/turn` останавливает текущий ход; повторный вызов безопасен.
+
+`POST /chats/{id}/side-chats` создаёт боковую ветку от сообщения
+`{"messageId": "...", "title": "..."}`. Ветка получает `kind: "side"`,
+`parentChatId` исходного чата и `originMessageId`; история до выбранного
+сообщения копируется, основной чат не меняется. Начать ветку от шага
+инструмента нельзя: копия закончилась бы вызовом без результата, поэтому
+маршрут отвечает `404`, а экран предлагает действие только у финального
+ответа. `GET /chats/{id}/side-chats` возвращает уже открытые ветки, свежие
+сверху. Ветки не попадают в `GET /chats`, в непрочитанное и входящие: это
+вспомогательный разговор, который открывается из сообщения. Поддержку
+маршрутов сервер сообщает полем `supportsSideChats` в рукопожатии.
 
 Снимок чата (`GET /chats`, `GET /chats/{id}` и ответ `PUT /chats/{id}/read`)
 несёт `lastReadSeq`, `lastMessageSeq`, `unreadCount` и `readRevision`.

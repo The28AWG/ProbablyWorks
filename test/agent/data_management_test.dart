@@ -202,6 +202,12 @@ void main() {
       kind: ChatKind.subagent,
       parentChatId: 'c1',
     );
+    await chat(
+      'side1',
+      projectId: value.id,
+      kind: ChatKind.side,
+      parentChatId: 'c1',
+    );
     await message('m1', 'c1');
     final tasks = ScheduledTaskRepository(db);
     await tasks.create(chatId: 'c1', prompt: 'later', dueAt: _now);
@@ -228,6 +234,7 @@ void main() {
     final usage = await api.usage();
 
     expect(usage.chats, 1);
+    expect(usage.sideChats, 1);
     expect(usage.subagentChats, 1);
     expect(usage.messages, 1);
     expect(usage.scheduledTasks, 1);

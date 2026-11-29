@@ -94,6 +94,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       await _session?.regenerateLast();
     });
     on<ChatForkRequested>(_onFork);
+    on<ChatSideChatRequested>(_onSideChat);
     on<ChatApprovalAnswered>(_onApproval);
     on<ChatQuestionAnswered>(_onQuestion);
     on<ChatInteractionDraftEdited>(_onInteractionDraftEdited);
@@ -1066,6 +1067,62 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       );
     } on Object {
       return null;
+    }
+  }
+
+  /// Поддерживает ли адаптер боковые ветки. Старый бэкенд их не знает:
+  /// экран просто не показывает действие, а не ловит 501 после нажатия.
+  ///
+  /// У удалённого адаптера тип ничего не говорит о версии демона, поэтому
+  /// окончательный ответ даёт признак из рукопожатия.
+  bool get supportsSideChats => _sideChatApi?.supportsSideChats ?? false;
+
+  /// Адаптер боковых веток или null, если бэкенд их не поддерживает.
+  ///
+  /// Проверка идёт через `Object`: [ChatApi] и [SideChatsApi] — независимые
+  /// контракты, и один адаптер может реализовать оба.
+  SideChatsApi? get _sideChatApi {
+    final Object hub = _hub;
+    return hub is SideChatsApi ? hub : null;
+  }
+
+  /// Уже открытые ветки текущего чата. Пустой список, если адаптер их не
+  /// поддерживает или чат ещё не записан.
+  ///
+  /// Ошибку чтения не подменяет пустым списком: экран должен показать сбой, а
+  /// не «веток нет». Исключение уходит вызывающему после записи в журнал.
+  Future<List<Chat>> sideChats() async {
+    final chatId = state.chatId;
+    final api = _sideChatApi;
+    if (chatId == null || api == null || !api.supportsSideChats) {
+      return const [];
+    }
+    try {
+      return await api.sideChats(chatId);
+    } on Object catch (error, stack) {
+      AppLog.root.warning('cannot read side chats of $chatId', error, stack);
+      rethrow;
+    }
+  }
+
+  Future<void> _onSideChat(
+    ChatSideChatRequested event,
+    Emitter<ChatState> emit,
+  ) async {
+    final chatId = state.chatId;
+    final api = _sideChatApi;
+    if (chatId == null || api == null || !api.supportsSideChats) return;
+    try {
+      final created = await api.createSideChat(
+        chatId,
+        messageId: event.messageId,
+        title: event.title,
+      );
+      if (created != null) onChatCreated?.call(created.id);
+    } on Object catch (error, stack) {
+      // Ветка не должна ломать основной чат, но сбой нужно найти в журнале:
+      // иначе «ничего не произошло» не отличить от отсутствия поддержки.
+      AppLog.root.warning('cannot create side chat in $chatId', error, stack);
     }
   }
 

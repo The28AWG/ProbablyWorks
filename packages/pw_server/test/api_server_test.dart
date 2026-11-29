@@ -1595,6 +1595,36 @@ void main() {
     expect(backend.forkedUntilMessageId, 'a1');
   });
 
+  test('creates and lists side chats from a message', () async {
+    final (createStatus, createBody) = await _request(
+      client,
+      base,
+      'POST',
+      '/api/v1/chats/c1/side-chats',
+      token: _token,
+      body: {'messageId': 'a1', 'title': 'Why this file?'},
+    );
+    expect(createStatus, HttpStatus.created);
+    expect(backend.sideChatMessageId, 'a1');
+    expect(backend.sideChatTitle, 'Why this file?');
+    final created = jsonDecode(createBody) as Map;
+    expect(created['kind'], 'side');
+    expect(created['originMessageId'], 'a1');
+    expect(created['parentChatId'], 'c1');
+
+    final (listStatus, listBody) = await _request(
+      client,
+      base,
+      'GET',
+      '/api/v1/chats/c1/side-chats',
+      token: _token,
+    );
+    expect(listStatus, HttpStatus.ok);
+    final chats = (jsonDecode(listBody) as Map)['chats'] as List;
+    expect(chats, hasLength(1));
+    expect((chats.single as Map)['originMessageId'], 'a1');
+  });
+
   test('uses resources for presence and stopping a turn', () async {
     final (presence, _) = await _request(
       client,
@@ -2963,6 +2993,22 @@ void main() {
 
       expect(status, HttpStatus.ok);
       expect(jsonDecode(body), containsPair('instanceId', instanceId));
+    });
+
+    test('handshake announces side chat support', () async {
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+
+      expect(status, HttpStatus.ok);
+      // _FakeBackend реализует SideChatsApi, поэтому маршруты веток доступны.
+      expect((jsonDecode(body) as Map)['supportsSideChats'], isTrue);
     });
 
     test('requires a session after handshake', () async {
@@ -6558,7 +6604,8 @@ final class _FakeBackend
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
-        AttentionPauseApi {
+        AttentionPauseApi,
+        SideChatsApi {
   final _events = StreamController<AgentEvent>.broadcast();
   final _approvals = StreamController<ApprovalRequest>.broadcast();
   final _questions = StreamController<UserQuestion>.broadcast();
@@ -6586,6 +6633,8 @@ final class _FakeBackend
   int pendingTasks = 0;
   bool? copiedPendingTasks;
   String? forkedUntilMessageId;
+  String? sideChatMessageId;
+  String? sideChatTitle;
   String? updatedTitle;
   String? updatedModel;
   PolicyMode? updatedPolicy;
@@ -6824,6 +6873,41 @@ final class _FakeBackend
     countsUntilMessageId = untilMessageId;
     return pendingTasks;
   }
+
+  @override
+  bool get supportsSideChats => true;
+
+  @override
+  Future<Chat?> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  }) async {
+    sideChatMessageId = messageId;
+    sideChatTitle = title;
+    return _chat.copyWith(
+      id: 'side1',
+      kind: ChatKind.side,
+      parentChatId: chatId,
+      rootChatId: chatId,
+      depth: 1,
+      originMessageId: messageId,
+      title: title ?? _chat.title,
+    );
+  }
+
+  @override
+  Future<List<Chat>> sideChats(String chatId) async => [
+    _chat.copyWith(
+      id: 'side1',
+      kind: ChatKind.side,
+      parentChatId: chatId,
+      rootChatId: chatId,
+      depth: 1,
+      originMessageId: 'a1',
+      title: 'Side',
+    ),
+  ];
 
   @override
   Future<List<String>> deleteChat(String chatId) async =>

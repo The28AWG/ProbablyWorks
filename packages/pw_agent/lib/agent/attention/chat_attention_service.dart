@@ -624,7 +624,9 @@ final class ChatAttentionService {
 
     final items = <ChatAttention>[];
     for (final chat in chats) {
-      if (chat.kind == ChatKind.subagent) continue;
+      // Входящие — про основные разговоры. Скрытые субагенты и боковые ветки
+      // открываются из своего чата и не должны добавлять отдельные карточки.
+      if (chat.kind != ChatKind.main) continue;
       // Отложенный чат остаётся в списке и открывается как обычно, но не
       // требует внимания до срока — иначе «напомнить позже» ничего не меняет.
       if (active.containsKey(chat.id)) continue;

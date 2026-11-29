@@ -267,6 +267,24 @@ void main() {
     expect(backend.copiedPendingTasks, isFalse);
   });
 
+  test('creates and reads side chats through the remote API', () async {
+    final side = await remote.createSideChat(
+      'c1',
+      messageId: 'a1',
+      title: 'Why this file?',
+    );
+
+    expect(backend.sideChatMessageId, 'a1');
+    expect(remote.supportsSideChats, isTrue);
+    expect(side?.kind, ChatKind.side);
+    expect(side?.parentChatId, 'c1');
+    expect(side?.originMessageId, 'a1');
+
+    final chats = await remote.sideChats('c1');
+    expect(chats.single.id, 'side1');
+    expect(chats.single.originMessageId, 'a1');
+  });
+
   test('round-trips the scheduled task count of a rewind card', () async {
     backend.editRequests.add(
       const EditFileChangesRequest(
@@ -3029,7 +3047,8 @@ final class _FakeAgent
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
-        AttentionPauseApi {
+        AttentionPauseApi,
+        SideChatsApi {
   final changes = DomainChangeBus();
   final _attention = StreamController<AttentionSnapshot>.broadcast();
   final _attentionDue = StreamController<String>.broadcast();
@@ -3061,6 +3080,7 @@ final class _FakeAgent
   int pendingTasks = 0;
   bool? copiedPendingTasks;
   String? forkedUntilMessageId;
+  String? sideChatMessageId;
   var lastReadSeq = 0;
   var readRevision = 0;
   var lastMessageSeq = 4;
@@ -3322,6 +3342,39 @@ final class _FakeAgent
     countsUntilMessageId = untilMessageId;
     return pendingTasks;
   }
+
+  @override
+  bool get supportsSideChats => true;
+
+  @override
+  Future<Chat?> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  }) async {
+    sideChatMessageId = messageId;
+    return _chat.copyWith(
+      id: 'side1',
+      kind: ChatKind.side,
+      parentChatId: chatId,
+      rootChatId: chatId,
+      depth: 1,
+      originMessageId: messageId,
+      title: title ?? _chat.title,
+    );
+  }
+
+  @override
+  Future<List<Chat>> sideChats(String chatId) async => [
+    _chat.copyWith(
+      id: 'side1',
+      kind: ChatKind.side,
+      parentChatId: chatId,
+      rootChatId: chatId,
+      depth: 1,
+      originMessageId: 'a1',
+    ),
+  ];
 
   @override
   Future<List<String>> deleteChat(String chatId) async => [chatId];

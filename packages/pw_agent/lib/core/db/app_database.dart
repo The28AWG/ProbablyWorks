@@ -41,7 +41,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 36;
+  static const currentSchemaVersion = 37;
 
   static const _uuid = Uuid();
 
@@ -276,6 +276,13 @@ class AppDatabase extends _$AppDatabase {
           await _hasTable('device_trust_configs') &&
           !await _hasColumn('device_trust_configs', 'recovery_hash')) {
         await m.addColumn(deviceTrustConfigs, deviceTrustConfigs.recoveryHash);
+      }
+      // Версия 37: боковая ветка хранит сообщение, от которого её начали.
+      // Нужна только новому виду чата; старые строки остаются без значения.
+      if (from < 37 &&
+          await _hasTable('chats') &&
+          !await _hasColumn('chats', 'origin_message_id')) {
+        await m.addColumn(chats, chats.originMessageId);
       }
     },
   );

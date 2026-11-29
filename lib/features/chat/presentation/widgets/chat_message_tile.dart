@@ -24,6 +24,7 @@ class ChatMessageTile extends StatelessWidget {
     this.turnElapsed,
     this.onRegenerate,
     this.onFork,
+    this.onSideChat,
     super.key,
   });
 
@@ -52,6 +53,9 @@ class ChatMessageTile extends StatelessWidget {
   /// Создаёт новый чат с историей до этого ответа включительно.
   final VoidCallback? onFork;
 
+  /// Открывает боковую ветку от этого сообщения, не меняя основной чат.
+  final VoidCallback? onSideChat;
+
   @override
   Widget build(BuildContext context) => switch (message.role) {
     MessageRole.user => _UserMessage(
@@ -66,6 +70,7 @@ class ChatMessageTile extends StatelessWidget {
       elapsed: turnElapsed,
       onRegenerate: onRegenerate,
       onFork: onFork,
+      onSideChat: onSideChat,
     ),
     MessageRole.event => _EventLine(text: message.text),
     MessageRole.tool => const SizedBox.shrink(),
@@ -235,6 +240,7 @@ class _AssistantMessage extends StatelessWidget {
     this.elapsed,
     this.onRegenerate,
     this.onFork,
+    this.onSideChat,
   });
 
   final ChatMessage message;
@@ -244,6 +250,7 @@ class _AssistantMessage extends StatelessWidget {
   final Duration? elapsed;
   final VoidCallback? onRegenerate;
   final VoidCallback? onFork;
+  final VoidCallback? onSideChat;
 
   @override
   Widget build(BuildContext context) {
@@ -267,7 +274,7 @@ class _AssistantMessage extends StatelessWidget {
               duration: AppDurations.fast,
               transitionBuilder: (child, animation) =>
                   FadeTransition(opacity: animation, child: child),
-              child: isLastAnswer || elapsed != null
+              child: isLastAnswer || elapsed != null || onSideChat != null
                   ? Padding(
                       key: const ValueKey('actions'),
                       padding: const EdgeInsets.only(top: AppSpacing.xs),
@@ -294,6 +301,12 @@ class _AssistantMessage extends StatelessWidget {
                                 tooltip: l10n.messageFork,
                                 icon: Icons.call_split,
                                 onPressed: onFork!,
+                              ),
+                            if (onSideChat != null)
+                              _ActionIcon(
+                                tooltip: l10n.messageSideChat,
+                                icon: Icons.question_answer_outlined,
+                                onPressed: onSideChat!,
                               ),
                             if (elapsed case final time?) ...[
                               if (isLastAnswer)

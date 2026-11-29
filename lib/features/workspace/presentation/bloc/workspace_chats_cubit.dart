@@ -139,6 +139,19 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
     );
   }
 
+  /// Запоминает заголовок открытого чата.
+  ///
+  /// Нужно боковым веткам: они не входят в основной список, поэтому полоса
+  /// открытых чатов не найдёт их подпись в `ChatListCubit`. Заголовок приходит
+  /// от открытого экрана чата. Пустой не запоминается — до загрузки лучше
+  /// показать «Новый чат», чем пустую вкладку.
+  void rememberTitle(String chatId, String title) {
+    if (title.isEmpty || state.openChatTitles[chatId] == title) return;
+    emit(
+      state.copyWith(openChatTitles: {...state.openChatTitles, chatId: title}),
+    );
+  }
+
   /// Убирает чат из рабочей области. Маршрут закрывает вызывающая сторона:
   /// кубит не знает про навигацию.
   void closeChat(String chatId) {

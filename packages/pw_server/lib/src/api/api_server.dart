@@ -1405,6 +1405,9 @@ final class ApiServer {
       'supportsHandoff': true,
       // Новый сервер умеет переносить рабочую область, а не один чат.
       'supportsWorkspace': true,
+      // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
+      // не показывает действие, если поля нет.
+      'supportsSideChats': _supportsSideChats,
       // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
       // ответ позволяет отличить сервер, который понял поле, от старого.
       'capabilities': session.capabilities?.toJson(),
@@ -1614,6 +1617,7 @@ final class ApiServer {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsSideChats': _supportsSideChats,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -1648,6 +1652,7 @@ final class ApiServer {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsSideChats': _supportsSideChats,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -3580,6 +3585,13 @@ final class ApiServer {
           if (rest.length == 2 && request.method == 'POST') {
             return _forkChat(request, chatId);
           }
+        case 'side-chats':
+          if (rest.length == 2 && request.method == 'GET') {
+            return _sideChats(request, chatId);
+          }
+          if (rest.length == 2 && request.method == 'POST') {
+            return _createSideChat(request, chatId);
+          }
         case 'regenerations':
           if (rest.length == 2 && request.method == 'POST') {
             return _regenerate(request, chatId);
@@ -4175,6 +4187,69 @@ final class ApiServer {
         'chat $chatId not found',
       );
     }
+    _json(
+      request.response,
+      HttpStatus.created,
+      _chatJson(
+        chat,
+        running: _backend.runningChatIds.contains(chat.id),
+        waiting: _backend.waitingChatIds.contains(chat.id),
+      ),
+    );
+  }
+
+  /// Бэкенд, умеющий боковые ветки. Старый или тестовый адаптер их не
+  /// поддерживает: маршрут отвечает 501, а экран просто не показывает действие.
+  SideChatsApi _requireSideChatsApi() {
+    final Object backend = _backend;
+    if (backend is SideChatsApi) return backend;
+    throw const AgentApiException(
+      HttpStatus.notImplemented,
+      'not_supported',
+      'side chats are not available',
+    );
+  }
+
+  /// Сообщает ли текущий бэкенд о поддержке боковых веток.
+  ///
+  /// Ответ уходит в рукопожатие и снимки присутствия. Проверка через [Object]
+  /// нужна по той же причине, что и в [_requireSideChatsApi]: интерфейсы не
+  /// связаны иерархией, и анализатор иначе считает проверку невозможной.
+  bool get _supportsSideChats {
+    final Object backend = _backend;
+    return backend is SideChatsApi;
+  }
+
+  Future<void> _sideChats(HttpRequest request, String chatId) async {
+    final chats = await _requireSideChatsApi().sideChats(chatId);
+    _json(request.response, HttpStatus.ok, {
+      'chats': [
+        for (final chat in chats)
+          _chatJson(
+            chat,
+            running: _backend.runningChatIds.contains(chat.id),
+            waiting: _backend.waitingChatIds.contains(chat.id),
+          ),
+      ],
+    });
+  }
+
+  Future<void> _createSideChat(HttpRequest request, String chatId) async {
+    final body = await _body(request);
+    final messageId = _string(body, 'messageId');
+    final chat = await _requireSideChatsApi().createSideChat(
+      chatId,
+      messageId: messageId,
+      title: body['title'] is String ? body['title'] as String : null,
+    );
+    if (chat == null) {
+      throw AgentApiException(
+        HttpStatus.notFound,
+        'chat_not_found',
+        'chat $chatId or message $messageId not found',
+      );
+    }
+    _scheduleChatChanged(chat.id);
     _json(
       request.response,
       HttpStatus.created,
@@ -5725,6 +5800,7 @@ Chat _chatFromJson(String id, Map<String, dynamic> json) {
     parentChatId: json['parentChatId'] as String?,
     rootChatId: json['rootChatId'] as String?,
     depth: json['depth'] is num ? (json['depth'] as num).toInt() : 0,
+    originMessageId: json['originMessageId'] as String?,
     title: '${json['title'] ?? ''}',
     titleSource: ChatTitleSource.values.byName(
       '${json['titleSource'] ?? 'none'}',
@@ -5891,6 +5967,7 @@ Map<String, Object?> _chatJson(
   'parentChatId': chat.parentChatId,
   'rootChatId': chat.rootChatId,
   'depth': chat.depth,
+  'originMessageId': chat.originMessageId,
   'title': chat.title,
   'titleSource': chat.titleSource.name,
   'model': chat.model,

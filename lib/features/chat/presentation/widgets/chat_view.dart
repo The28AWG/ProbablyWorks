@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:auto_route/auto_route.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
@@ -24,11 +25,13 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_meta_bar.
 import 'package:probably_works/features/chat/presentation/widgets/chat_timeline.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_welcome.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
+import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/chats/presentation/fork_tasks_prompt.dart';
 import 'package:probably_works/features/models/presentation/reasoning_labels.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_picker_dialog.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_runtime_builder.dart';
 import 'package:probably_works/features/models/presentation/widgets/reasoning_dialog.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/client_presence.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
@@ -41,6 +44,7 @@ import 'package:pw_agent/agent/exec/live_output_bus.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/domain/host.dart';
+import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/util/workspace_path.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
@@ -60,6 +64,7 @@ class ChatView extends StatefulWidget {
     this.seedHosts = const [],
     this.onCreated,
     this.onChatDeleted,
+    this.onChatLoaded,
     this.leading,
     super.key,
   });
@@ -86,6 +91,13 @@ class ChatView extends StatefulWidget {
   /// стартовый, чтобы не оставлять пользователя на пустой загрузке.
   final VoidCallback? onChatDeleted;
 
+  /// Загруженный чат или его новый заголовок.
+  ///
+  /// Владелец экрана запоминает подпись открытой вкладки: боковая ветка не
+  /// входит в основной список, и без этого полоса чатов называла бы её
+  /// «Новый чат».
+  final ValueChanged<Chat>? onChatLoaded;
+
   @override
   State<ChatView> createState() => _ChatViewState();
 }
@@ -95,6 +107,11 @@ class _ChatViewState extends State<ChatView> {
   ChatBloc? _bloc;
   StreamSubscription<ChatState>? _stateSub;
   var _deletionHandled = false;
+
+  /// Последний чат и заголовок, о которых сообщили владельцу экрана. Нужны,
+  /// чтобы не дёргать его на каждое изменение ленты.
+  String? _reportedChatId;
+  String? _reportedTitle;
 
   ChatBloc get _chat => _bloc!;
 
@@ -129,6 +146,13 @@ class _ChatViewState extends State<ChatView> {
   /// Удалённый чат закрывается один раз, даже если блок успел отправить
   /// несколько состояний подряд.
   void _onChatState(ChatState state) {
+    final chat = state.chat;
+    if (chat != null &&
+        (chat.id != _reportedChatId || chat.title != _reportedTitle)) {
+      _reportedChatId = chat.id;
+      _reportedTitle = chat.title;
+      widget.onChatLoaded?.call(chat);
+    }
     if (!state.chatDeleted || _deletionHandled) return;
     _deletionHandled = true;
     final callback = widget.onChatDeleted;
@@ -348,6 +372,8 @@ class _ChatBodyState extends State<ChatBody> {
         // Пустой чат (в том числе новый): композер по центру под приветствием. Как только появилось
         // сообщение или ход начался, композер уходит вниз. Переход сохраняет состояние композера (фокус, текст).
         final readOnly = chat.isSubagent || state.handedOff;
+        final sideChatsEnabled =
+            bloc.supportsSideChats && !readOnly && !state.unsaved;
         final unknownDevice = l10n.chatPresenceUnknownDevice;
         final empty =
             !readOnly &&
@@ -419,34 +445,43 @@ class _ChatBodyState extends State<ChatBody> {
                 _Header(
                   title: chat.title.isEmpty ? l10n.chatsNew : chat.title,
                   leading: widget.leading,
-                  trailing: !showPresence
+                  trailing: !showPresence && !sideChatsEnabled
                       ? null
                       : Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (controlLabel != null) ...[
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: controlChipMaxWidth,
-                                ),
-                                child: MetaChip(
-                                  label: controlChipIconOnly
-                                      ? null
-                                      : controlLabel,
-                                  icon: Icons.pan_tool_outlined,
-                                  tone: AppTone.info,
-                                  tooltip: controlSession == null
-                                      ? l10n.chatPresenceControlHint
-                                      : '$controlLabel\n'
-                                            '${l10n.chatPresenceControlHint}',
-                                ),
+                            if (sideChatsEnabled) ...[
+                              IconButton(
+                                tooltip: l10n.chatSideChats,
+                                icon: const Icon(Icons.alt_route, size: 20),
+                                onPressed: () =>
+                                    unawaited(_openSideChats(bloc)),
                               ),
                               const SizedBox(width: AppSpacing.xs),
                             ],
-                            // Кнопка присутствия нужна и без соседних экранов:
-                            // через неё отпускают ручной выбор основного
-                            // устройства и передают чат на другой экран.
-                            if (showPresence)
+                            if (showPresence) ...[
+                              if (controlLabel != null) ...[
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: controlChipMaxWidth,
+                                  ),
+                                  child: MetaChip(
+                                    label: controlChipIconOnly
+                                        ? null
+                                        : controlLabel,
+                                    icon: Icons.pan_tool_outlined,
+                                    tone: AppTone.info,
+                                    tooltip: controlSession == null
+                                        ? l10n.chatPresenceControlHint
+                                        : '$controlLabel\n'
+                                              '${l10n.chatPresenceControlHint}',
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.xs),
+                              ],
+                              // Кнопка присутствия нужна и без соседних экранов:
+                              // через неё отпускают ручной выбор основного
+                              // устройства и передают чат на другой экран.
                               ClientPresenceIconButton(
                                 sessions: state.clientSessions,
                                 changes: bloc.stream
@@ -492,9 +527,22 @@ class _ChatBodyState extends State<ChatBody> {
                                 workspaceHandoffSupported:
                                     bloc.supportsWorkspaceHandoff,
                               ),
+                            ],
                           ],
                         ),
                 ),
+                if (chat.isSideChat)
+                  AppBanner(
+                    tone: AppTone.info,
+                    icon: Icons.alt_route,
+                    message: l10n.chatSideChatBanner,
+                    action: chat.parentChatId == null
+                        ? null
+                        : TextButton(
+                            onPressed: () => _openOriginalChat(chat),
+                            child: Text(l10n.chatSideChatOpenOriginal),
+                          ),
+                  ),
                 if (state.handedOffTo case final deviceName?)
                   AppBanner(
                     tone: AppTone.info,
@@ -570,6 +618,14 @@ class _ChatBodyState extends State<ChatBody> {
                                           message,
                                           l10n.chatForkTitle(forkTitle),
                                         ),
+                                      ),
+                                onSideChatMessage:
+                                    readOnly || !bloc.supportsSideChats
+                                    ? null
+                                    : (message) => _sideChatAt(
+                                        bloc,
+                                        message,
+                                        l10n.chatSideChatTitle(forkTitle),
                                       ),
                               ),
                       ),
@@ -1022,6 +1078,76 @@ class _ChatBodyState extends State<ChatBody> {
         copyPendingTasks: copyPendingTasks,
       ),
     );
+  }
+
+  /// Открывает боковую ветку от сообщения. История до этого места копируется
+  /// на сервере, основной чат не меняется; новый экран открывается поверх.
+  void _sideChatAt(ChatBloc bloc, ChatMessage message, String title) {
+    bloc.add(ChatSideChatRequested(message.id, title: title));
+  }
+
+  /// Показывает уже открытые боковые ветки чата и открывает выбранную.
+  ///
+  /// Ветки не попадают в общий список, поэтому это единственный путь к ним
+  /// из исходного чата. Список читается с сервера при каждом открытии: ветку
+  /// могли начать на другом устройстве. Чтение и сбой показывает сам диалог:
+  /// иначе пользователь принял бы обрыв связи за отсутствие веток.
+  Future<void> _openSideChats(ChatBloc bloc) async {
+    final l10n = AppLocalizations.of(context);
+    final selected = await showDialog<Chat>(
+      context: context,
+      builder: (_) => _SideChatsDialog(
+        chats: bloc.sideChats(),
+        l10n: l10n,
+        onDelete: _deleteSideChat,
+      ),
+    );
+    if (selected == null || !mounted) return;
+    openChat(context, selected.id);
+  }
+
+  /// Удаляет ветку после подтверждения.
+  ///
+  /// Возвращает true, если ветка удалена: диалог списка после этого
+  /// закрывается. Ветки не попадают в список чатов, поэтому это единственный
+  /// способ убрать ненужную, не удаляя исходный чат.
+  Future<bool> _deleteSideChat(Chat chat) async {
+    final l10n = AppLocalizations.of(context);
+    final confirmed = await ConfirmDialog.confirm(
+      context,
+      title: l10n.commonDelete,
+      message: l10n.chatsDeleteConfirm,
+      cancelLabel: l10n.commonCancel,
+      confirmLabel: l10n.commonDelete,
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return false;
+    try {
+      await context.read<ChatListCubit>().delete(chat.id);
+      if (mounted) context.read<WorkspaceChatsCubit>().closeChat(chat.id);
+      return true;
+    } on Object catch (error, stack) {
+      AppLog.root.warning('cannot delete side chat ${chat.id}', error, stack);
+      if (mounted) {
+        AppSnackBar.show(context, l10n.chatSideChatDeleteFailed);
+      }
+      return false;
+    }
+  }
+
+  /// Возвращает к исходному чату на месте ответвления.
+  ///
+  /// Ветку, открытую поверх исходного чата, достаточно закрыть: исходный экран
+  /// остался на том же сообщении. Если под веткой исходного нет (её открыли из
+  /// списка), открываем чат по id и просим ленту перейти к сообщению.
+  void _openOriginalChat(Chat chat) {
+    final parentId = chat.parentChatId;
+    if (parentId == null) return;
+    if (context.router.canPop(ignoreParentRoutes: true)) {
+      context.router.pop();
+      return;
+    }
+    openChat(context, parentId, messageId: chat.originMessageId);
   }
 
   /// Возвращает управление переданным чатом на этот экран.
@@ -1496,5 +1622,97 @@ class _TitlePlaceholder extends StatelessWidget {
         child: Text('\u00A0', style: style, maxLines: 1),
       ),
     ),
+  );
+}
+
+/// Список открытых боковых веток с состояниями загрузки, ошибки и пустоты.
+///
+/// Список читается в момент открытия окна: ветку могли начать на другом
+/// устройстве. Ошибка и пустота разные: обрыв связи не должен выглядеть как
+/// «веток нет».
+class _SideChatsDialog extends StatelessWidget {
+  const _SideChatsDialog({
+    required this.chats,
+    required this.l10n,
+    required this.onDelete,
+  });
+
+  final Future<List<Chat>> chats;
+  final AppLocalizations l10n;
+
+  /// Удаляет ветку. true — строка больше не нужна, диалог закрывается.
+  final Future<bool> Function(Chat chat) onDelete;
+
+  Future<void> _delete(BuildContext context, Chat chat) async {
+    final deleted = await onDelete(chat);
+    if (deleted && context.mounted) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(l10n.chatSideChats),
+    content: SizedBox(
+      // Ширина фиксирована, чтобы окно не прыгало при смене состояния.
+      width: 420,
+      child: FutureBuilder<List<Chat>>(
+        future: chats,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Padding(
+              padding: EdgeInsets.all(AppSpacing.lg),
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          if (snapshot.hasError) {
+            return Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Text(l10n.chatSideChatsFailed),
+            );
+          }
+          final chats = snapshot.data ?? const <Chat>[];
+          if (chats.isEmpty) {
+            return Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Text(l10n.chatSideChatsEmpty),
+            );
+          }
+          return ListView(
+            shrinkWrap: true,
+            children: [
+              for (final chat in chats)
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextButton.icon(
+                        onPressed: () => Navigator.pop(context, chat),
+                        icon: const Icon(Icons.alt_route, size: 18),
+                        label: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: Text(
+                            chat.title.isEmpty ? l10n.chatsNew : chat.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: l10n.commonDelete,
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      onPressed: () => _delete(context, chat),
+                    ),
+                  ],
+                ),
+            ],
+          );
+        },
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(l10n.commonClose),
+      ),
+    ],
   );
 }

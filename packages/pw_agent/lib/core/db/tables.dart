@@ -141,13 +141,21 @@ class Chats extends Table {
   TextColumn get title => text()();
   TextColumn get titleSource => text().withDefault(const Constant('none'))();
 
-  /// `main` или `subagent`. Скрытые чаты субагентов не попадают в список.
+  /// `main`, `subagent` или `side`. Скрытые чаты субагентов и боковые ветки
+  /// не попадают в список.
   TextColumn get kind => text().withDefault(const Constant('main'))();
 
-  /// Родительский чат для субагента и самый верхний пользовательский чат.
+  /// Родительский чат для субагента или боковой ветки и самый верхний
+  /// пользовательский чат в [rootChatId].
   TextColumn get parentChatId => text().nullable()();
   TextColumn get rootChatId => text().nullable()();
   IntColumn get depth => integer().withDefault(const Constant(0))();
+
+  /// Сообщение исходного чата, от которого открыта боковая ветка.
+  ///
+  /// Нужно только [ChatKind.side]: по нему ветка возвращает к месту, из
+  /// которого её начали. Null у обычных чатов и субагентов.
+  TextColumn get originMessageId => text().nullable()();
   TextColumn get model => text().nullable()();
 
   /// Уровень рассуждений чата. `inherit` — следовать настройке по умолчанию.

@@ -1193,6 +1193,20 @@ void main() {
     expect(columns.read<String>('dflt_value'), "''");
   });
 
+  test('v36 → v37 adds the side chat origin message', () async {
+    final db = _openAtVersion(36);
+    addTearDown(db.close);
+
+    final column = await db
+        .customSelect(
+          "SELECT name, dflt_value FROM pragma_table_info('chats') "
+          "WHERE name = 'origin_message_id'",
+        )
+        .getSingle();
+    expect(column.read<String>('name'), 'origin_message_id');
+    expect(column.read<String?>('dflt_value'), null);
+  });
+
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
     final db = _openSharedV26();
     addTearDown(db.close);

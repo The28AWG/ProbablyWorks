@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +15,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:probably_works/test_support/golden_fonts.dart';
 import 'package:probably_works/test_support/seeded_chat_bloc.dart';
+import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
@@ -1337,6 +1340,131 @@ void main() {
     },
   );
 
+  testWidgets('side chat action follows final answers only', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final start = DateTime(2026);
+    final messages = [
+      ChatMessage(
+        id: 'u0',
+        chatId: 'c',
+        seq: 1,
+        role: MessageRole.user,
+        createdAt: start,
+        text: 'Question',
+      ),
+      ChatMessage(
+        id: 'step',
+        chatId: 'c',
+        seq: 2,
+        role: MessageRole.assistant,
+        createdAt: start.add(const Duration(seconds: 1)),
+        text: 'Checking the file',
+        toolCalls: const [
+          ToolCallRef(id: 'call1', name: 'read_file', arguments: '{}'),
+        ],
+      ),
+      ChatMessage(
+        id: 'tool',
+        chatId: 'c',
+        seq: 3,
+        role: MessageRole.tool,
+        createdAt: start.add(const Duration(seconds: 2)),
+        text: 'result',
+        toolCallId: 'call1',
+      ),
+      ChatMessage(
+        id: 'a0',
+        chatId: 'c',
+        seq: 4,
+        role: MessageRole.assistant,
+        createdAt: start.add(const Duration(seconds: 3)),
+        text: 'Answer',
+      ),
+    ];
+    String? sideId;
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(
+          height: 500,
+          child: ChatTimeline(
+            state: ChatState(chatId: 'c', messages: messages),
+            onSideChatMessage: (message) => sideId = message.id,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder sideIn(String id) => find.descendant(
+      of: find.byWidgetPredicate(
+        (w) => w is ChatMessageTile && w.message.id == id,
+      ),
+      matching: find.byIcon(Icons.question_answer_outlined),
+    );
+    // Шаг инструмента не годится в точку ветки: копия закончилась бы вызовом
+    // без результата. Действие есть только у финального ответа.
+    expect(sideIn('step'), findsNothing);
+    expect(sideIn('a0'), findsOneWidget);
+    expect(sideId, isNull);
+  });
+
+  testWidgets('side chats dialog separates loading, error and content', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final pending = Completer<List<Chat>>();
+    await tester.pumpWidget(
+      _TestApp(
+        const ChatBody(),
+        bloc: SeededChatBloc(
+          _state(count: 2),
+          hub: _SideChatsHub(pending.future),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.alt_route));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    pending.completeError(StateError('offline'));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(ChatBody)));
+    // Сбой не должен выглядеть как «веток нет».
+    expect(find.text(l10n.chatSideChatsFailed), findsOneWidget);
+    expect(find.text(l10n.chatSideChatsEmpty), findsNothing);
+  });
+
+  testWidgets('side chats dialog shows branch titles', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final side = Chat(
+      id: 'side1',
+      hostId: 'local',
+      kind: ChatKind.side,
+      parentChatId: 'c',
+      originMessageId: 'a1',
+      title: 'Why this file?',
+      createdAt: DateTime(2026),
+      updatedAt: DateTime(2026),
+    );
+    await tester.pumpWidget(
+      _TestApp(
+        const ChatBody(),
+        bloc: SeededChatBloc(
+          _state(count: 2),
+          hub: _SideChatsHub(Future.value([side])),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.alt_route));
+    await tester.pumpAndSettle();
+    expect(find.text('Why this file?'), findsOneWidget);
+  });
+
   testWidgets('copy follows the closing answer of the last finished turn', (
     tester,
   ) async {
@@ -1658,4 +1786,28 @@ void main() {
       }
     }
   });
+}
+
+/// Хаб только с боковыми ветками: остальные методы в виджет-тесте не нужны.
+final class _SideChatsHub implements ChatApi, SideChatsApi {
+  _SideChatsHub(this.result);
+
+  final Future<List<Chat>> result;
+
+  @override
+  bool get supportsSideChats => true;
+
+  @override
+  Future<List<Chat>> sideChats(String chatId) => result;
+
+  @override
+  Future<Chat?> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  }) async => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('ChatApi is not available in widget tests');
 }

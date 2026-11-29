@@ -39,6 +39,7 @@ class ChatTimeline extends StatefulWidget {
     this.onEditMessage,
     this.onRegenerate,
     this.onForkMessage,
+    this.onSideChatMessage,
     this.editDraftTexts = const {},
     super.key,
   });
@@ -85,6 +86,9 @@ class ChatTimeline extends StatefulWidget {
 
   /// Форк истории до завершённого ответа. Null — действие недоступно.
   final ValueChanged<ChatMessage>? onForkMessage;
+
+  /// Боковая ветка от ответа. Null — адаптер или экран действие не поддерживает.
+  final ValueChanged<ChatMessage>? onSideChatMessage;
 
   /// Неотправленный текст правки по id сообщения. Пузырь показывает его вместо исходного и окрашен.
   final Map<String, String> editDraftTexts;
@@ -824,6 +828,16 @@ class _ChatTimelineState extends State<ChatTimeline>
                   !state.isRunning &&
                   widget.onForkMessage != null
               ? () => widget.onForkMessage!(message)
+              : null,
+          // Ветка от промежуточного шага скопировала бы вызов инструмента без
+          // результата; копия выглядела бы незавершённым ходом. Поэтому действие
+          // только у финального ответа без вызовов, как и условие форка выше.
+          onSideChat:
+              answerIds.contains(message.id) &&
+                  message.toolCalls.isEmpty &&
+                  !state.isRunning &&
+                  widget.onSideChatMessage != null
+              ? () => widget.onSideChatMessage!(message)
               : null,
           editText: widget.editDraftTexts[message.id],
         );

@@ -393,6 +393,94 @@ class AgentHub implements ChatRunStopper, SubagentHost {
     String? title,
     String? untilMessageId,
     bool copyPendingTasks = false,
+  }) => _copyChat(
+    chatId,
+    title: title,
+    untilMessageId: untilMessageId,
+    copyPendingTasks: copyPendingTasks,
+  );
+
+  /// Боковая ветка от сообщения [messageId].
+  ///
+  /// В отличие от форка ветка не занимает место в списке чатов: у неё
+  /// `kind: side`, а `parentChatId` и `originMessageId` связывают её с местом,
+  /// откуда пользователь уточняет. История до выбранного сообщения
+  /// копируется, поэтому агент видит тот же контекст, а основной чат
+  /// продолжает жить независимо.
+  ///
+  /// Задачи не переносятся: ветка — короткое уточнение, и напоминание из
+  /// основного чата не должно сработать дважды.
+  ///
+  /// Ветку нельзя начать от шага инструмента: копия закончилась бы вызовом без
+  /// результата. Такая копия считается незавершённым ходом и после перезапуска
+  /// продолжилась бы сама (см. [resumeAfterRestart]). Допустимы ответ с текстом
+  /// без вызовов, сообщение пользователя и служебные строки.
+  Future<Chat> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  }) async {
+    final source = await chats.chat(chatId);
+    if (source == null) {
+      throw ArgumentError.value(chatId, 'chatId', 'chat not found');
+    }
+    if (source.kind == ChatKind.subagent) {
+      throw ArgumentError.value(
+        chatId,
+        'chatId',
+        'side chat cannot start from a subagent',
+      );
+    }
+    final messages = await chats.messages(chatId);
+    ChatMessage? branchPoint;
+    for (final message in messages) {
+      if (message.id == messageId) {
+        branchPoint = message;
+        break;
+      }
+    }
+    if (branchPoint == null) {
+      throw ArgumentError.value(
+        messageId,
+        'messageId',
+        'message not found in this chat',
+      );
+    }
+    if (branchPoint.role == MessageRole.assistant &&
+        branchPoint.toolCalls.isNotEmpty) {
+      throw ArgumentError.value(
+        messageId,
+        'messageId',
+        'side chat cannot start from a tool step',
+      );
+    }
+    return _copyChat(
+      chatId,
+      title: title,
+      untilMessageId: messageId,
+      kind: ChatKind.side,
+      parentChatId: source.id,
+      rootChatId: source.rootChatId ?? source.id,
+      depth: source.depth + 1,
+      originMessageId: messageId,
+    );
+  }
+
+  /// Копия чата [chatId] до [untilMessageId] включительно.
+  ///
+  /// [kind], [parentChatId], [rootChatId], [depth] и [originMessageId]
+  /// описывают связь копии с источником: обычный форк остаётся главным чатом,
+  /// боковая ветка получает `side` и точку ответвления.
+  Future<Chat> _copyChat(
+    String chatId, {
+    String? title,
+    String? untilMessageId,
+    bool copyPendingTasks = false,
+    ChatKind kind = ChatKind.main,
+    String? parentChatId,
+    String? rootChatId,
+    int depth = 0,
+    String? originMessageId,
   }) async {
     final source = await chats.chat(chatId);
     if (source == null) {
@@ -437,6 +525,11 @@ class AgentHub implements ChatRunStopper, SubagentHost {
     final copy = Chat(
       id: id,
       hostId: source.hostId,
+      kind: kind,
+      parentChatId: parentChatId,
+      rootChatId: rootChatId,
+      depth: depth,
+      originMessageId: originMessageId,
       projectId: source.projectId,
       title: title?.trim().isNotEmpty == true ? title!.trim() : source.title,
       titleSource: ChatTitleSource.user,

@@ -112,6 +112,31 @@ class ChatRepository implements DraftPersistence {
     );
   }
 
+  /// Боковые ветки, начатые от сообщений чата [parentChatId].
+  ///
+  /// Список нужен шапке чата: боковые ветки не попадают в общий список, но
+  /// пользователь должен возвращаться к уже начатым, в том числе открытым с
+  /// другого устройства. Свежие сверху.
+  Future<List<Chat>> sideChats(String parentChatId) async {
+    final rows =
+        await (_db.select(_chatsTable).join([
+                leftOuterJoin(
+                  _readTable,
+                  _readTable.chatId.equalsExp(_chatsTable.id),
+                ),
+              ])
+              ..where(
+                _chatsTable.parentChatId.equals(parentChatId) &
+                    _chatsTable.kind.equals(ChatKind.side.name),
+              )
+              ..orderBy([OrderingTerm.desc(_chatsTable.updatedAt)]))
+            .get();
+    return [
+      for (final row in rows)
+        _chat(row.readTable(_chatsTable), row.readTableOrNull(_readTable)),
+    ];
+  }
+
   /// Неотправленные правки сообщений. Как [saveDraft], не трогает updatedAt.
   @override
   Future<int> saveMessageEdits(
@@ -249,6 +274,7 @@ class ChatRepository implements DraftPersistence {
           parentChatId: Value(chat.parentChatId),
           rootChatId: Value(chat.rootChatId),
           depth: Value(chat.depth),
+          originMessageId: Value(chat.originMessageId),
           model: Value(chat.model),
           reasoning: Value(chat.reasoning.name),
           policyMode: Value(chat.policyMode.name),
@@ -321,7 +347,7 @@ class ChatRepository implements DraftPersistence {
     return _chat(updated, read);
   });
 
-  /// Удаляет чат и всех его скрытых потомков-субагентов.
+  /// Удаляет чат и его скрытых потомков: субагентов и боковые ветки.
   Future<void> deleteChat(String id) async {
     final children = await (_db.select(
       _chatsTable,
@@ -1072,6 +1098,7 @@ class ChatRepository implements DraftPersistence {
     parentChatId: row.parentChatId,
     rootChatId: row.rootChatId,
     depth: row.depth,
+    originMessageId: row.originMessageId,
     projectId: row.projectId,
     title: row.title,
     titleSource: ChatTitleSource.values.byName(row.titleSource),

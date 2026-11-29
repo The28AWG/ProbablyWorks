@@ -123,6 +123,34 @@ abstract interface class DraftRefreshSource implements ChatStore {
   Future<Chat?> chatForDraft(String id);
 }
 
+/// Боковые ветки от сообщений.
+///
+/// Отдельный необязательный контракт: не каждый бэкенд (и не каждый старый
+/// клиент) умеет ветки. Экран проверяет поддержку и просто не показывает
+/// действие, если адаптер его не реализует.
+abstract interface class SideChatsApi {
+  /// Умеет ли подключённый сервер боковые ветки.
+  ///
+  /// false — старый демон без маршрутов `/side-chats`: экран не показывает
+  /// действие, а не ловит 404 после нажатия. Встроенный агент отвечает true.
+  bool get supportsSideChats;
+
+  /// Создаёт боковую ветку от сообщения [messageId] чата [chatId].
+  ///
+  /// Null — исходный чат или сообщение не найдены либо от этого сообщения
+  /// нельзя начать ветку: копия не должна заканчиваться незакрытым шагом
+  /// инструмента. Ветка копирует историю до сообщения включительно и не
+  /// меняет исходный чат.
+  Future<Chat?> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  });
+
+  /// Уже открытые ветки чата. Свежие сверху, в основной список не попадают.
+  Future<List<Chat>> sideChats(String chatId);
+}
+
 abstract interface class SettingsStore {
   Stream<String?> watch(String key);
   Future<String?> read(String key);

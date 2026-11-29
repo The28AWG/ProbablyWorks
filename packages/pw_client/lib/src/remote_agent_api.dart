@@ -63,6 +63,7 @@ class RemoteAgentApi
     implements
         AgentApi,
         ChatApi,
+        SideChatsApi,
         DataApi,
         HostsApi,
         ProjectsApi,
@@ -433,6 +434,13 @@ class RemoteAgentApi
   /// снимке handoff. Новый сервер умеет искать все открытые чаты источника;
   /// старый принял бы только один чат, поэтому перенос области скрыт.
   var _supportsWorkspace = false;
+
+  /// Поддерживает ли сервер боковые ветки от сообщения.
+  ///
+  /// Признак — поле `supportsSideChats` в рукопожатии или снимке присутствия.
+  /// Старый демон не знает маршрутов `/chats/{id}/side-chats`, поэтому действие
+  /// в шапке и у сообщений скрыто.
+  var _supportsSideChats = false;
 
   /// Последний принятый снимок handoff.
   ///
@@ -859,6 +867,7 @@ class RemoteAgentApi
     if (json['supportsControl'] == true) _supportsControl = true;
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
+    if (json['supportsSideChats'] == true) _supportsSideChats = true;
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -926,6 +935,9 @@ class RemoteAgentApi
 
   @override
   bool get supportsWorkspace => _supportsWorkspace;
+
+  @override
+  bool get supportsSideChats => _supportsSideChats;
 
   @override
   Stream<ClientHandoffEvent> get handoffEvents => _handoffChanges.stream;
@@ -1577,6 +1589,7 @@ class RemoteAgentApi
     if (json['supportsControl'] == true) _supportsControl = true;
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
+    if (json['supportsSideChats'] == true) _supportsSideChats = true;
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -1881,6 +1894,41 @@ class RemoteAgentApi
       if (error.status == 404) return null;
       rethrow;
     }
+  }
+
+  @override
+  Future<Chat?> createSideChat(
+    String chatId, {
+    required String messageId,
+    String? title,
+  }) async {
+    try {
+      final json = await _send(
+        'POST',
+        '/chats/$chatId/side-chats',
+        body: {'messageId': messageId, 'title': ?title},
+      );
+      final map = Map<String, dynamic>.from(json as Map);
+      final chat = _chat(map);
+      _trackChatState(chat.id, map);
+      return chat;
+    } on AgentApiException catch (error) {
+      if (error.status == 404) return null;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<List<Chat>> sideChats(String chatId) async {
+    final json = await _get('/chats/$chatId/side-chats');
+    final chats = <Chat>[];
+    for (final item in (json['chats'] as List? ?? const [])) {
+      final map = Map<String, dynamic>.from(item as Map);
+      final chat = _chat(map);
+      chats.add(chat);
+      _trackChatState(chat.id, map);
+    }
+    return chats;
   }
 
   @override
@@ -3046,6 +3094,7 @@ class RemoteAgentApi
     if (map['supportsControl'] == true) _supportsControl = true;
     if (map['supportsHandoff'] == true) _supportsHandoff = true;
     if (map['supportsWorkspace'] == true) _supportsWorkspace = true;
+    if (map['supportsSideChats'] == true) _supportsSideChats = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3112,6 +3161,7 @@ class RemoteAgentApi
     // отбрасываться high-water mark прошлого экземпляра.
     _supportsHandoff = false;
     _supportsWorkspace = false;
+    _supportsSideChats = false;
     _handoffSnapshot = const ClientHandoffSnapshot();
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
@@ -3977,6 +4027,7 @@ Map<String, Object?> _chatBody(Chat chat) => {
   'parentChatId': chat.parentChatId,
   'rootChatId': chat.rootChatId,
   'depth': chat.depth,
+  'originMessageId': chat.originMessageId,
   'title': chat.title,
   'titleSource': chat.titleSource.name,
   'model': chat.model,
@@ -3998,6 +4049,7 @@ Chat _chat(Map<String, dynamic> json) => Chat(
   parentChatId: json['parentChatId'] as String?,
   rootChatId: json['rootChatId'] as String?,
   depth: _int(json, 'depth'),
+  originMessageId: json['originMessageId'] as String?,
   title: '${json['title'] ?? ''}',
   titleSource: ChatTitleSource.values.byName(
     '${json['titleSource'] ?? 'none'}',

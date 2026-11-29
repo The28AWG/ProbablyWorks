@@ -32,6 +32,21 @@ void main() {
     expect(cubit.state.activeProjectId, 'p1');
   });
 
+  test('remembers a title of a chat outside the main list', () {
+    final cubit = WorkspaceChatsCubit();
+    addTearDown(cubit.close);
+    cubit
+      ..observeNavigation(
+        activeChatId: 'side1',
+        activeArea: ClientWorkspaceArea.chats,
+        activeProjectId: null,
+      )
+      ..rememberTitle('side1', 'Side chat');
+
+    expect(cubit.state.openChatTitles['side1'], 'Side chat');
+    expect(cubit.state.workspace.chats.single.title, 'Side chat');
+  });
+
   test('closing the active chat leaves the workspace without it', () {
     final cubit = WorkspaceChatsCubit();
     addTearDown(cubit.close);

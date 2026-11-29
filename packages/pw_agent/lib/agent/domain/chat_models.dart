@@ -242,8 +242,13 @@ Map<String, ChatDraft> decodeMessageEdits(String raw) {
   return result;
 }
 
-/// Роль чата: обычный пользовательский или скрытый чат субагента.
-enum ChatKind { main, subagent }
+/// Роль чата: обычный пользовательский, скрытый чат субагента или боковая
+/// ветка от сообщения.
+///
+/// [side] не попадает в основной список и не создаёт непрочитанного: это
+/// вспомогательный разговор, который пользователь открывает из сообщения и
+/// закрывает, когда получил ответ.
+enum ChatKind { main, subagent, side }
 
 class Chat {
   const Chat({
@@ -256,6 +261,7 @@ class Chat {
     this.parentChatId,
     this.rootChatId,
     this.depth = 0,
+    this.originMessageId,
     this.projectId,
     this.titleSource = ChatTitleSource.none,
     this.model,
@@ -283,16 +289,25 @@ class Chat {
   final String hostId;
   final ChatKind kind;
 
-  /// Непосредственный родитель для скрытого чата субагента.
+  /// Непосредственный родитель для скрытого чата субагента или боковой ветки.
   final String? parentChatId;
 
-  /// Самый верхний пользовательский чат. Для обычного чата null.
+  /// Самый верхний пользовательский чат. Для обычного чата null, у ветки —
+  /// чат, из которого она начата.
   final String? rootChatId;
 
-  /// Глубина вложенности субагента; у обычного чата 0.
+  /// Глубина вложенности субагента или ветки; у обычного чата 0.
   final int depth;
 
+  /// Сообщение исходного чата, от которого начата боковая ветка.
+  ///
+  /// Для [ChatKind.side] задан всегда; у остальных чатов null. По нему
+  /// интерфейс возвращает пользователя к месту, из которого открыли ветку.
+  final String? originMessageId;
+
   bool get isSubagent => kind == ChatKind.subagent;
+
+  bool get isSideChat => kind == ChatKind.side;
 
   /// Проект чата. Null, пока папка не выбрана и хост не задаёт свою:
   /// неявный домашний каталог общим проектом не становится.
@@ -359,6 +374,7 @@ class Chat {
     String? parentChatId,
     String? rootChatId,
     int? depth,
+    String? originMessageId,
     String? projectId,
     bool clearProjectId = false,
     String? title,
@@ -393,6 +409,7 @@ class Chat {
     parentChatId: parentChatId ?? this.parentChatId,
     rootChatId: rootChatId ?? this.rootChatId,
     depth: depth ?? this.depth,
+    originMessageId: originMessageId ?? this.originMessageId,
     projectId: clearProjectId ? null : (projectId ?? this.projectId),
     title: title ?? this.title,
     titleSource: titleSource ?? this.titleSource,

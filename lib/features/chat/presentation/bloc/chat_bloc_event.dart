@@ -127,6 +127,19 @@ final class ChatForkRequested extends ChatEvent {
   List<Object?> get props => [messageId, title, copyPendingTasks];
 }
 
+final class ChatSideChatRequested extends ChatEvent {
+  const ChatSideChatRequested(this.messageId, {this.title});
+
+  /// Сообщение, от которого начинается боковая ветка.
+  final String messageId;
+
+  /// Заголовок ветки. Null — сервер повторит заголовок исходного чата.
+  final String? title;
+
+  @override
+  List<Object?> get props => [messageId, title];
+}
+
 final class ChatApprovalAnswered extends ChatEvent {
   const ChatApprovalAnswered(this.requestId, this.decision);
 
