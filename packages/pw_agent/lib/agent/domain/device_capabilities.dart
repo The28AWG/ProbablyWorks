@@ -27,12 +27,15 @@ final class DeviceCapabilities {
 
   /// Возможности обычного desktop-клиента: полный diff, терминал и решения.
   ///
-  /// `readState`, `camera`, `voice` и `handoff` пока не реализованы в
-  /// интерфейсе, поэтому даже полный манифест их не обещает.
+  /// `readState`, `camera` и `voice` пока не реализованы в интерфейсе, поэтому
+  /// даже полный манифест их не обещает. Handoff чата поддерживается всеми
+  /// нашими поверхностями: баннер подтверждения и переход в чат работают и на
+  /// телефоне.
   static const desktop = DeviceCapabilities(
     diffView: true,
     terminal: true,
     approvalActions: true,
+    handoff: true,
   );
 
   /// Предел data-сообщения FCM/APNs/Web Push.
@@ -46,6 +49,7 @@ final class DeviceCapabilities {
   /// платформенный push.
   static const mobile = DeviceCapabilities(
     approvalActions: true,
+    handoff: true,
     maxPayload: _pushTransportLimit,
   );
 
@@ -55,6 +59,7 @@ final class DeviceCapabilities {
   static const web = DeviceCapabilities(
     diffView: true,
     approvalActions: true,
+    handoff: true,
     maxPayload: _pushTransportLimit,
   );
 
@@ -199,6 +204,15 @@ extension DeviceCapabilitiesFallback on DeviceCapabilities? {
 
   /// Открывать ли интерактивный терминал.
   bool get supportsTerminal => this?.terminal ?? true;
+
+  /// Принимать ли handoff чата на этом устройстве.
+  ///
+  /// В отличие от остальных возможностей, отсутствие манифеста здесь не
+  /// означает «умеет»: старый клиент не умеет показать баннер подтверждения и
+  /// молча не откроет чат. Поэтому неизвестное значение считается `false`, а
+  /// сервер отклоняет такой запрос отдельным кодом, а не оставляет его
+  /// висеть без ответа.
+  bool get supportsHandoff => this?.handoff ?? false;
 
   /// Предел payload в байтах; ноль — без заявленного предела.
   int get payloadLimit => this?.maxPayload ?? 0;

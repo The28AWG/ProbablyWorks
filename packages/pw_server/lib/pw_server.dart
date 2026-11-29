@@ -5,6 +5,7 @@ export 'src/api/api_access_log.dart';
 export 'src/api/api_rate_limiter.dart';
 export 'src/api/api_server.dart';
 export 'src/api/api_token.dart';
+export 'src/api/client_handoff.dart';
 export 'src/api/client_session.dart';
 export 'src/api/device_pairing.dart';
 export 'src/daemon/daemon.dart';

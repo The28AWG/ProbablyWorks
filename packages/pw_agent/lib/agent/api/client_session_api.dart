@@ -241,6 +241,303 @@ abstract interface class ClientSessionApi {
   Future<void> releaseControl(String deviceKey);
 }
 
+/// Режим handoff чата на другой экран.
+///
+/// `move` передаёт управление: после подтверждения писать в чат может только
+/// целевое представление, а источник показывает, что работа продолжена, и
+/// остаётся наблюдателем. `mirror` просто открывает тот же чат на другом
+/// экране, не отбирая управление.
+enum ClientHandoffMode {
+  move,
+  mirror;
+
+  /// Разбирает значение протокола. Неизвестное значение считается `move`:
+  /// старый клиент не должен случайно получить более слабый режим.
+  static ClientHandoffMode parse(Object? value) =>
+      value == 'mirror' ? ClientHandoffMode.mirror : ClientHandoffMode.move;
+
+  String get wireName => name;
+}
+
+/// Запрос «продолжить чат на этом экране», который ждёт подтверждения.
+final class ClientHandoffRequestView {
+  const ClientHandoffRequestView({
+    required this.id,
+    required this.chatId,
+    required this.chatTitle,
+    required this.fromSessionId,
+    required this.fromDeviceName,
+    required this.toSessionId,
+    required this.mode,
+    required this.createdAt,
+    required this.expiresAt,
+    this.anchorSeq,
+    this.revision = 0,
+  });
+
+  final String id;
+  final String chatId;
+
+  /// Заголовок на момент запроса. Может быть пустым у старого сервера.
+  final String chatTitle;
+
+  /// Fingerprint исходного экрана: по нему интерфейс находит устройство.
+  final String fromSessionId;
+
+  /// Понятное имя исходного устройства для баннера.
+  final String fromDeviceName;
+
+  /// Fingerprint целевого экрана.
+  final String toSessionId;
+
+  final ClientHandoffMode mode;
+
+  /// Позиция чтения в источнике. Пока протокол только переносит значение:
+  /// общий read-cursor — отдельная задача, а лента пока не запоминает
+  /// локальный якорь.
+  final int? anchorSeq;
+
+  final DateTime createdAt;
+  final DateTime expiresAt;
+
+  /// Ревизия снимка handoff. По ней клиент отбрасывает устаревшие ответы.
+  final int revision;
+}
+
+/// Принятая передача управления чатом.
+///
+/// Пока запись существует, писать в чат может только [ownerSessionId]. Все
+/// остальные представления показывают чат как наблюдение; сервер отдельно
+/// отклоняет их изменения кодом `chat_handed_off`.
+final class ClientHandoffOwnerView {
+  const ClientHandoffOwnerView({
+    required this.handoffId,
+    required this.chatId,
+    required this.ownerSessionId,
+    required this.ownerDeviceName,
+    required this.mode,
+    required this.generation,
+    required this.acceptedAt,
+    required this.ownedByCurrent,
+    this.canRelease = false,
+    this.revision = 0,
+  });
+
+  final String handoffId;
+  final String chatId;
+
+  /// Fingerprint экрана, которому принадлежит управление.
+  final String ownerSessionId;
+
+  /// Понятное имя владельца для подписи.
+  final String ownerDeviceName;
+
+  /// Режим передачи. Сейчас владение появляется только у `move`.
+  final ClientHandoffMode mode;
+
+  /// Монотонное поколение владения: новый перенос увеличивает его.
+  final int generation;
+
+  final DateTime acceptedAt;
+
+  /// Владелец — текущее представление, а не соседний экран.
+  final bool ownedByCurrent;
+
+  /// Текущее представление — участник передачи и может её снять.
+  ///
+  /// `false` у третьего экрана: он видит чат только для чтения, но отпускать
+  /// чужую передачу сервер ему не разрешит.
+  final bool canRelease;
+
+  final int revision;
+}
+
+/// Снимок handoff для одного представления.
+final class ClientHandoffSnapshot {
+  const ClientHandoffSnapshot({
+    this.pending = const [],
+    this.outgoing = const [],
+    this.active = const [],
+    this.revision = 0,
+  });
+
+  /// Входящие запросы, которые ждут решения этого экрана.
+  final List<ClientHandoffRequestView> pending;
+
+  /// Запросы, отправленные этим экраном и ещё не подтверждённые.
+  final List<ClientHandoffRequestView> outgoing;
+
+  /// Принятые передачи управления. Сюда попадают все чаты, а не только
+  /// текущий: экрану нужно знать, почему ввод в чате недоступен.
+  final List<ClientHandoffOwnerView> active;
+
+  final int revision;
+
+  /// Владелец [chatId] или `null`, если чат никому не передан.
+  ClientHandoffOwnerView? ownerOf(String chatId) {
+    for (final owner in active) {
+      if (owner.chatId == chatId) return owner;
+    }
+    return null;
+  }
+}
+
+/// Событие handoff из SSE.
+///
+/// Запрос приходит только целевому экрану, а принятие и завершение передачи
+/// — всем: так каждое окно знает, почему чат стал доступен только для чтения.
+sealed class ClientHandoffEvent {
+  const ClientHandoffEvent({required this.revision});
+
+  final int revision;
+}
+
+/// Целевому экрану предлагают продолжить чат. Требует подтверждения.
+final class ClientHandoffRequested extends ClientHandoffEvent {
+  const ClientHandoffRequested(this.request, {required super.revision});
+
+  final ClientHandoffRequestView request;
+}
+
+/// Передача принята. [byCurrentSession] — целевой экран именно этот.
+final class ClientHandoffAccepted extends ClientHandoffEvent {
+  const ClientHandoffAccepted({
+    required this.handoffId,
+    required this.chatId,
+    required this.toSessionId,
+    required this.toDeviceName,
+    required this.mode,
+    required this.generation,
+    required this.byCurrentSession,
+    this.canRelease = false,
+    required super.revision,
+  });
+
+  final String handoffId;
+  final String chatId;
+  final String toSessionId;
+  final String toDeviceName;
+  final ClientHandoffMode mode;
+  final int generation;
+  final bool byCurrentSession;
+
+  /// Текущее представление — участник передачи и может её снять.
+  final bool canRelease;
+}
+
+/// Целевой экран отклонил запрос.
+final class ClientHandoffDeclined extends ClientHandoffEvent {
+  const ClientHandoffDeclined({
+    required this.handoffId,
+    required this.chatId,
+    required super.revision,
+  });
+
+  final String handoffId;
+  final String chatId;
+}
+
+/// Запрос снят: истёк, отменён, участник отключился или чат удалён.
+final class ClientHandoffCancelled extends ClientHandoffEvent {
+  const ClientHandoffCancelled({
+    required this.handoffId,
+    required this.chatId,
+    required this.reason,
+    required super.revision,
+  });
+
+  final String handoffId;
+  final String chatId;
+
+  /// `expired`, `cancelled`, `session_gone` или `chat_deleted`.
+  final String reason;
+}
+
+/// Владение чатом снято: чат снова можно менять с любого экрана.
+final class ClientHandoffEnded extends ClientHandoffEvent {
+  const ClientHandoffEnded({
+    required this.handoffId,
+    required this.chatId,
+    required this.generation,
+    required this.reason,
+    required super.revision,
+  });
+
+  final String handoffId;
+  final String chatId;
+  final int generation;
+
+  /// `cancelled`, `session_gone` или `chat_deleted`.
+  final String reason;
+}
+
+/// Почему не удалось отправить запрос handoff.
+///
+/// Домен не знает язык интерфейса: диалог сам выбирает текст по причине.
+enum HandoffRequestProblem {
+  /// Сервер или целевой экран не умеет handoff.
+  unsupported,
+
+  /// По чату уже идёт другая передача или чат уже передан.
+  busy,
+
+  /// В черновике или правках есть нерешённый конфликт.
+  draftConflict,
+
+  /// Сервер или сеть недоступны.
+  unavailable,
+}
+
+/// Передача чата на другой экран и наблюдение за ней.
+///
+/// Отдельный интерфейс от [ClientSessionApi]: старый демон умеет присутствие,
+/// но не знает транзакции handoff. Наличие интерфейса не означает, что сервер
+/// поддерживает маршруты — это решает [supportsHandoff].
+abstract interface class ClientHandoffApi {
+  /// Умеет ли подключённый сервер передачу чата.
+  ///
+  /// false — старый демон без `/client/handoff` или встроенный агент: диалог
+  /// экранов скрывает действие, а чат продолжает работать как раньше.
+  bool get supportsHandoff;
+
+  /// События handoff: входящие запросы, принятие, отказ и завершение.
+  Stream<ClientHandoffEvent> get handoffEvents;
+
+  /// Читает снимок: входящие и исходящие запросы и принятые передачи.
+  ///
+  /// Нужен после переподключения: событие могло прийти, пока SSE был
+  /// закрыт, а баннер подтверждения не должен потеряться.
+  Future<ClientHandoffSnapshot> refreshHandoffs();
+
+  /// Просит [targetSessionId] продолжить [chatId].
+  ///
+  /// Бросает [AgentApiException] с кодом `handoff_not_supported`,
+  /// `handoff_in_progress`, `chat_handed_off` или `handoff_same_session`.
+  ///
+  /// [anchorSeq] — позиция чтения в источнике. Интерфейс пока её не передаёт:
+  /// локальный якорь ленты не запоминается, и подставлять общий курсор значило
+  /// бы обещать то, чего целевой экран не получит.
+  Future<ClientHandoffRequestView> requestHandoff(
+    String chatId, {
+    required String targetSessionId,
+    ClientHandoffMode mode = ClientHandoffMode.move,
+    int? anchorSeq,
+  });
+
+  /// Подтверждает входящий запрос. Вызывать должен целевой экран.
+  Future<void> acceptHandoff(String handoffId);
+
+  /// Отклоняет входящий запрос.
+  Future<void> declineHandoff(String handoffId);
+
+  /// Снимает запрос или уже принятую передачу.
+  ///
+  /// Бросает [AgentApiException] с кодом `handoff_unavailable`, если запись
+  /// уже снята, истекла или не принадлежит вызывающему: сервер не отвечает,
+  /// была ли она вообще.
+  Future<void> cancelHandoff(String handoffId);
+}
+
 /// Устройство из реестра агента.
 ///
 /// В отличие от [ClientSessionView], запись остаётся после закрытия всех окон

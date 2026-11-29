@@ -16,7 +16,9 @@ import 'package:probably_works/test_support/seeded_chat_bloc.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/core/domain/host.dart';
 
 class _TestApp extends StatelessWidget {
@@ -43,6 +45,41 @@ Finder _sendButtonFinder(AppLocalizations l10n) => find.ancestor(
   of: find.byTooltip(l10n.composerSend),
   matching: find.byType(IconButton),
 );
+
+/// Проверяет отступы вокруг значка внутри бейджа внимания.
+///
+/// Значок прижат к левому краю пилюли, поэтому слева отступ тоже измерим.
+/// [kind] попадает в `reason`: при падении сразу видно, какой бейдж поехал.
+void _expectBadgeIconPadding(WidgetTester tester, String kind, IconData icon) {
+  final glyph = find.byIcon(icon);
+  expect(glyph, findsOneWidget, reason: '$kind: значок не найден');
+  final iconRect = tester.getRect(glyph);
+  final badgeRect = tester.getRect(
+    find.ancestor(of: glyph, matching: find.byType(TextButton)),
+  );
+
+  expect(iconRect.height, 16, reason: '$kind: размер значка');
+  expect(
+    badgeRect.height,
+    iconRect.height + AppSpacing.sm * 2,
+    reason: '$kind: высота пилюли = значок + два отступа',
+  );
+  expect(
+    iconRect.top - badgeRect.top,
+    AppSpacing.sm,
+    reason: '$kind: отступ сверху',
+  );
+  expect(
+    badgeRect.bottom - iconRect.bottom,
+    AppSpacing.sm,
+    reason: '$kind: отступ снизу',
+  );
+  expect(
+    iconRect.left - badgeRect.left,
+    AppSpacing.md,
+    reason: '$kind: отступ слева',
+  );
+}
 
 ChatMessage _msg(int i) => ChatMessage(
   id: 'm$i',
@@ -807,6 +844,251 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ChatComposer), findsNothing);
+  });
+
+  testWidgets(
+    'a handed off chat is read-only and explains where it continues',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1000, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final bloc = SeededChatBloc(
+        _state(count: 2).copyWith(handedOffTo: 'iPhone'),
+      );
+      addTearDown(bloc.close);
+      await tester.pumpWidget(_TestApp(const ChatBody(), bloc: bloc));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Chat continued on iPhone. Input is available there.'),
+        findsOneWidget,
+      );
+      // Композер скрыт: сервер всё равно отклонит запись, а показывать поле,
+      // которое не отправит текст, нечестно по отношению к пользователю.
+      expect(find.byType(ChatComposer), findsNothing);
+      // Без id передачи вернуть управление нельзя: снимок старого сервера
+      // такого поля не знает.
+      expect(find.text('Continue here'), findsNothing);
+    },
+  );
+
+  testWidgets('a handed off chat offers to take control back', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1000, 760));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bloc = SeededChatBloc(
+      _state(count: 2)
+          .copyWith(handedOffTo: 'iPhone', handedOffHandoffId: 'h1'),
+    );
+    addTearDown(bloc.close);
+    await tester.pumpWidget(_TestApp(const ChatBody(), bloc: bloc));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Continue here'), findsOneWidget);
+  });
+
+  testWidgets('a handed off chat folds its cards into attention badges', (
+    tester,
+  ) async {
+    final state = _state(
+      running: true,
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+        ),
+      ],
+    ).copyWith(handedOffTo: 'iPhone');
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    // Наблюдателю чат важнее карточек: входящий запрос виден как бейдж
+    // внимания, а не как развёрнутая карточка.
+    expect(find.text(l10n.approvalTitle), findsNothing);
+    expect(find.text('1'), findsOneWidget);
+    // Точные отступы вокруг значка внутри пилюли, а не «примерно столько».
+    _expectBadgeIconPadding(tester, 'подтверждение', Icons.lock_clock_outlined);
+
+    // Решение принимает владелец: кнопки на источнике недоступны. Отказ —
+    // исключение: остановить опасное действие можно с любого экрана.
+    await tester.tap(find.byIcon(Icons.lock_clock_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.approvalTitle), findsOneWidget);
+    for (final label in [
+      l10n.approvalApprove,
+      l10n.approvalAllowTurn,
+      l10n.approvalAllowChat,
+    ]) {
+      final button = tester.widget<ButtonStyleButton>(
+        find.ancestor(
+          of: find.text(label),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is ButtonStyleButton,
+          ),
+        ),
+      );
+      expect(button.onPressed, isNull, reason: label);
+    }
+    final deny = tester.widget<ButtonStyleButton>(
+      find.ancestor(
+        of: find.text(l10n.approvalDeny),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is ButtonStyleButton,
+        ),
+      ),
+    );
+    expect(deny.onPressed, isNotNull, reason: l10n.approvalDeny);
+
+    // Обратно в бейджи: чат снова занимает высоту.
+    await tester.tap(find.text(l10n.chatDockCollapse));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.chatDockCollapse), findsNothing);
+    expect(find.byIcon(Icons.keyboard_arrow_up), findsOneWidget);
+  });
+
+  testWidgets('an owner keeps attention cards expanded', (tester) async {
+    final state = _state(
+      running: true,
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    // Сворачивать нечего: владелец и так должен видеть ожидающее решение.
+    expect(find.text(l10n.approvalTitle), findsOneWidget);
+    expect(find.text(l10n.chatDockCollapse), findsNothing);
+  });
+
+  testWidgets('every attention badge keeps the same air around its icon', (
+    tester,
+  ) async {
+    // Все четыре бейджа сразу: подтверждение, вопрос, выбор по файлам и
+    // очередь. Отступы считаются от значка, а не от текста, поэтому проверяются
+    // для каждого вида отдельно.
+    final state =
+        _state(
+          running: true,
+          approvals: const [
+            ApprovalRequest(
+              id: 'ap1',
+              chatId: 'c',
+              toolName: 'run_command',
+              summary: 'rm -rf build',
+              reason: 'Needs confirmation.',
+            ),
+          ],
+        ).copyWith(
+          handedOffTo: 'iPhone',
+          questions: const [
+            UserQuestion(id: 'q1', chatId: 'c', text: 'continue?'),
+          ],
+          editFileChanges: const [
+            EditFileChangesRequest(
+              id: 'e1',
+              chatId: 'c',
+              files: [],
+              shellMayHaveChangedFiles: false,
+            ),
+          ],
+          queue: [QueuedPrompt.user('later')],
+        );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Четыре вида внимания одновременно: подтверждение, вопрос, файлы, очередь.
+    expect(find.byType(TextButton), findsNWidgets(4));
+    _expectBadgeIconPadding(tester, 'подтверждение', Icons.lock_clock_outlined);
+    _expectBadgeIconPadding(tester, 'вопрос', Icons.help_outline);
+    _expectBadgeIconPadding(tester, 'файлы', Icons.edit_note_outlined);
+    _expectBadgeIconPadding(tester, 'очередь', Icons.queue_outlined);
+  });
+
+  testWidgets('a new card in a folded dock only raises the badge count', (
+    tester,
+  ) async {
+    const first = ApprovalRequest(
+      id: 'ap1',
+      chatId: 'c',
+      toolName: 'run_command',
+      summary: 'rm -rf build',
+      reason: 'Needs confirmation.',
+    );
+    const second = ApprovalRequest(
+      id: 'ap2',
+      chatId: 'c',
+      toolName: 'write_file',
+      summary: 'notes.txt',
+      reason: 'Needs confirmation.',
+    );
+    final bloc = SeededChatBloc(
+      _state(
+        running: true,
+        approvals: const [first],
+      ).copyWith(handedOffTo: 'iPhone'),
+    );
+    addTearDown(bloc.close);
+    Widget dock(List<ApprovalRequest> approvals) => _TestApp(
+      SizedBox(
+        height: 500,
+        child: ChatAttentionDock(
+          state: _state(
+            running: true,
+            approvals: approvals,
+          ).copyWith(handedOffTo: 'iPhone'),
+        ),
+      ),
+      bloc: bloc,
+    );
+
+    await tester.pumpWidget(dock(const [first]));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+    expect(find.text('1'), findsOneWidget);
+
+    // Второй запрос приходит, пока наблюдатель смотрит чат: он не разворачивает
+    // карточки, а только увеличивает счётчик внимания.
+    await tester.pumpWidget(dock(const [first, second]));
+    await tester.pumpAndSettle();
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text(l10n.approvalTitle), findsNothing);
   });
 
   testWidgets('control chip keeps a long device name inside the header', (

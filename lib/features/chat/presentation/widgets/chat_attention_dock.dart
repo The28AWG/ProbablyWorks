@@ -19,7 +19,12 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 /// Подтверждения и вопросы живут здесь, а не в ленте: при прокрутке вверх агент не может
 /// ждать ответа незаметно. Док пуст, когда решений не нужно, и не занимает место. Карточки
 /// появляются, уходят и сдвигают соседей плавно: см. [_DockList].
-class ChatAttentionDock extends StatelessWidget {
+///
+/// Наблюдатель переданного чата может свернуть карточки в маленькие бейджи
+/// внимания: решения принимает другой экран, а чату нужна вся высота. Новые
+/// карточки в свёрнутом виде только увеличивают счётчик. Владельцу сворачивать
+/// нечего — он и так должен видеть ожидающие решения.
+class ChatAttentionDock extends StatefulWidget {
   const ChatAttentionDock({required this.state, this.runtime, super.key});
 
   final ChatState state;
@@ -29,33 +34,84 @@ class ChatAttentionDock extends StatelessWidget {
   final ModelRuntimeSource? runtime;
 
   @override
+  State<ChatAttentionDock> createState() => _ChatAttentionDockState();
+}
+
+class _ChatAttentionDockState extends State<ChatAttentionDock> {
+  /// Свёрнут ли док. Значение действует только у наблюдателя: у владельца
+  /// карточки всегда развёрнуты.
+  var _collapsed = true;
+
+  @override
+  void didUpdateWidget(covariant ChatAttentionDock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.state.handedOff == oldWidget.state.handedOff) return;
+    // Передача только что пришла: чат отдаём странице, карточки — в бейджи.
+    // Управление вернулось: у владельца док снова развёрнут.
+    _collapsed = widget.state.handedOff;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final source = runtime;
-    if (source == null) return _DockBody(state: state);
+    final handedOff = widget.state.handedOff;
+    final collapsed = handedOff && _collapsed;
+    final source = widget.runtime;
+    if (source == null) {
+      return _DockBody(
+        state: widget.state,
+        collapsed: collapsed,
+        onToggle: handedOff ? _toggle : null,
+      );
+    }
     return ModelRuntimeBuilder(
       source: source,
-      builder: (context, runtime) => _DockBody(state: state, runtime: runtime),
+      builder: (context, runtime) => _DockBody(
+        state: widget.state,
+        runtime: runtime,
+        collapsed: collapsed,
+        onToggle: handedOff ? _toggle : null,
+      ),
     );
   }
+
+  void _toggle() => setState(() => _collapsed = !_collapsed);
 }
 
 /// Содержимое дока. Вынесено в отдельный виджет, чтобы runtime можно было
 /// подписать точечно и не перестраивать ленту чата.
 class _DockBody extends StatelessWidget {
-  const _DockBody({required this.state, this.runtime});
+  const _DockBody({
+    required this.state,
+    this.runtime,
+    this.collapsed = false,
+    this.onToggle,
+  });
 
   final ChatState state;
   final ModelRuntimeState? runtime;
+
+  /// Карточки свёрнуты в бейджи: список карточек не строится.
+  final bool collapsed;
+
+  /// Переключение свёрнутого вида. Null — сворачивать нечего (владелец).
+  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final model = runtime?.modelOf(state.effectiveModelId);
+    // Чат передан другому экрану: карточки видны, но их решения меняют общий
+    // чат, поэтому действия заблокированы. Сервер отклоняет их кодом
+    // `chat_handed_off`, но показывать нажимаемую кнопку, которая не сработает,
+    // нечестно по отношению к пользователю. Исключение — отказ: остановка
+    // разрешена любому экрану, который показывает карточку.
+    final readOnly = state.handedOff;
     // Массовое подтверждение не должно включать карточки, которые сервер
     // всё равно отклонит: без доверия или без возможности показать действия.
     final approvable = [
       for (final approval in state.approvals)
-        if (state.capabilities.approvalActions &&
+        if (!readOnly &&
+            state.capabilities.approvalActions &&
             !approval.requiresTrustedDevice)
           approval,
     ];
@@ -66,7 +122,9 @@ class _DockBody extends StatelessWidget {
         (model?.startedAt == null ||
             DateTime.now().toUtc().difference(model!.startedAt!) >
                 const Duration(seconds: 1));
-    final items = <_DockItem>[
+    // Предупреждения и ошибки остаются на месте даже в свёрнутом виде: это не
+    // решения, а состояние, о котором наблюдатель должен знать сразу.
+    final banners = <_DockItem>[
       if (showLoad && model != null)
         _DockItem(
           'model-loading',
@@ -104,16 +162,20 @@ class _DockBody extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextButton(
-                  onPressed: () => context.read<ChatBloc>().add(
-                    const ChatDraftConflictAcceptRemote(),
-                  ),
+                  onPressed: readOnly
+                      ? null
+                      : () => context.read<ChatBloc>().add(
+                          const ChatDraftConflictAcceptRemote(),
+                        ),
                   child: Text(l10n.chatConflictAccept),
                 ),
                 const SizedBox(width: AppSpacing.xs),
                 FilledButton(
-                  onPressed: () => context.read<ChatBloc>().add(
-                    const ChatDraftConflictKeepLocal(),
-                  ),
+                  onPressed: readOnly
+                      ? null
+                      : () => context.read<ChatBloc>().add(
+                          const ChatDraftConflictKeepLocal(),
+                        ),
                   child: Text(l10n.chatConflictKeep),
                 ),
               ],
@@ -176,8 +238,9 @@ class _DockBody extends StatelessWidget {
             icon: Icons.pause_circle_outline,
             tone: AppTone.warning,
             action: FilledButton(
-              onPressed: () =>
-                  context.read<ChatBloc>().add(const ChatContinued()),
+              onPressed: readOnly
+                  ? null
+                  : () => context.read<ChatBloc>().add(const ChatContinued()),
               child: Text(l10n.stepLimitContinue),
             ),
           ),
@@ -190,8 +253,9 @@ class _DockBody extends StatelessWidget {
             icon: Icons.hourglass_bottom,
             tone: AppTone.warning,
             action: FilledButton(
-              onPressed: () =>
-                  context.read<ChatBloc>().add(const ChatContinued()),
+              onPressed: readOnly
+                  ? null
+                  : () => context.read<ChatBloc>().add(const ChatContinued()),
               child: Text(l10n.stepLimitContinue),
             ),
           ),
@@ -204,12 +268,16 @@ class _DockBody extends StatelessWidget {
             icon: Icons.repeat,
             tone: AppTone.warning,
             action: FilledButton(
-              onPressed: () =>
-                  context.read<ChatBloc>().add(const ChatContinued()),
+              onPressed: readOnly
+                  ? null
+                  : () => context.read<ChatBloc>().add(const ChatContinued()),
               child: Text(l10n.stepLimitContinue),
             ),
           ),
         ),
+    ];
+    // Решения и очередь: в свёрнутом виде их заменяет полоса бейджей.
+    final cards = <_DockItem>[
       // Массовое подтверждение скрыто там, где устройство не показывает
       // действия или не может подтвердить опасную карточку: иначе кнопка
       // вела бы к отказу сервера.
@@ -221,7 +289,9 @@ class _DockBody extends StatelessWidget {
             icon: Icons.lock_clock_outlined,
             tone: AppTone.waiting,
             action: FilledButton(
-              onPressed: () => _approveAll(context, approvable),
+              onPressed: readOnly
+                  ? null
+                  : () => _approveAll(context, approvable),
               child: Text(l10n.approvalAllowAllOnce),
             ),
           ),
@@ -229,23 +299,65 @@ class _DockBody extends StatelessWidget {
       for (final approval in state.approvals)
         _DockItem(
           'approval:${approval.id}',
-          _ApprovalCard(request: approval, capabilities: state.capabilities),
+          _ApprovalCard(
+            request: approval,
+            capabilities: state.capabilities,
+            readOnly: readOnly,
+          ),
         ),
       for (final question in state.questions)
-        _DockItem('question:${question.id}', _QuestionCard(question: question)),
+        _DockItem(
+          'question:${question.id}',
+          _QuestionCard(question: question, readOnly: readOnly),
+        ),
       for (final request in state.editFileChanges)
         _DockItem(
           'edit-files:${request.id}',
-          _EditFileChangesCard(request: request),
+          _EditFileChangesCard(request: request, readOnly: readOnly),
         ),
       if (state.queue.isNotEmpty)
-        _DockItem('queue', _QueueCard(items: state.queue)),
+        _DockItem('queue', _QueueCard(items: state.queue, readOnly: readOnly)),
     ];
+    final items = [...banners, if (!collapsed) ...cards];
+    final toggle = onToggle;
+    // Полоса бейджей живёт только у наблюдателя: у владельца сворачивать
+    // нечего, и карточки должны быть развёрнуты.
+    final strip = collapsed && cards.isNotEmpty && toggle != null
+        ? _CollapsedDock(
+            approvals: state.approvals.length,
+            questions: state.questions.length,
+            fileChanges: state.editFileChanges.length,
+            queue: state.queue.length,
+            onExpand: toggle,
+          )
+        : null;
+    // Док не размонтируем при пустом списке: `_DockList` сам анимирует уход
+    // последней карточки, а пустой занимает нулевую высоту.
     return ChatColumn.fixed(
       context,
-      ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 320),
-        child: SingleChildScrollView(child: _DockList(items: items)),
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Сворачивать есть что только при карточках: без них кнопка не
+          // нужна, а предупреждения остаются на месте.
+          if (toggle != null && !collapsed && cards.isNotEmpty)
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton.icon(
+                onPressed: toggle,
+                icon: const Icon(Icons.keyboard_arrow_down, size: 18),
+                label: Text(l10n.chatDockCollapse),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: SingleChildScrollView(child: _DockList(items: items)),
+          ),
+          ?strip,
+        ],
       ),
     );
   }
@@ -259,6 +371,154 @@ class _DockBody extends StatelessWidget {
         ChatApprovalAnswered(approval.id, const ApprovalDecision.allowOnce()),
       );
     }
+  }
+}
+
+/// Свёрнутый вид дока: маленькие бейджи внимания вместо карточек.
+///
+/// Наблюдателю решения недоступны, а место нужно чату. Бейджи держат счётчик
+/// каждого вида ожидания, чтобы о новом запросе было видно сразу.
+class _CollapsedDock extends StatelessWidget {
+  const _CollapsedDock({
+    required this.approvals,
+    required this.questions,
+    required this.fileChanges,
+    required this.queue,
+    required this.onExpand,
+  });
+
+  final int approvals;
+  final int questions;
+  final int fileChanges;
+  final int queue;
+
+  /// Показать карточки снова.
+  final VoidCallback onExpand;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final badges = <Widget>[
+      if (approvals > 0)
+        _AttentionBadge(
+          icon: Icons.lock_clock_outlined,
+          count: approvals,
+          tone: AppTone.waiting,
+          tooltip: l10n.chatDockApprovals,
+          onPressed: onExpand,
+        ),
+      if (questions > 0)
+        _AttentionBadge(
+          icon: Icons.help_outline,
+          count: questions,
+          tone: AppTone.waiting,
+          tooltip: l10n.chatDockQuestions,
+          onPressed: onExpand,
+        ),
+      if (fileChanges > 0)
+        _AttentionBadge(
+          icon: Icons.edit_note_outlined,
+          count: fileChanges,
+          tone: AppTone.waiting,
+          tooltip: l10n.chatDockFiles,
+          onPressed: onExpand,
+        ),
+      if (queue > 0)
+        _AttentionBadge(
+          icon: Icons.queue_outlined,
+          count: queue,
+          tone: AppTone.info,
+          tooltip: l10n.chatDockQueue,
+          onPressed: onExpand,
+        ),
+    ];
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(bottom: AppSpacing.sm),
+      child: Row(
+        children: [
+          Expanded(
+            child: Wrap(
+              // Бейджи крупнее подписей метаданных: между ними нужен воздух.
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: badges,
+            ),
+          ),
+          IconButton(
+            tooltip: l10n.chatDockExpand,
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.keyboard_arrow_up, size: 18),
+            onPressed: onExpand,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Бейдж ожидания: значок внимания и число карточек этого вида.
+class _AttentionBadge extends StatelessWidget {
+  const _AttentionBadge({
+    required this.icon,
+    required this.count,
+    required this.tone,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  /// Размер значка. От него считается воздух вокруг.
+  static const _iconSize = 16.0;
+
+  /// Высота пилюли: значок 16 и по 8 отступа сверху и снизу.
+  static const _minHeight = _iconSize + AppSpacing.sm * 2;
+
+  final IconData icon;
+  final int count;
+  final AppTone tone;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = toneColors(context, tone);
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          foregroundColor: colors.foreground,
+          backgroundColor: colors.background,
+          // Без compact: плотность вычитает отступы из кнопки, и значок
+          // упирался бы в края пилюли. Размер задают padding и minimumSize.
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // Высота фиксирована, чтобы значок всегда стоял с воздухом вокруг
+          // даже если тема или плотность поменяют отступы кнопки.
+          minimumSize: const Size(0, _minHeight),
+          // Бейджу нужен воздух вокруг значка, а не вокруг подписи: отступы
+          // сверху и снизу делают пилюлю читаемой как отдельный элемент.
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.sm,
+          ),
+          shape: RoundedRectangleBorder(borderRadius: AppRadius.smAll),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: _iconSize, color: colors.foreground),
+            const SizedBox(width: AppSpacing.xs),
+            Text(
+              '$count',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: colors.foreground,
+                height: 1.2,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -391,13 +651,21 @@ class _DockEntry {
 }
 
 class _ApprovalCard extends StatelessWidget {
-  const _ApprovalCard({required this.request, required this.capabilities});
+  const _ApprovalCard({
+    required this.request,
+    required this.capabilities,
+    required this.readOnly,
+  });
 
   final ApprovalRequest request;
 
   /// Возможности текущего устройства: какие поверхности карточка может
   /// показать. Решение всё равно проверяется сервером.
   final DeviceCapabilities capabilities;
+
+  /// Чат передан другому экрану: подтверждение отправляет владелец. Отказ
+  /// остаётся доступен — остановить опасное действие можно с любого экрана.
+  final bool readOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -419,37 +687,45 @@ class _ApprovalCard extends StatelessWidget {
       actions: [
         if (canShowActions)
           TextButton(
+            // Отказ — остановка, а не изменение: он не зависит от владельца
+            // чата и работает с любого экрана, как и на сервере.
             onPressed: () => _deny(context, bloc, request),
             child: Text(l10n.approvalDeny),
           ),
         if (canDecide) ...[
           if (request.grantable) ...[
             TextButton(
-              onPressed: () => bloc.add(
-                ChatApprovalAnswered(
-                  request.id,
-                  const ApprovalDecision.allowTurn(),
-                ),
-              ),
+              onPressed: readOnly
+                  ? null
+                  : () => bloc.add(
+                      ChatApprovalAnswered(
+                        request.id,
+                        const ApprovalDecision.allowTurn(),
+                      ),
+                    ),
               child: Text(l10n.approvalAllowTurn),
             ),
             TextButton(
-              onPressed: () => bloc.add(
-                ChatApprovalAnswered(
-                  request.id,
-                  const ApprovalDecision.allowChat(),
-                ),
-              ),
+              onPressed: readOnly
+                  ? null
+                  : () => bloc.add(
+                      ChatApprovalAnswered(
+                        request.id,
+                        const ApprovalDecision.allowChat(),
+                      ),
+                    ),
               child: Text(l10n.approvalAllowChat),
             ),
           ],
           FilledButton(
-            onPressed: () => bloc.add(
-              ChatApprovalAnswered(
-                request.id,
-                const ApprovalDecision.allowOnce(),
-              ),
-            ),
+            onPressed: readOnly
+                ? null
+                : () => bloc.add(
+                    ChatApprovalAnswered(
+                      request.id,
+                      const ApprovalDecision.allowOnce(),
+                    ),
+                  ),
             child: Text(l10n.approvalApprove),
           ),
         ],
@@ -516,9 +792,13 @@ String _editFileKindLabel(AppLocalizations l10n, TurnFileKind kind) =>
     };
 
 class _EditFileChangesCard extends StatelessWidget {
-  const _EditFileChangesCard({required this.request});
+  const _EditFileChangesCard({required this.request, required this.readOnly});
 
   final EditFileChangesRequest request;
+
+  /// Чат передан другому экрану: выбор меняет общий чат, поэтому действия
+  /// заблокированы до возврата управления.
+  final bool readOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -542,41 +822,49 @@ class _EditFileChangesCard extends StatelessWidget {
       tone: AppTone.warning,
       actions: [
         TextButton(
-          onPressed: () => bloc.add(
-            ChatEditFileChangesAnswered(
-              request.id,
-              EditFileChangesChoice.cancel,
-            ),
-          ),
+          onPressed: readOnly
+              ? null
+              : () => bloc.add(
+                  ChatEditFileChangesAnswered(
+                    request.id,
+                    EditFileChangesChoice.cancel,
+                  ),
+                ),
           child: Text(l10n.commonCancel),
         ),
         if (hasFiles) ...[
           TextButton(
-            onPressed: () => bloc.add(
-              ChatEditFileChangesAnswered(
-                request.id,
-                EditFileChangesChoice.continueWithoutRollback,
-              ),
-            ),
+            onPressed: readOnly
+                ? null
+                : () => bloc.add(
+                    ChatEditFileChangesAnswered(
+                      request.id,
+                      EditFileChangesChoice.continueWithoutRollback,
+                    ),
+                  ),
             child: Text(l10n.editFileChangesKeep),
           ),
           FilledButton(
-            onPressed: () => bloc.add(
-              ChatEditFileChangesAnswered(
-                request.id,
-                EditFileChangesChoice.rollbackAndContinue,
-              ),
-            ),
+            onPressed: readOnly
+                ? null
+                : () => bloc.add(
+                    ChatEditFileChangesAnswered(
+                      request.id,
+                      EditFileChangesChoice.rollbackAndContinue,
+                    ),
+                  ),
             child: Text(l10n.editFileChangesRestore),
           ),
         ] else
           FilledButton(
-            onPressed: () => bloc.add(
-              ChatEditFileChangesAnswered(
-                request.id,
-                EditFileChangesChoice.continueWithoutRollback,
-              ),
-            ),
+            onPressed: readOnly
+                ? null
+                : () => bloc.add(
+                    ChatEditFileChangesAnswered(
+                      request.id,
+                      EditFileChangesChoice.continueWithoutRollback,
+                    ),
+                  ),
             child: Text(l10n.historyRewindTasksContinue),
           ),
       ],
@@ -610,9 +898,13 @@ class _EditFileChangesCard extends StatelessWidget {
 }
 
 class _QuestionCard extends StatefulWidget {
-  const _QuestionCard({required this.question});
+  const _QuestionCard({required this.question, required this.readOnly});
 
   final UserQuestion question;
+
+  /// Чат передан другому экрану: ответ продолжит ход на владельце, поэтому
+  /// поле и кнопка недоступны.
+  final bool readOnly;
 
   @override
   State<_QuestionCard> createState() => _QuestionCardState();
@@ -630,12 +922,16 @@ class _QuestionCardState extends State<_QuestionCard> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final readOnly = widget.readOnly;
     return ActionCard(
       title: l10n.questionTitle,
       icon: Icons.help_outline,
       tone: AppTone.waiting,
       actions: [
-        FilledButton(onPressed: _submit, child: Text(l10n.questionSubmit)),
+        FilledButton(
+          onPressed: readOnly ? null : _submit,
+          child: Text(l10n.questionSubmit),
+        ),
       ],
       children: [
         Text(
@@ -645,7 +941,8 @@ class _QuestionCardState extends State<_QuestionCard> {
         AppTextField(
           controller: _answer,
           hint: l10n.questionAnswerHint,
-          autofocus: true,
+          autofocus: !readOnly,
+          enabled: !readOnly,
           onSubmitted: (_) => _submit(),
         ),
       ],
@@ -653,6 +950,7 @@ class _QuestionCardState extends State<_QuestionCard> {
   }
 
   void _submit() {
+    if (widget.readOnly) return;
     final text = _answer.text.trim();
     if (text.isEmpty) return;
     context.read<ChatBloc>().add(
@@ -662,9 +960,12 @@ class _QuestionCardState extends State<_QuestionCard> {
 }
 
 class _QueueCard extends StatelessWidget {
-  const _QueueCard({required this.items});
+  const _QueueCard({required this.items, required this.readOnly});
 
   final List<QueuedPrompt> items;
+
+  /// Чат передан другому экрану: очередь видна, но менять её отсюда нельзя.
+  final bool readOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -690,19 +991,25 @@ class _QueueCard extends StatelessWidget {
                 tooltip: l10n.queueSendNow,
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.bolt, size: 18),
-                onPressed: () => bloc.add(ChatQueueSendNow(items[i].id)),
+                onPressed: readOnly
+                    ? null
+                    : () => bloc.add(ChatQueueSendNow(items[i].id)),
               ),
               IconButton(
                 tooltip: l10n.queueEdit,
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.edit_outlined, size: 18),
-                onPressed: () => bloc.add(ChatQueueEdited(items[i].id)),
+                onPressed: readOnly
+                    ? null
+                    : () => bloc.add(ChatQueueEdited(items[i].id)),
               ),
               IconButton(
                 tooltip: l10n.queueRemove,
                 visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.close, size: 18),
-                onPressed: () => bloc.add(ChatQueueRemoved(items[i].id)),
+                onPressed: readOnly
+                    ? null
+                    : () => bloc.add(ChatQueueRemoved(items[i].id)),
               ),
             ],
           ),

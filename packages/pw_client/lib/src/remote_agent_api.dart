@@ -77,6 +77,7 @@ class RemoteAgentApi
         StateEventsApi,
         ClientSessionApi,
         ClientDevicesApi,
+        ClientHandoffApi,
         DeviceTrustApi,
         DevicePushApi,
         AttentionApi,
@@ -380,6 +381,21 @@ class RemoteAgentApi
   /// Старый демон его не присылает, поэтому действие «Взять управление»
   /// скрыто, а вычисленный `attention` продолжает работать как раньше.
   var _supportsControl = false;
+
+  /// Поддерживает ли сервер передачу чата на другой экран.
+  ///
+  /// Признак — поле `supportsHandoff` в рукопожатии или снимке handoff.
+  /// Старый демон не знает маршрутов `/client/handoff`, поэтому действие в
+  /// списке экранов скрыто.
+  var _supportsHandoff = false;
+
+  /// Последний принятый снимок handoff.
+  ///
+  /// События обновляют его инкрементально, а `refreshHandoffs` заменяет
+  /// целиком: после обрыва SSE часть запросов могла не дойти.
+  ClientHandoffSnapshot _handoffSnapshot = const ClientHandoffSnapshot();
+
+  final _handoffChanges = StreamController<ClientHandoffEvent>.broadcast();
 
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
@@ -792,6 +808,7 @@ class RemoteAgentApi
     final sessions = _clientSessionsFrom(json);
     if (sequence != _clientSessionsRefreshSequence) return _clientSessions;
     if (json['supportsControl'] == true) _supportsControl = true;
+    if (json['supportsHandoff'] == true) _supportsHandoff = true;
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -853,6 +870,149 @@ class RemoteAgentApi
     _supportsControl = true;
     await _refreshClientSessionsQuietly();
   }
+
+  @override
+  bool get supportsHandoff => _supportsHandoff;
+
+  @override
+  Stream<ClientHandoffEvent> get handoffEvents => _handoffChanges.stream;
+
+  /// Читает снимок handoff.
+  ///
+  /// Старый демон отвечает 404/501: признак поддержки снимается, действие в
+  /// интерфейсе скрывается, а остальная синхронизация продолжает работать.
+  @override
+  Future<ClientHandoffSnapshot> refreshHandoffs() async {
+    try {
+      final json = await _get('/client/handoffs');
+      _supportsHandoff = json['supportsHandoff'] == true;
+      final snapshot = _handoffSnapshotFrom(json);
+      // Снимок заменяет локальное состояние целиком: события могли не дойти,
+      // пока SSE был закрыт, и частичное слияние оставило бы фантомный запрос.
+      _handoffSnapshot = snapshot;
+      return snapshot;
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsHandoff = false;
+      rethrow;
+    }
+  }
+
+  /// Просит целевой экран продолжить чат.
+  ///
+  /// Ответ приходит до подтверждения: это ещё не передача, а запрос. Событие
+  /// `handoffAccepted`/`handoffDeclined` придёт по SSE.
+  @override
+  Future<ClientHandoffRequestView> requestHandoff(
+    String chatId, {
+    required String targetSessionId,
+    ClientHandoffMode mode = ClientHandoffMode.move,
+    int? anchorSeq,
+  }) async {
+    try {
+      final json = await _send(
+        'POST',
+        '/client/handoff',
+        body: {
+          'chatId': chatId,
+          'targetSession': targetSessionId,
+          'mode': mode.wireName,
+          'anchorSeq': ?anchorSeq,
+        },
+      );
+      _supportsHandoff = true;
+      return _handoffRequestFrom(_asMap(json));
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsHandoff = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> acceptHandoff(String handoffId) async {
+    await _send(
+      'POST',
+      '/client/handoff/${Uri.encodeComponent(handoffId)}/accept',
+    );
+    await _refreshHandoffsQuietly();
+  }
+
+  @override
+  Future<void> declineHandoff(String handoffId) async {
+    await _send(
+      'POST',
+      '/client/handoff/${Uri.encodeComponent(handoffId)}/decline',
+    );
+    await _refreshHandoffsQuietly();
+  }
+
+  @override
+  Future<void> cancelHandoff(String handoffId) async {
+    // Снимок после отмены читает вызывающий: ему нужно знать, свободен ли чат
+    // на самом деле, а второй запрос здесь был бы лишним.
+    await _send('DELETE', '/client/handoff/${Uri.encodeComponent(handoffId)}');
+  }
+
+  Future<void> _refreshHandoffsQuietly() async {
+    try {
+      await refreshHandoffs();
+    } on Object {
+      // Следующее событие или переподключение повторит попытку.
+    }
+  }
+
+  /// Событие handoff из SSE обновляет снимок и рассылается подписчикам.
+  void _applyHandoffEvent(ClientHandoffEvent event) {
+    if (event.revision < _handoffSnapshot.revision) return;
+    final pending = [..._handoffSnapshot.pending];
+    final outgoing = [..._handoffSnapshot.outgoing];
+    final active = [..._handoffSnapshot.active];
+    switch (event) {
+      case ClientHandoffRequested():
+        pending
+          ..removeWhere((item) => item.id == event.request.id)
+          ..add(event.request);
+      case ClientHandoffAccepted():
+        final index = pending.indexWhere((item) => item.id == event.handoffId);
+        final request = index < 0 ? null : pending.removeAt(index);
+        outgoing.removeWhere((item) => item.id == event.handoffId);
+        if (event.mode == ClientHandoffMode.move) {
+          active
+            ..removeWhere((item) => item.chatId == event.chatId)
+            ..add(
+              ClientHandoffOwnerView(
+                handoffId: event.handoffId,
+                chatId: event.chatId,
+                ownerSessionId: event.toSessionId,
+                ownerDeviceName: event.toDeviceName,
+                mode: event.mode,
+                generation: event.generation,
+                acceptedAt: request?.createdAt ?? DateTime.now(),
+                ownedByCurrent: event.byCurrentSession,
+                revision: event.revision,
+              ),
+            );
+        }
+      case ClientHandoffDeclined():
+        pending.removeWhere((item) => item.id == event.handoffId);
+        outgoing.removeWhere((item) => item.id == event.handoffId);
+      case ClientHandoffCancelled():
+        pending.removeWhere((item) => item.id == event.handoffId);
+        outgoing.removeWhere((item) => item.id == event.handoffId);
+      case ClientHandoffEnded():
+        active.removeWhere((item) => item.chatId == event.chatId);
+    }
+    _handoffSnapshot = ClientHandoffSnapshot(
+      pending: pending,
+      outgoing: outgoing,
+      active: active,
+      revision: event.revision,
+    );
+    if (!_handoffChanges.isClosed) _handoffChanges.add(event);
+  }
+
+  static bool _isMissingHandoffRoute(AgentApiException error) =>
+      error.code == 'not_supported' ||
+      (error.status == 404 && error.code == 'not_found');
 
   @override
   Future<List<ClientDeviceView>> refreshClientDevices() async {
@@ -1348,6 +1508,7 @@ class RemoteAgentApi
   /// HTTP-ответ могут прийти в любом порядке.
   void _applyClientSessions(Map<String, dynamic> json) {
     if (json['supportsControl'] == true) _supportsControl = true;
+    if (json['supportsHandoff'] == true) _supportsHandoff = true;
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -1468,6 +1629,7 @@ class RemoteAgentApi
     await _clientDeviceChanges.close();
     await _trustChanges.close();
     await _pairingEvents.close();
+    await _handoffChanges.close();
     await _attentionChanges.close();
     await _attentionDue.close();
     await _pauseDigestDue.close();
@@ -2724,6 +2886,7 @@ class RemoteAgentApi
       _presenceRevision = max(_presenceRevision, revision.toInt());
     }
     if (map['supportsControl'] == true) _supportsControl = true;
+    if (map['supportsHandoff'] == true) _supportsHandoff = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -2785,6 +2948,11 @@ class RemoteAgentApi
     _supportsClientDevices = false;
     _supportsDevicePush = false;
     _supportsDeviceTrust = false;
+    // Передача чата тоже живёт в памяти сервера: после restart старый
+    // владелец не должен блокировать ввод, а события новой нумерации —
+    // отбрасываться high-water mark прошлого экземпляра.
+    _supportsHandoff = false;
+    _handoffSnapshot = const ClientHandoffSnapshot();
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
     _notifyReconnect();
@@ -3203,6 +3371,54 @@ class RemoteAgentApi
             );
           }
         }
+      case 'handoffRequested':
+        _applyHandoffEvent(
+          ClientHandoffRequested(
+            _handoffRequestFrom(json),
+            revision: _int(json, 'revision'),
+          ),
+        );
+      case 'handoffAccepted':
+        _applyHandoffEvent(
+          ClientHandoffAccepted(
+            handoffId: _string(json, 'handoffId'),
+            chatId: _string(json, 'chatId'),
+            toSessionId: _string(json, 'toSessionId'),
+            toDeviceName: _string(json, 'toDeviceName'),
+            mode: ClientHandoffMode.parse(json['mode']),
+            generation: _int(json, 'generation'),
+            byCurrentSession: json['byCurrentSession'] == true,
+            canRelease: json['canRelease'] == true,
+            revision: _int(json, 'revision'),
+          ),
+        );
+      case 'handoffDeclined':
+        _applyHandoffEvent(
+          ClientHandoffDeclined(
+            handoffId: _string(json, 'handoffId'),
+            chatId: _string(json, 'chatId'),
+            revision: _int(json, 'revision'),
+          ),
+        );
+      case 'handoffCancelled':
+        _applyHandoffEvent(
+          ClientHandoffCancelled(
+            handoffId: _string(json, 'handoffId'),
+            chatId: _string(json, 'chatId'),
+            reason: _string(json, 'reason'),
+            revision: _int(json, 'revision'),
+          ),
+        );
+      case 'handoffEnded':
+        _applyHandoffEvent(
+          ClientHandoffEnded(
+            handoffId: _string(json, 'handoffId'),
+            chatId: _string(json, 'chatId'),
+            generation: _int(json, 'generation'),
+            reason: _string(json, 'reason'),
+            revision: _int(json, 'revision'),
+          ),
+        );
       case 'chatStatusChanged':
         // Новый сервер присылает `snoozed` в каждом снимке. Отсутствие поля
         // у старого демона не должно сбрасывать уже известную возможность:
@@ -3694,6 +3910,60 @@ List<ClientSessionView> _clientSessionsFrom(Map<String, dynamic> json) => [
   for (final item in (json['sessions'] as List? ?? const []))
     if (item is Map) _clientSessionView(Map<String, dynamic>.from(item)),
 ];
+
+/// Разбирает снимок handoff из `GET /client/handoffs`.
+ClientHandoffSnapshot _handoffSnapshotFrom(Map<String, dynamic> json) =>
+    ClientHandoffSnapshot(
+      pending: [
+        for (final item in (json['pending'] as List? ?? const []))
+          if (item is Map) _handoffRequestFrom(Map<String, dynamic>.from(item)),
+      ],
+      outgoing: [
+        for (final item in (json['outgoing'] as List? ?? const []))
+          if (item is Map) _handoffRequestFrom(Map<String, dynamic>.from(item)),
+      ],
+      active: [
+        for (final item in (json['active'] as List? ?? const []))
+          if (item is Map) _handoffOwnerFrom(Map<String, dynamic>.from(item)),
+      ],
+      revision: _int(json, 'revision'),
+    );
+
+ClientHandoffRequestView _handoffRequestFrom(Map<String, dynamic> item) {
+  final createdAt = _date(item['createdAt']) ?? DateTime.now();
+  final handoffId = _string(item, 'handoffId');
+  return ClientHandoffRequestView(
+    id: handoffId.isEmpty ? _string(item, 'id') : handoffId,
+    chatId: _string(item, 'chatId'),
+    chatTitle: '${item['chatTitle'] ?? ''}',
+    fromSessionId: _string(item, 'fromSessionId'),
+    fromDeviceName: '${item['fromDeviceName'] ?? ''}',
+    toSessionId: _string(item, 'toSessionId'),
+    mode: ClientHandoffMode.parse(item['mode']),
+    anchorSeq: item['anchorSeq'] is num
+        ? (item['anchorSeq'] as num).toInt()
+        : null,
+    createdAt: createdAt,
+    expiresAt: _date(item['expiresAt']) ?? createdAt,
+    revision: _int(item, 'revision'),
+  );
+}
+
+ClientHandoffOwnerView _handoffOwnerFrom(Map<String, dynamic> item) {
+  final acceptedAt = _date(item['acceptedAt']) ?? DateTime.now();
+  return ClientHandoffOwnerView(
+    handoffId: _string(item, 'handoffId'),
+    chatId: _string(item, 'chatId'),
+    ownerSessionId: _string(item, 'ownerSessionId'),
+    ownerDeviceName: '${item['ownerDeviceName'] ?? ''}',
+    mode: ClientHandoffMode.parse(item['mode']),
+    generation: _int(item, 'generation'),
+    acceptedAt: acceptedAt,
+    ownedByCurrent: item['ownedByCurrent'] == true,
+    canRelease: item['canRelease'] == true,
+    revision: _int(item, 'revision'),
+  );
+}
 
 ClientSessionView _clientSessionView(Map<String, dynamic> item) {
   final focused = item['focused'] == true;

@@ -130,11 +130,21 @@ class _InboxBody extends StatelessWidget {
     for (final item in state.attention.items) {
       final host = hosts[item.hostId];
       final chatLabel = _chatLabel(item, host, l10n);
+      // Чат передан другому экрану: подтверждение и ответ примет он, поэтому
+      // карточка объясняет это вместо кнопки, которую сервер отклонит.
+      final owner = state.handoffOwnerOf(item.chatId);
+      final handedOffTo = owner == null
+          ? null
+          : owner.ownerDeviceName.isEmpty
+          ? l10n.chatPresenceUnknownDevice
+          : owner.ownerDeviceName;
       // Карточки, которые сервер отклонит, не попадают в массовое действие:
       // иначе одна кнопка давала бы смесь успешных и ошибочных решений.
       final approvable = [
         for (final approval in item.approvals)
-          if (capabilities.approvalActions && !approval.requiresTrustedDevice)
+          if (handedOffTo == null &&
+              capabilities.approvalActions &&
+              !approval.requiresTrustedDevice)
             approval,
       ];
       if (approvable.length > 1) {
@@ -152,6 +162,7 @@ class _InboxBody extends StatelessWidget {
             request: approval,
             chatLabel: chatLabel,
             capabilities: capabilities,
+            handedOffTo: handedOffTo,
           ),
         );
       }
@@ -164,6 +175,7 @@ class _InboxBody extends StatelessWidget {
             item: item,
             question: question,
             chatLabel: chatLabel,
+            handedOffTo: handedOffTo,
           ),
         );
       }
@@ -173,6 +185,7 @@ class _InboxBody extends StatelessWidget {
             item: item,
             request: request,
             chatLabel: chatLabel,
+            handedOffTo: handedOffTo,
           ),
         );
       }
@@ -306,6 +319,7 @@ class _ApprovalInboxCard extends StatelessWidget {
     required this.request,
     required this.chatLabel,
     required this.capabilities,
+    required this.handedOffTo,
   });
 
   final ChatAttention item;
@@ -315,6 +329,9 @@ class _ApprovalInboxCard extends StatelessWidget {
   /// Возможности текущего устройства. Решение всё равно проверяет сервер:
   /// здесь скрываются только поверхности, которых нет на экране.
   final DeviceCapabilities capabilities;
+
+  /// Экран, которому передан чат. Null — чат свободен.
+  final String? handedOffTo;
 
   @override
   Widget build(BuildContext context) {
@@ -327,7 +344,9 @@ class _ApprovalInboxCard extends StatelessWidget {
     // его примет.
     final canShowActions = capabilities.approvalActions;
     final blockedByTrust = canShowActions && request.requiresTrustedDevice;
-    final canDecide = canShowActions && !request.requiresTrustedDevice;
+    final owner = handedOffTo;
+    final canDecide =
+        owner == null && canShowActions && !request.requiresTrustedDevice;
     final destructive = request.risk == ApprovalRisk.destructive;
     return ActionCard(
       title: l10n.inboxApprovalTitle,
@@ -361,7 +380,13 @@ class _ApprovalInboxCard extends StatelessWidget {
           ),
         Text(request.reason, style: Theme.of(context).textTheme.bodyMedium),
         CodeBlock(text: request.summary, maxHeight: 160),
-        if (!canDecide)
+        if (owner != null)
+          Text(
+            l10n.inboxHandedOff(owner),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          )
+        else if (!canDecide)
           Text(
             blockedByTrust
                 ? l10n.approvalTrustedDeviceRequired
@@ -385,12 +410,16 @@ class _QuestionInboxCard extends StatefulWidget {
     required this.item,
     required this.question,
     required this.chatLabel,
+    required this.handedOffTo,
     super.key,
   });
 
   final ChatAttention item;
   final UserQuestion question;
   final String chatLabel;
+
+  /// Экран, которому передан чат. Null — ответить можно здесь.
+  final String? handedOffTo;
 
   @override
   State<_QuestionInboxCard> createState() => _QuestionInboxCardState();
@@ -420,6 +449,7 @@ class _QuestionInboxCardState extends State<_QuestionInboxCard> {
     final l10n = AppLocalizations.of(context);
     final cubit = context.read<ChatListCubit>();
     final snoozeSupported = cubit.state.snoozeSupported;
+    final owner = widget.handedOffTo;
     return ActionCard(
       title: l10n.inboxQuestionTitle,
       icon: Icons.help_outline,
@@ -430,20 +460,28 @@ class _QuestionInboxCardState extends State<_QuestionInboxCard> {
           child: Text(l10n.inboxOpenChat),
         ),
         if (snoozeSupported) _SnoozeAction(chatId: widget.item.chatId),
-        FilledButton(onPressed: _answer, child: Text(l10n.inboxAnswer)),
+        if (owner == null)
+          FilledButton(onPressed: _answer, child: Text(l10n.inboxAnswer)),
       ],
       children: [
         _ChatLabel(text: widget.chatLabel),
+        if (owner != null)
+          Text(
+            l10n.inboxHandedOff(owner),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          ),
         Text(
           widget.question.text,
           style: Theme.of(context).textTheme.bodyMedium,
         ),
-        TextField(
-          controller: _controller,
-          minLines: 2,
-          maxLines: 5,
-          decoration: InputDecoration(hintText: l10n.inboxAnswerHint),
-        ),
+        if (owner == null)
+          TextField(
+            controller: _controller,
+            minLines: 2,
+            maxLines: 5,
+            decoration: InputDecoration(hintText: l10n.inboxAnswerHint),
+          ),
       ],
     );
   }
@@ -454,11 +492,15 @@ class _EditFilesInboxCard extends StatelessWidget {
     required this.item,
     required this.request,
     required this.chatLabel,
+    required this.handedOffTo,
   });
 
   final ChatAttention item;
   final EditFileChangesRequest request;
   final String chatLabel;
+
+  /// Экран, которому передан чат. Null — выбор можно сделать здесь.
+  final String? handedOffTo;
 
   @override
   Widget build(BuildContext context) {
@@ -472,6 +514,7 @@ class _EditFilesInboxCard extends StatelessWidget {
         '${_editFileKindLabel(l10n, file.kind)}  ${file.path}',
     ].join('\n');
     final snoozeSupported = cubit.state.snoozeSupported;
+    final owner = handedOffTo;
     return ActionCard(
       title: hasFiles
           ? l10n.editFileChangesTitle
@@ -484,39 +527,47 @@ class _EditFilesInboxCard extends StatelessWidget {
           child: Text(l10n.inboxOpenChat),
         ),
         if (snoozeSupported) _SnoozeAction(chatId: item.chatId),
-        TextButton(
-          onPressed: () => cubit.resolveEditChanges(
-            request.id,
-            EditFileChangesChoice.cancel,
-          ),
-          child: Text(l10n.commonCancel),
-        ),
-        if (hasFiles) ...[
+        if (owner == null) ...[
           TextButton(
             onPressed: () => cubit.resolveEditChanges(
               request.id,
-              EditFileChangesChoice.continueWithoutRollback,
+              EditFileChangesChoice.cancel,
             ),
-            child: Text(l10n.editFileChangesKeep),
+            child: Text(l10n.commonCancel),
           ),
-          FilledButton(
-            onPressed: () => cubit.resolveEditChanges(
-              request.id,
-              EditFileChangesChoice.rollbackAndContinue,
+          if (hasFiles) ...[
+            TextButton(
+              onPressed: () => cubit.resolveEditChanges(
+                request.id,
+                EditFileChangesChoice.continueWithoutRollback,
+              ),
+              child: Text(l10n.editFileChangesKeep),
             ),
-            child: Text(l10n.editFileChangesRestore),
-          ),
-        ] else
-          FilledButton(
-            onPressed: () => cubit.resolveEditChanges(
-              request.id,
-              EditFileChangesChoice.continueWithoutRollback,
+            FilledButton(
+              onPressed: () => cubit.resolveEditChanges(
+                request.id,
+                EditFileChangesChoice.rollbackAndContinue,
+              ),
+              child: Text(l10n.editFileChangesRestore),
             ),
-            child: Text(l10n.historyRewindTasksContinue),
-          ),
+          ] else
+            FilledButton(
+              onPressed: () => cubit.resolveEditChanges(
+                request.id,
+                EditFileChangesChoice.continueWithoutRollback,
+              ),
+              child: Text(l10n.historyRewindTasksContinue),
+            ),
+        ],
       ],
       children: [
         _ChatLabel(text: chatLabel),
+        if (owner != null)
+          Text(
+            l10n.inboxHandedOff(owner),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          ),
         Text(
           hasFiles
               ? l10n.editFileChangesBody

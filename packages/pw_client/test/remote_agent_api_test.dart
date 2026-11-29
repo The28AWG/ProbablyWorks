@@ -22,6 +22,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -1283,6 +1284,75 @@ void main() {
     final after = await remote.refreshClientSessions();
     expect(after, hasLength(1));
     expect(after.single.current, isTrue);
+  });
+
+  test('hands off a chat and makes the source read-only', () async {
+    final phone = RemoteAgentApi(
+      baseUri: remote.baseUri,
+      token: _token,
+      capabilities: const DeviceCapabilities(
+        handoff: true,
+        approvalActions: true,
+      ),
+      clientHeaders: const {
+        'x-client-id': 'phone-install',
+        'x-client-app': 'ProbablyWorks',
+        'x-client-package': 'probably_works',
+        'x-client-version': '1.0.0',
+        'x-client-build': '1',
+        'x-client-platform': 'android',
+        'x-client-name': 'Phone',
+      },
+    );
+    addTearDown(phone.dispose);
+    await phone.refreshClientSessions();
+    await phone.startEvents();
+    await phone.eventsReady.timeout(const Duration(seconds: 2));
+
+    final sessions = await remote.refreshClientSessions();
+    final target = sessions.firstWhere((session) => !session.current);
+    final requested = phone.handoffEvents
+        .where((event) => event is ClientHandoffRequested)
+        .cast<ClientHandoffRequested>()
+        .first;
+    final accepted = phone.handoffEvents
+        .where((event) => event is ClientHandoffAccepted)
+        .cast<ClientHandoffAccepted>()
+        .first;
+
+    final request = await remote.requestHandoff(
+      'c1',
+      targetSessionId: target.id,
+      mode: ClientHandoffMode.move,
+    );
+    final incoming = await requested.timeout(const Duration(seconds: 3));
+    expect(incoming.request.id, request.id);
+    expect(incoming.request.chatId, 'c1');
+    expect(incoming.request.chatTitle, 'Test chat');
+
+    await phone.acceptHandoff(request.id);
+    final done = await accepted.timeout(const Duration(seconds: 3));
+    expect(done.chatId, 'c1');
+    expect(done.mode, ClientHandoffMode.move);
+    expect(done.byCurrentSession, isTrue);
+    expect(done.canRelease, isTrue);
+
+    final sourceSnapshot = await remote.refreshHandoffs();
+    expect(sourceSnapshot.ownerOf('c1')?.ownedByCurrent, isFalse);
+    final targetSnapshot = await phone.refreshHandoffs();
+    expect(targetSnapshot.ownerOf('c1')?.ownedByCurrent, isTrue);
+
+    await expectLater(
+      remote.send('c1', 'from the old screen'),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'chat_handed_off',
+        ),
+      ),
+    );
+    await phone.send('c1', 'from the new screen');
   });
 
   test('reads and renames devices from the registry', () async {

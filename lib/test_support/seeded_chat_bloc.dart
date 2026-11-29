@@ -11,10 +11,12 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 /// виджет-тесты проверяют только отрисовку и реакцию UI.
 ///
 /// Черновики по умолчанию пишутся в пустышку; [drafts] нужен тестам, которые проверяют сохранение.
+/// [hub] подменяет заглушку агента: например, тесту handoff нужен поток событий
+/// и снимок владения, а не `UnsupportedError`.
 class SeededChatBloc extends ChatBloc {
-  SeededChatBloc(ChatState seed, {ChatDraftStore? drafts})
+  SeededChatBloc(ChatState seed, {ChatDraftStore? drafts, ChatApi? hub})
     : super(
-        _UnusedHub(),
+        hub ?? _UnusedHub(),
         _UnusedBus(),
         drafts ?? ChatDraftStore(_DiscardingChats()),
         // Начальное состояние задано сразу: хаб не нужен даже для пустого чата.

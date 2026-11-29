@@ -50,6 +50,8 @@ class ChatState extends Equatable {
     this.messageEditsId = 0,
     this.unsaved = false,
     this.chatDeleted = false,
+    this.handedOffTo,
+    this.handedOffHandoffId,
     this.capabilities = DeviceCapabilities.legacy,
   });
 
@@ -85,6 +87,24 @@ class ChatState extends Equatable {
   /// Чат удалён здесь или в другом окне. Экран закрывает маршрут и уходит на
   /// стартовый экран, а не ждёт данные, которых больше нет.
   final bool chatDeleted;
+
+  /// Имя экрана, которому передано управление чатом в режиме `move`.
+  ///
+  /// Пока поле не null, чат открыт только для чтения: сервер отклонит
+  /// изменения источника кодом `chat_handed_off`, а композер скрыт, чтобы
+  /// пользователь не набирал текст, который некуда отправить.
+  final String? handedOffTo;
+
+  /// Id принятой передачи, по которому источник может вернуть управление.
+  ///
+  /// Null, если чат никому не передан, передача неизвестна (снимок старого
+  /// сервера) или текущий экран не участник передачи: третий экран видит чат
+  /// только для чтения и не может снять чужую передачу. Без него баннер
+  /// «чат продолжен» не предлагает действие.
+  final String? handedOffHandoffId;
+
+  /// Чат передан другому экрану и здесь доступен только для чтения.
+  bool get handedOff => handedOffTo != null;
 
   final List<ChatMessage> messages;
   final List<ToolRun> runs;
@@ -320,6 +340,10 @@ class ChatState extends Equatable {
     int? messageEditsId,
     bool? unsaved,
     bool? chatDeleted,
+    String? handedOffTo,
+    String? handedOffHandoffId,
+    bool clearHandedOffTo = false,
+    bool clearHandedOffHandoffId = false,
     DeviceCapabilities? capabilities,
   }) => ChatState(
     chatId: chatId ?? this.chatId,
@@ -378,6 +402,13 @@ class ChatState extends Equatable {
     messageEditsId: messageEditsId ?? this.messageEditsId,
     unsaved: unsaved ?? this.unsaved,
     chatDeleted: chatDeleted ?? this.chatDeleted,
+    handedOffTo: clearHandedOffTo ? null : (handedOffTo ?? this.handedOffTo),
+    // Id возврата снимается отдельно от самого баннера: после следующей
+    // передачи экран остаётся наблюдателем, но снять чужую передачу уже не
+    // может.
+    handedOffHandoffId: clearHandedOffTo || clearHandedOffHandoffId
+        ? null
+        : (handedOffHandoffId ?? this.handedOffHandoffId),
     capabilities: capabilities ?? this.capabilities,
   );
 
@@ -434,5 +465,7 @@ class ChatState extends Equatable {
     messageEditsId,
     unsaved,
     chatDeleted,
+    handedOffTo,
+    handedOffHandoffId,
   ];
 }

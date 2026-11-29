@@ -298,6 +298,9 @@ class ChatDraftStore {
       if (error.code == 'draft_conflict') {
         return _rememberConflict(id, backend, DraftConflictKind.draft);
       }
+      if (error.code == 'chat_handed_off') {
+        return _holdForHandoff(id, DraftConflictKind.draft);
+      }
       if (_isTerminal(error)) {
         // Чат удалён или токен отозван: повтор не поможет и только крутит цикл.
         discard(id);
@@ -332,6 +335,9 @@ class ChatDraftStore {
       if (error.code == 'draft_conflict') {
         return _rememberConflict(id, backend, DraftConflictKind.messageEdits);
       }
+      if (error.code == 'chat_handed_off') {
+        return _holdForHandoff(id, DraftConflictKind.messageEdits);
+      }
       if (_isTerminal(error)) {
         discard(id);
         return false;
@@ -351,6 +357,15 @@ class ChatDraftStore {
   /// отозван. Данные уже не восстановить, поэтому черновик убирается.
   static bool _isTerminal(AgentApiException error) =>
       error.code == 'chat_not_found' || error.code == 'unauthorized';
+
+  /// Чат передан другому экрану: сервер отклоняет запись, пока управление не
+  /// вернут. Изменение остаётся грязным и уйдёт следующей записью или flush,
+  /// но не повтором по таймеру: иначе отклонённый запрос повторялся бы каждые
+  /// полминуты, пока пользователь работает на другом экране.
+  bool _holdForHandoff(String id, DraftConflictKind kind) {
+    _markDirty(id, kind);
+    return false;
+  }
 
   /// Читает удалённую версию для конфликта.
   ///

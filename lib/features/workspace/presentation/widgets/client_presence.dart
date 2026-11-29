@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 
 /// Значок устройства по строке `X-Client-Platform`.
 ///
@@ -158,6 +159,21 @@ typedef ClientControlTaker = Future<bool> Function(String deviceKey);
 /// Снимает ручной выбор основного устройства. `true` — сервер принял запрос.
 typedef ClientControlReleaser = Future<bool> Function(String deviceKey);
 
+/// Просит целевой экран продолжить текущий чат.
+///
+/// `null` — запрос принят сервером и ждёт подтверждения на другом экране.
+/// Иначе возвращается причина, по которой диалог покажет понятный текст.
+typedef ClientHandoffRequester = Future<HandoffRequestProblem?> Function(
+  String sessionId,
+  ClientHandoffMode mode,
+);
+
+/// Действие handoff для конкретного экрана в списке устройств.
+typedef ClientSessionHandoffAction = Future<void> Function(
+  ClientSessionView session,
+  ClientHandoffMode mode,
+);
+
 /// Открывает список подключённых экранов.
 ///
 /// [chatTitles] переводит `activeChatId` в название чата: сервер хранит только
@@ -173,6 +189,9 @@ Future<void> showClientPresenceDialog(
   ClientDeviceDisconnector? onDisconnectDevice,
   ClientControlTaker? onTakeControl,
   ClientControlReleaser? onReleaseControl,
+  ClientHandoffRequester? onHandoff,
+  String? handoffChatId,
+  Stream<ClientHandoffEvent>? handoffEvents,
 }) async {
   final disconnected = await showDialog<bool>(
     context: context,
@@ -186,6 +205,9 @@ Future<void> showClientPresenceDialog(
       onDisconnectDevice: onDisconnectDevice,
       onTakeControl: onTakeControl,
       onReleaseControl: onReleaseControl,
+      onHandoff: onHandoff,
+      handoffChatId: handoffChatId,
+      handoffEvents: handoffEvents,
     ),
   );
   // Успех показываем после закрытия диалога: snackbar за модальным барьером
@@ -213,6 +235,9 @@ class ClientPresenceIconButton extends StatelessWidget {
     this.onDisconnectDevice,
     this.onTakeControl,
     this.onReleaseControl,
+    this.onHandoff,
+    this.handoffChatId,
+    this.handoffEvents,
     super.key,
   });
 
@@ -250,6 +275,15 @@ class ClientPresenceIconButton extends StatelessWidget {
   /// Снятие ручного выбора. null — действие недоступно.
   final ClientControlReleaser? onReleaseControl;
 
+  /// Запрос handoff на другой экран. null — старый сервер или встроенный агент.
+  final ClientHandoffRequester? onHandoff;
+
+  /// Чат, который предлагается открыть на другом экране.
+  final String? handoffChatId;
+
+  /// События handoff: диалог по ним перестаёт ждать подтверждения.
+  final Stream<ClientHandoffEvent>? handoffEvents;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -275,6 +309,9 @@ class ClientPresenceIconButton extends StatelessWidget {
               onDisconnectDevice: onDisconnectDevice,
               onTakeControl: onTakeControl,
               onReleaseControl: onReleaseControl,
+              onHandoff: onHandoff,
+              handoffChatId: handoffChatId,
+              handoffEvents: handoffEvents,
             ),
     );
   }
@@ -299,6 +336,9 @@ class ClientPresenceDialog extends StatefulWidget {
     this.onDisconnectDevice,
     this.onTakeControl,
     this.onReleaseControl,
+    this.onHandoff,
+    this.handoffChatId,
+    this.handoffEvents,
     super.key,
   });
 
@@ -311,6 +351,16 @@ class ClientPresenceDialog extends StatefulWidget {
   final ClientDeviceDisconnector? onDisconnectDevice;
   final ClientControlTaker? onTakeControl;
   final ClientControlReleaser? onReleaseControl;
+
+  /// Запрос handoff на другой экран. null — старый сервер или встроенный агент.
+  final ClientHandoffRequester? onHandoff;
+
+  /// Чат, который предлагается открыть на другом экране.
+  final String? handoffChatId;
+
+  /// События handoff: по ним диалог перестаёт ждать подтверждения, когда
+  /// запрос подтвердили, отклонили или он истёк. Null — поток недоступен.
+  final Stream<ClientHandoffEvent>? handoffEvents;
 
   @override
   State<ClientPresenceDialog> createState() => _ClientPresenceDialogState();
@@ -348,13 +398,18 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
   /// не удалась, и повторить её.
   String? _error;
 
+  /// Подтверждение, что handoff отправлен и ждёт ответа на другом экране.
+  String? _notice;
+
   StreamSubscription<List<ClientSessionView>>? _changesSub;
+  StreamSubscription<ClientHandoffEvent>? _handoffSub;
 
   @override
   void initState() {
     super.initState();
     _syncExpanded(_sessions);
     _listen();
+    _listenHandoffs();
     unawaited(_loadDevices());
   }
 
@@ -366,6 +421,11 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
       _changesSub = null;
       _listen();
     }
+    if (!identical(oldWidget.handoffEvents, widget.handoffEvents)) {
+      unawaited(_handoffSub?.cancel());
+      _handoffSub = null;
+      _listenHandoffs();
+    }
     if (widget.changes == null && oldWidget.sessions != widget.sessions) {
       // didUpdateWidget уже вызывает сборку: setState здесь не нужен.
       _sessions = widget.sessions;
@@ -376,6 +436,7 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
   @override
   void dispose() {
     unawaited(_changesSub?.cancel());
+    unawaited(_handoffSub?.cancel());
     super.dispose();
   }
 
@@ -385,6 +446,27 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
     if (changes == null) return;
     _changesSub = changes.listen((sessions) {
       if (mounted) _setSessions(sessions);
+    });
+  }
+
+  /// Следит за судьбой отправленного запроса: как только другой экран
+  /// подтвердил, отклонил или запрос истёк, «ждём подтверждения» больше не
+  /// правда. Запрос отсюда ровно один — его ищут по чату, а не по id: id
+  /// создаёт сервер, и диалог его не видит.
+  void _listenHandoffs() {
+    final events = widget.handoffEvents;
+    if (events == null) return;
+    _handoffSub = events.listen((event) {
+      if (!mounted) return;
+      final resolved = switch (event) {
+        ClientHandoffAccepted value => value.chatId,
+        ClientHandoffDeclined value => value.chatId,
+        ClientHandoffCancelled value => value.chatId,
+        ClientHandoffRequested() || ClientHandoffEnded() => null,
+      };
+      if (resolved == null || resolved != widget.handoffChatId) return;
+      if (_notice == null) return;
+      setState(() => _notice = null);
     });
   }
 
@@ -534,6 +616,40 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
     if (accepted) await _loadDevices();
   }
 
+  /// Просит другой экран продолжить текущий чат.
+  ///
+  /// Запрос ещё не передача: целевой экран покажет баннер и подтвердит.
+  /// Диалог остаётся открытым, чтобы пользователь видел, куда ушёл запрос, и
+  /// мог отправить его на другое устройство, если это было ошибкой.
+  Future<void> _handoff(
+    ClientSessionView session,
+    ClientHandoffMode mode,
+  ) async {
+    final request = widget.onHandoff;
+    if (request == null) return;
+    final problem = await request(session.id, mode);
+    if (!mounted) return;
+    final l10n = AppLocalizations.of(context);
+    setState(() {
+      if (problem == null) {
+        _notice = l10n.chatPresenceHandoffSent(
+          clientSessionDeviceLabel(session),
+        );
+        _error = null;
+        return;
+      }
+      _notice = null;
+      _error = switch (problem) {
+        HandoffRequestProblem.unsupported =>
+          l10n.chatPresenceHandoffUnsupported,
+        HandoffRequestProblem.busy => l10n.chatPresenceHandoffBusy,
+        HandoffRequestProblem.draftConflict =>
+          l10n.chatPresenceHandoffDraftConflict,
+        HandoffRequestProblem.unavailable => l10n.chatPresenceHandoffFailed,
+      };
+    });
+  }
+
   /// Спрашивает новое имя устройства и сохраняет его на сервере.
   Future<void> _renameDevice(String id, String currentName) async {
     final rename = widget.onRenameDevice;
@@ -584,6 +700,15 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
                 ),
               ),
               const SizedBox(height: AppSpacing.lg),
+              if (_notice case final notice?) ...[
+                AppBanner(
+                  margin: EdgeInsets.zero,
+                  tone: AppTone.success,
+                  icon: Icons.hourglass_top,
+                  message: notice,
+                ),
+                const SizedBox(height: AppSpacing.md),
+              ],
               if (_error case final error?) ...[
                 AppBanner(
                   margin: EdgeInsets.zero,
@@ -625,6 +750,11 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
                         widget.onReleaseControl == null || !group.hasControl
                         ? null
                         : () => _releaseControl(group),
+                    onHandoff:
+                        widget.onHandoff == null || widget.handoffChatId == null
+                        ? null
+                        : _handoff,
+                    handoffChatId: widget.handoffChatId,
                   ),
                 ),
               if (offline.isNotEmpty) ...[
@@ -677,6 +807,8 @@ class _DeviceGroup extends StatelessWidget {
     required this.onDisconnectDevice,
     required this.onTakeControl,
     required this.onReleaseControl,
+    required this.onHandoff,
+    required this.handoffChatId,
   });
 
   final ClientSessionDeviceGroup group;
@@ -698,6 +830,28 @@ class _DeviceGroup extends StatelessWidget {
 
   /// Снимает ручной выбор. null — устройство не основное.
   final VoidCallback? onReleaseControl;
+
+  /// Просит конкретный экран продолжить чат.
+  final ClientSessionHandoffAction? onHandoff;
+
+  /// Чат, который можно открыть на другом экране.
+  final String? handoffChatId;
+
+  /// Действие handoff для конкретного экрана или null.
+  ///
+  /// Текущий экран не предлагается, экран с тем же чатом — тоже: открывать
+  /// там уже открытое незачем. Старый клиент без `handoff` в манифесте баннер
+  /// подтверждения не покажет, поэтому действие скрыто, а не падает ошибкой.
+  Future<void> Function(ClientHandoffMode mode)? _handoffActionFor(
+    ClientSessionView session,
+  ) {
+    final request = onHandoff;
+    final chatId = handoffChatId;
+    if (request == null || chatId == null) return null;
+    if (session.current || session.activeChatId == chatId) return null;
+    if (!session.capabilities.supportsHandoff) return null;
+    return (mode) => request(session, mode);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -839,6 +993,7 @@ class _DeviceGroup extends StatelessWidget {
                               : onDisconnect == null
                               ? null
                               : () => onDisconnect!(session),
+                          onHandoff: _handoffActionFor(session),
                         ),
                       ),
                   ],
@@ -958,13 +1113,22 @@ class _OfflineDeviceRow extends StatelessWidget {
 
 /// Строка сессии внутри устройства: fingerprint и состояние.
 class _SessionRow extends StatelessWidget {
-  const _SessionRow({required this.session, this.chatTitle, this.onDisconnect});
+  const _SessionRow({
+    required this.session,
+    this.chatTitle,
+    this.onDisconnect,
+    this.onHandoff,
+  });
 
   final ClientSessionView session;
   final String? chatTitle;
 
   /// Убирает этот экран. Для текущего и для списка только для чтения — null.
   final VoidCallback? onDisconnect;
+
+  /// Открывает текущий чат на этом экране или показывает его без передачи
+  /// управления. null — handoff недоступен для этого экрана.
+  final Future<void> Function(ClientHandoffMode mode)? onHandoff;
 
   @override
   Widget build(BuildContext context) {
@@ -1013,6 +1177,23 @@ class _SessionRow extends StatelessWidget {
             ),
           ),
         ),
+        if (onHandoff != null)
+          PopupMenuButton<ClientHandoffMode>(
+            tooltip: l10n.chatPresenceHandoffOpen,
+            icon: const Icon(Icons.open_in_new, size: 18),
+            padding: EdgeInsets.zero,
+            onSelected: (mode) => unawaited(onHandoff!(mode)),
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                value: ClientHandoffMode.move,
+                child: Text(l10n.chatPresenceHandoffOpen),
+              ),
+              PopupMenuItem(
+                value: ClientHandoffMode.mirror,
+                child: Text(l10n.chatPresenceHandoffMirror),
+              ),
+            ],
+          ),
         if (onDisconnect != null)
           IconButton(
             tooltip: l10n.chatPresenceDisconnectScreen,

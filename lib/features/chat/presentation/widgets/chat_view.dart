@@ -340,7 +340,8 @@ class _ChatBodyState extends State<ChatBody> {
         final forkTitle = chat.title.isEmpty ? l10n.chatsNew : chat.title;
         // Пустой чат (в том числе новый): композер по центру под приветствием. Как только появилось
         // сообщение или ход начался, композер уходит вниз. Переход сохраняет состояние композера (фокус, текст).
-        final readOnly = chat.isSubagent;
+        final readOnly = chat.isSubagent || state.handedOff;
+        final unknownDevice = l10n.chatPresenceUnknownDevice;
         final empty =
             !readOnly &&
             !state.loading &&
@@ -397,6 +398,13 @@ class _ChatBodyState extends State<ChatBody> {
                 ),
               );
         // Перетаскивание есть только на десктопе (desktop_drop на мобильных не работает): там остаётся кнопка.
+        // Передача чата живёт в списке экранов, а он открывается этой кнопкой.
+        // Соседей может не быть: обычный сценарий — передать чат экрану, где он
+        // ещё не открыт, и без кнопки действие было бы недоступно.
+        final showPresence =
+            state.otherSessions.isNotEmpty ||
+            controlLabel != null ||
+            bloc.supportsHandoff;
         final content = Stack(
           children: [
             Column(
@@ -404,7 +412,7 @@ class _ChatBodyState extends State<ChatBody> {
                 _Header(
                   title: chat.title.isEmpty ? l10n.chatsNew : chat.title,
                   leading: widget.leading,
-                  trailing: controlLabel == null && state.otherSessions.isEmpty
+                  trailing: !showPresence
                       ? null
                       : Row(
                           mainAxisSize: MainAxisSize.min,
@@ -430,9 +438,8 @@ class _ChatBodyState extends State<ChatBody> {
                             ],
                             // Кнопка присутствия нужна и без соседних экранов:
                             // через неё отпускают ручной выбор основного
-                            // устройства.
-                            if (state.otherSessions.isNotEmpty ||
-                                controlLabel != null)
+                            // устройства и передают чат на другой экран.
+                            if (showPresence)
                               ClientPresenceIconButton(
                                 sessions: state.clientSessions,
                                 changes: bloc.stream
@@ -464,10 +471,37 @@ class _ChatBodyState extends State<ChatBody> {
                                 onReleaseControl: controlActions
                                     ? bloc.releaseControl
                                     : null,
+                                onHandoff:
+                                    bloc.supportsHandoff &&
+                                        state.chatId != null &&
+                                        // Новый чат ещё не существует на
+                                        // сервере: передавать нечего.
+                                        !state.unsaved &&
+                                        !state.handedOff
+                                    ? bloc.handoffTo
+                                    : null,
+                                handoffChatId: state.chatId,
+                                handoffEvents: bloc.handoffEvents,
                               ),
                           ],
                         ),
                 ),
+                if (state.handedOffTo case final deviceName?)
+                  AppBanner(
+                    tone: AppTone.info,
+                    icon: Icons.swap_horiz,
+                    message: l10n.chatHandedOffTo(
+                      deviceName.isEmpty ? unknownDevice : deviceName,
+                    ),
+                    // Вернуть управление можно только зная id передачи: у
+                    // снимка старого сервера его нет.
+                    action: state.handedOffHandoffId == null
+                        ? null
+                        : TextButton(
+                            onPressed: () => unawaited(_returnHandoff(bloc)),
+                            child: Text(l10n.chatHandedOffTakeBack),
+                          ),
+                  ),
                 Expanded(
                   child: Stack(
                     children: [
@@ -977,6 +1011,19 @@ class _ChatBodyState extends State<ChatBody> {
         title: title,
         copyPendingTasks: copyPendingTasks,
       ),
+    );
+  }
+
+  /// Возвращает управление переданным чатом на этот экран.
+  ///
+  /// Отдельного диалога подтверждения нет: действие снимает чужое владение,
+  /// а не меняет содержимое чата, и его можно повторить.
+  Future<void> _returnHandoff(ChatBloc bloc) async {
+    final released = await bloc.releaseHandoff();
+    if (!mounted || released) return;
+    AppSnackBar.show(
+      context,
+      AppLocalizations.of(context).chatHandedOffTakeBackFailed,
     );
   }
 

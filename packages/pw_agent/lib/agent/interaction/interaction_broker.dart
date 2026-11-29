@@ -327,10 +327,22 @@ class InteractionBroker {
       if (q.chatId == chatId) q,
   ];
 
+  /// Неотвеченный вопрос по id или `null`, если карточка уже закрыта.
+  ///
+  /// Сервер берёт по нему чат ответа: id вопроса не содержит чата, а тело
+  /// запроса могла прислать старая сборка.
+  UserQuestion? pendingQuestion(String id) => _pendingQuestions[id];
+
   List<EditFileChangesRequest> pendingEditFileChanges(String chatId) => [
     for (final request in _pendingEditFileChanges.values)
       if (request.chatId == chatId) request,
   ];
+
+  /// Необработанный выбор отката файлов по id или `null`.
+  ///
+  /// Нужен серверу по той же причине, что и [pendingQuestion].
+  EditFileChangesRequest? pendingEditFileChangesRequest(String id) =>
+      _pendingEditFileChanges[id];
 
   Future<ApprovalDecision> requestApproval(ApprovalRequest request) {
     final completer = Completer<ApprovalDecision>();

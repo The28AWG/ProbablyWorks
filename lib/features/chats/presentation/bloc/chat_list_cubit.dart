@@ -35,6 +35,8 @@ class ChatListState extends Equatable {
     this.snoozeSupported = false,
     this.pauseSupported = false,
     this.digest,
+    this.incomingHandoffs = const [],
+    this.handoffOwners = const {},
   });
 
   final List<Chat> chats;
@@ -81,6 +83,30 @@ class ChatListState extends Equatable {
   /// её не поддерживает; пустой объект скрывает карточку.
   final AttentionDigest? digest;
 
+  /// Входящие запросы handoff, которые ждут решения этого экрана.
+  ///
+  /// Оболочка показывает первый из них баннером. Список, а не одно поле:
+  /// пользователь мог отправить чат с другого экрана несколько раз, и
+  /// потерять запрос из-за второго было бы неправильно. Владельца открытого
+  /// чата держит `ChatBloc`: решение «только для чтения» принимает экран чата,
+  /// а не список.
+  final List<ClientHandoffRequestView> incomingHandoffs;
+
+  /// Чаты, управление которыми передано другому экрану: `chatId` → владелец.
+  ///
+  /// Нужны «Входящим»: список решений общий для всех чатов, и карточка
+  /// переданного чата должна сказать, что решение примет другой экран, а не
+  /// предлагать действие, которое сервер отклонит.
+  final Map<String, ClientHandoffOwnerView> handoffOwners;
+
+  /// Первый входящий запрос для баннера.
+  ClientHandoffRequestView? get incomingHandoff =>
+      incomingHandoffs.isEmpty ? null : incomingHandoffs.first;
+
+  /// Владелец [chatId] или `null`, если чат никому не передан.
+  ClientHandoffOwnerView? handoffOwnerOf(String chatId) =>
+      handoffOwners[chatId];
+
   /// Сколько решений ждёт пользователя. Бейдж навигации считает их, а не
   /// непрочитанные сообщения.
   int get actionableCount => attention.actionableCount;
@@ -126,6 +152,8 @@ class ChatListState extends Equatable {
     bool? pauseSupported,
     AttentionDigest? digest,
     bool clearDigest = false,
+    List<ClientHandoffRequestView>? incomingHandoffs,
+    Map<String, ClientHandoffOwnerView>? handoffOwners,
   }) => ChatListState(
     chats: chats ?? this.chats,
     hosts: hosts ?? this.hosts,
@@ -141,6 +169,8 @@ class ChatListState extends Equatable {
     snoozeSupported: snoozeSupported ?? this.snoozeSupported,
     pauseSupported: pauseSupported ?? this.pauseSupported,
     digest: clearDigest ? null : (digest ?? this.digest),
+    incomingHandoffs: incomingHandoffs ?? this.incomingHandoffs,
+    handoffOwners: handoffOwners ?? this.handoffOwners,
   );
 
   @override
@@ -157,6 +187,8 @@ class ChatListState extends Equatable {
     snoozeSupported,
     pauseSupported,
     digest,
+    incomingHandoffs,
+    handoffOwners,
   ];
 }
 
@@ -203,6 +235,13 @@ class ChatListCubit extends Cubit<ChatListState> {
     final presence = api is ClientSessionApi ? api : null;
     _presenceSub = presence?.clientSessions.listen(_onSessions);
     if (presence != null) unawaited(_refreshSessions(presence));
+    // Handoff — транзакция, поэтому запросы приходят снимком и событиями.
+    // Снимок читается сразу: если приложение перезапустили, пока другой экран
+    // ждал подтверждения, событие уже потеряно.
+    final handoffs = api is ClientHandoffApi ? api : null;
+    _handoffApi = handoffs;
+    _handoffSub = handoffs?.handoffEvents.listen(_onHandoffEvent);
+    if (handoffs != null) unawaited(refreshHandoffs());
     _attentionApi = api is AttentionApi ? api : null;
     _digestApi = api is AttentionDigestApi ? api : null;
     _snoozeApi = api is AttentionSnoozeApi ? api : null;
@@ -224,6 +263,8 @@ class ChatListCubit extends Cubit<ChatListState> {
       // После перезапуска сервера ревизия начинается заново: явное
       // перечитывание должно принять снимок, даже если номер меньше.
       unawaited(refreshAttention(force: true));
+      _handoffRevision = -1;
+      unawaited(refreshHandoffs(force: true));
     });
     _statusSub = _api.statusChanges.listen((status) {
       // При потере сервера не показываем устаревший список как живой.
@@ -237,6 +278,8 @@ class ChatListCubit extends Cubit<ChatListState> {
         );
       } else if (status == AgentStatus.online) {
         unawaited(refreshAttention(force: true));
+        _handoffRevision = -1;
+        unawaited(refreshHandoffs(force: true));
       }
     });
     _refreshActivity();
@@ -279,8 +322,14 @@ class ChatListCubit extends Cubit<ChatListState> {
   StreamSubscription<InteractionResolution>? _resolutionSub;
   late final StreamSubscription<AgentStatus> _statusSub;
   StreamSubscription<List<ClientSessionView>>? _presenceSub;
+  ClientHandoffApi? _handoffApi;
+  StreamSubscription<ClientHandoffEvent>? _handoffSub;
   StreamSubscription<AttentionSnapshot>? _attentionSub;
   StreamSubscription<void>? _reconnectSub;
+
+  /// Ревизия снимка handoff. События и ответы приходят вперемешку: устаревший
+  /// снимок не должен вернуть уже принятый запрос.
+  int _handoffRevision = -1;
 
   void _clear() {
     if (!isClosed) {
@@ -543,6 +592,18 @@ class ChatListCubit extends Cubit<ChatListState> {
     try {
       await action();
       return true;
+    } on AgentApiException catch (error) {
+      if (error.code == 'chat_handed_off') {
+        // Владение сменилось, пока карточка была открыта: это не сбой
+        // загрузки. Перечитываем владельцев, чтобы «Входящие» показали
+        // настоящее состояние, и не выводим технический текст сервера.
+        await refreshHandoffs(force: true);
+        return false;
+      }
+      if (!isClosed) {
+        emit(state.copyWith(attentionError: '$error'));
+      }
+      return false;
     } on Object catch (error) {
       if (!isClosed) {
         emit(state.copyWith(attentionError: '$error'));
@@ -618,6 +679,125 @@ class ChatListCubit extends Cubit<ChatListState> {
     if (api is! ClientSessionApi || !api.supportsControl) return false;
     try {
       await api.releaseControl(deviceKey);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Перечитывает снимок handoff.
+  ///
+  /// [force] нужен после перезапуска сервера: ревизия начинается заново, и
+  /// защита от устаревшего ответа иначе отбросила бы свежий снимок.
+  Future<void> refreshHandoffs({bool force = false}) async {
+    final api = _handoffApi;
+    if (api == null) return;
+    try {
+      final snapshot = await api.refreshHandoffs();
+      if (isClosed) return;
+      _applyHandoffSnapshot(snapshot, force: force);
+    } on Object {
+      // Старый сервер, сеть или обрыв: следующее событие и переподключение
+      // повторят попытку. Список чатов продолжает работать.
+    }
+  }
+
+  /// Применяет снимок целиком, отбрасывая устаревший ответ.
+  void _applyHandoffSnapshot(
+    ClientHandoffSnapshot snapshot, {
+    bool force = false,
+  }) {
+    if (!force && snapshot.revision < _handoffRevision) return;
+    _handoffRevision = snapshot.revision;
+    emit(
+      state.copyWith(
+        incomingHandoffs: snapshot.pending,
+        handoffOwners: {
+          for (final owner in snapshot.active)
+            if (!owner.ownedByCurrent) owner.chatId: owner,
+        },
+      ),
+    );
+  }
+
+  /// Обновляет состояние по событию handoff.
+  ///
+  /// Здесь живут входящие запросы (баннер оболочки) и владельцы чатов: по ним
+  /// «Входящие» понимают, что решение примет другой экран.
+  void _onHandoffEvent(ClientHandoffEvent event) {
+    if (isClosed) return;
+    if (event.revision < _handoffRevision) return;
+    _handoffRevision = event.revision;
+    final pending = [...state.incomingHandoffs];
+    final owners = {...state.handoffOwners};
+    switch (event) {
+      case ClientHandoffRequested():
+        pending
+          ..removeWhere((item) => item.id == event.request.id)
+          ..add(event.request);
+      case ClientHandoffAccepted():
+        pending.removeWhere((item) => item.id == event.handoffId);
+        if (event.mode == ClientHandoffMode.move) {
+          if (event.byCurrentSession) {
+            owners.remove(event.chatId);
+          } else {
+            owners[event.chatId] = ClientHandoffOwnerView(
+              handoffId: event.handoffId,
+              chatId: event.chatId,
+              ownerSessionId: event.toSessionId,
+              ownerDeviceName: event.toDeviceName,
+              mode: event.mode,
+              generation: event.generation,
+              acceptedAt: DateTime.now(),
+              ownedByCurrent: false,
+            );
+          }
+        }
+      case ClientHandoffDeclined():
+        pending.removeWhere((item) => item.id == event.handoffId);
+      case ClientHandoffCancelled():
+        pending.removeWhere((item) => item.id == event.handoffId);
+      case ClientHandoffEnded():
+        owners.remove(event.chatId);
+    }
+    emit(state.copyWith(incomingHandoffs: pending, handoffOwners: owners));
+  }
+
+  /// Подтверждает входящий запрос. Целевой экран после этого открывает чат.
+  ///
+  /// Возвращает `false`, если запрос уже истёк или сервер его не принял:
+  /// баннер остаётся на месте и позволяет повторить.
+  Future<bool> acceptHandoff(String handoffId) async {
+    final api = _handoffApi;
+    if (api == null) return false;
+    try {
+      await api.acceptHandoff(handoffId);
+      if (!isClosed) {
+        final next = [
+          for (final request in state.incomingHandoffs)
+            if (request.id != handoffId) request,
+        ];
+        emit(state.copyWith(incomingHandoffs: next));
+      }
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Отклоняет входящий запрос. Источник увидит отказ и останется владельцем.
+  Future<bool> declineHandoff(String handoffId) async {
+    final api = _handoffApi;
+    if (api == null) return false;
+    try {
+      await api.declineHandoff(handoffId);
+      if (!isClosed) {
+        final next = [
+          for (final request in state.incomingHandoffs)
+            if (request.id != handoffId) request,
+        ];
+        emit(state.copyWith(incomingHandoffs: next));
+      }
       return true;
     } on Object {
       return false;
@@ -742,6 +922,7 @@ class ChatListCubit extends Cubit<ChatListState> {
     await _resolutionSub?.cancel();
     await _statusSub.cancel();
     await _presenceSub?.cancel();
+    await _handoffSub?.cancel();
     await _attentionSub?.cancel();
     await _reconnectSub?.cancel();
     return super.close();

@@ -3895,6 +3895,414 @@ void main() {
       expect(sessions.single['activeChatId'], 'c1');
     });
 
+    test('handoff moves control and blocks the source', () async {
+      // Целевой экран должен уметь показать баннер подтверждения. Старый
+      // клиент без `handoff` в манифесте сервер не выберет: иначе запрос
+      // ушёл бы в никуда.
+      final (targetStatus, targetBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'phone-install',
+          'x-client-platform': 'android',
+        },
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(
+            handoff: true,
+            approvalActions: true,
+          ).toJson(),
+        },
+      );
+      expect(targetStatus, HttpStatus.ok);
+      final targetJson = jsonDecode(targetBody) as Map;
+      final targetSession = targetJson['sessionId'] as String;
+      final targetFingerprint = ApiAccessLog.fingerprint(targetSession);
+
+      // SSE на целевом экране: запрос адресный, остальные окна его не видят.
+      final sse = await client.getUrl(Uri.parse('$sessionBase/api/v1/events'));
+      sse.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+        ..set('x-client-session', targetSession);
+      final sseResponse = await sse.close();
+      final lines = StreamIterator(
+        sseResponse
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+      expect(lines.current, ': connected');
+
+      final (requestStatus, requestBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': targetFingerprint,
+          'mode': 'move',
+        },
+      );
+      expect(requestStatus, HttpStatus.accepted);
+      final requestJson = jsonDecode(requestBody) as Map;
+      final handoffId = requestJson['handoffId'] as String;
+      expect(requestJson['chatId'], 'c1');
+      expect(requestJson['mode'], 'move');
+      expect(requestJson['fromDeviceName'], isNotEmpty);
+
+      String? event;
+      Map<String, dynamic>? data;
+      while (await lines.moveNext()) {
+        if (lines.current.startsWith('event:')) {
+          event = lines.current.replaceFirst('event:', '').trim();
+        } else if (lines.current.startsWith('data:') && event != null) {
+          data = Map<String, dynamic>.from(
+            jsonDecode(lines.current.replaceFirst('data:', '').trim()) as Map,
+          );
+          if (event == 'handoffRequested') break;
+        }
+      }
+      expect(event, 'handoffRequested');
+      expect(data?['handoffId'], handoffId);
+      expect(data?['chatId'], 'c1');
+      expect(data?['toSessionId'], targetFingerprint);
+
+      final (acceptStatus, acceptBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff/$handoffId/accept',
+        token: _token,
+        session: targetSession,
+      );
+      expect(acceptStatus, HttpStatus.ok);
+      final accepted = jsonDecode(acceptBody) as Map;
+      expect(accepted['generation'], 1);
+      expect(accepted['toSessionId'], targetFingerprint);
+
+      // Подтверждение приходит и целевому экрану: по `byCurrentSession` он
+      // отличает своё действие от чужого и не делает чат только для чтения.
+      event = null;
+      data = null;
+      while (await lines.moveNext()) {
+        if (lines.current.startsWith('event:')) {
+          event = lines.current.replaceFirst('event:', '').trim();
+        } else if (lines.current.startsWith('data:') && event != null) {
+          data = Map<String, dynamic>.from(
+            jsonDecode(lines.current.replaceFirst('data:', '').trim()) as Map,
+          );
+          if (event == 'handoffAccepted') break;
+        }
+      }
+      await lines.cancel();
+      expect(event, 'handoffAccepted');
+      expect(data?['mode'], 'move');
+      expect(data?['generation'], 1);
+      expect(data?['byCurrentSession'], isTrue);
+      // Целевой экран — участник передачи: снять её он может.
+      expect(data?['canRelease'], isTrue);
+
+      // Источник больше не владелец: изменения отклоняются, чтение работает.
+      final (blockedStatus, blockedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: sessionId,
+        body: {'text': 'from the old screen'},
+      );
+      expect(blockedStatus, HttpStatus.conflict);
+      expect(
+        (jsonDecode(blockedBody) as Map)['error']['code'],
+        'chat_handed_off',
+      );
+
+      final (allowedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: targetSession,
+        body: {'text': 'from the new screen'},
+      );
+      expect(allowedStatus, HttpStatus.accepted);
+
+      final (sourceSnapshot, sourceBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/handoffs',
+        token: _token,
+        session: sessionId,
+      );
+      expect(sourceSnapshot, HttpStatus.ok);
+      final sourceActive = ((jsonDecode(sourceBody) as Map)['active'] as List)
+          .cast<Map>();
+      expect(sourceActive.single['chatId'], 'c1');
+      expect(sourceActive.single['ownedByCurrent'], isFalse);
+      // Источник создал запрос, поэтому может вернуть управление себе.
+      expect(sourceActive.single['canRelease'], isTrue);
+
+      final (targetSnapshot, targetSnapshotBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/handoffs',
+        token: _token,
+        session: targetSession,
+      );
+      expect(targetSnapshot, HttpStatus.ok);
+      final targetActive =
+          ((jsonDecode(targetSnapshotBody) as Map)['active'] as List)
+              .cast<Map>();
+      expect(targetActive.single['ownedByCurrent'], isTrue);
+
+      // Решения по карточкам тоже меняют общий чат: источник получает тот же
+      // отказ, что и на сообщение, а владелец решает.
+      backend
+        ..emit(
+          const ApprovalRequest(
+            id: 'a-handoff',
+            chatId: 'c1',
+            toolName: 'run_command',
+            summary: 'ls',
+            reason: 'ask',
+          ),
+        )
+        ..emit(
+          const UserQuestion(id: 'q-handoff', chatId: 'c1', text: 'continue?'),
+        )
+        ..emit(
+          const EditFileChangesRequest(
+            id: 'e-handoff',
+            chatId: 'c1',
+            files: [],
+            shellMayHaveChangedFiles: false,
+          ),
+        );
+
+      for (final (path, body) in [
+        ('/api/v1/approvals/a-handoff/decision', {'action': 'allowOnce'}),
+        ('/api/v1/questions/q-handoff/answer', {'answer': 'yes'}),
+        ('/api/v1/edit-file-changes/e-handoff/decision', {'choice': 'cancel'}),
+      ]) {
+        final (blocked, blockedBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          path,
+          token: _token,
+          session: sessionId,
+          body: body,
+        );
+        expect(blocked, HttpStatus.conflict, reason: path);
+        expect(
+          (jsonDecode(blockedBody) as Map)['error']['code'],
+          'chat_handed_off',
+          reason: path,
+        );
+
+        final (allowed, _) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          path,
+          token: _token,
+          session: targetSession,
+          body: body,
+        );
+        expect(allowed, HttpStatus.noContent, reason: path);
+      }
+
+      // Отказ — остановка, а не изменение чата: опасное действие можно
+      // остановить с любого экрана, даже когда чат у другого представления.
+      final (denied, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-handoff/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'deny'},
+      );
+      expect(denied, HttpStatus.noContent);
+      expect(backend.decisions.last, ApprovalAction.deny);
+    });
+
+    test('handoff rejects a target without the capability', () async {
+      final (targetStatus, targetBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'old-install'},
+        body: {'protocol': 1},
+      );
+      expect(targetStatus, HttpStatus.ok);
+      final targetSession =
+          (jsonDecode(targetBody) as Map)['sessionId'] as String;
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': ApiAccessLog.fingerprint(targetSession),
+          'mode': 'move',
+        },
+      );
+
+      expect(status, HttpStatus.conflict);
+      expect(
+        (jsonDecode(body) as Map)['error']['code'],
+        'handoff_not_supported',
+      );
+    });
+
+    test('declining a handoff keeps the source in control', () async {
+      final (targetStatus, targetBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'phone-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(handoff: true).toJson(),
+        },
+      );
+      expect(targetStatus, HttpStatus.ok);
+      final targetSession =
+          (jsonDecode(targetBody) as Map)['sessionId'] as String;
+
+      final (requestStatus, requestBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': ApiAccessLog.fingerprint(targetSession),
+          'mode': 'move',
+        },
+      );
+      expect(requestStatus, HttpStatus.accepted);
+      final handoffId = (jsonDecode(requestBody) as Map)['handoffId'] as String;
+
+      final (declineStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff/$handoffId/decline',
+        token: _token,
+        session: targetSession,
+      );
+      expect(declineStatus, HttpStatus.noContent);
+
+      final (sendStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: sessionId,
+        body: {'text': 'still mine'},
+      );
+      expect(sendStatus, HttpStatus.accepted);
+    });
+
+    test('deleting a handed off chat releases it with a reason', () async {
+      final (phoneStatus, phoneBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'phone-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(handoff: true).toJson(),
+        },
+      );
+      expect(phoneStatus, HttpStatus.ok);
+      final phone = (jsonDecode(phoneBody) as Map)['sessionId'] as String;
+
+      // Источник слушает SSE: событие о снятии владения адресовано всем, но
+      // проверить причину нужно на живом потоке.
+      final sse = await client.getUrl(Uri.parse('$sessionBase/api/v1/events'));
+      sse.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+        ..set('x-client-session', sessionId);
+      final lines = StreamIterator(
+        (await sse.close())
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+      expect(lines.current, ': connected');
+
+      final (requestStatus, requestBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': ApiAccessLog.fingerprint(phone),
+          'mode': 'move',
+        },
+      );
+      expect(requestStatus, HttpStatus.accepted);
+      final handoffId = (jsonDecode(requestBody) as Map)['handoffId'] as String;
+      final (acceptStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff/$handoffId/accept',
+        token: _token,
+        session: phone,
+      );
+      expect(acceptStatus, HttpStatus.ok);
+
+      // Удалить чат может владелец: источник получил бы тот же конфликт, что и
+      // на сообщение.
+      final (deleteStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/chats/c1',
+        token: _token,
+        session: phone,
+      );
+      expect(deleteStatus, HttpStatus.ok);
+
+      final ended = await _waitSseEvent(lines, 'handoffEnded');
+      expect(ended['chatId'], 'c1');
+      expect(ended['reason'], 'chat_deleted');
+      await lines.cancel();
+    });
+
     test('delete closes the session', () async {
       final (status, _) = await _request(
         client,
@@ -5642,6 +6050,29 @@ Future<String> _pairSelf(
   return (jsonDecode(body) as Map)['deviceToken'] as String;
 }
 
+/// Ждёт в SSE-потоке событие [name] и возвращает его `data`.
+///
+/// Поток живой: между событиями приходят ping-комментарии и чужие события,
+/// поэтому пропускать нужно всё, что не совпало с именем.
+Future<Map<String, dynamic>> _waitSseEvent(
+  StreamIterator<String> lines,
+  String name,
+) async {
+  String? current;
+  while (await lines.moveNext()) {
+    final line = lines.current;
+    if (line.startsWith('event:')) {
+      current = line.replaceFirst('event:', '').trim();
+    } else if (line.startsWith('data:') && current != null) {
+      final data = Map<String, dynamic>.from(
+        jsonDecode(line.replaceFirst('data:', '').trim()) as Map,
+      );
+      if (current == name) return data;
+    }
+  }
+  fail('SSE закрылся до события $name');
+}
+
 Future<(int, String)> _request(
   HttpClient client,
   String base,
@@ -5682,6 +6113,7 @@ final class _FakeBackend
         AgentApi,
         InteractionEventsApi,
         ApprovalLookupApi,
+        InteractionLookupApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -5705,6 +6137,8 @@ final class _FakeBackend
   final clientMessageIds = <String?>[];
   final decisions = <ApprovalAction>[];
   final approvalsById = <String, ApprovalRequest>{};
+  final questionsById = <String, UserQuestion>{};
+  final editChangesById = <String, EditFileChangesRequest>{};
   final answers = <String?>[];
   int pendingTasks = 0;
   bool? copiedPendingTasks;
@@ -5754,8 +6188,10 @@ final class _FakeBackend
         approvalsById[value.id] = value;
         _approvals.add(value);
       case UserQuestion value:
+        questionsById[value.id] = value;
         _questions.add(value);
       case EditFileChangesRequest value:
+        editChangesById[value.id] = value;
         _editChanges.add(value);
       case InteractionResolution value:
         _resolutions.add(value);
@@ -6076,6 +6512,13 @@ final class _FakeBackend
 
   @override
   ApprovalRequest? pendingApproval(String id) => approvalsById[id];
+
+  @override
+  UserQuestion? pendingQuestion(String id) => questionsById[id];
+
+  @override
+  EditFileChangesRequest? pendingEditFileChangesRequest(String id) =>
+      editChangesById[id];
 
   @override
   Future<List<UserQuestion>> pendingQuestions(String chatId) async => const [

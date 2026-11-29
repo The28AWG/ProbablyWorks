@@ -15,6 +15,7 @@ import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
@@ -86,6 +87,51 @@ void main() {
     await tester.tap(find.text('Approve'));
     await tester.pump();
     expect(api.actions, [ApprovalAction.allowOnce]);
+  });
+
+  testWidgets('a handed off chat explains where its decisions are made', (
+    tester,
+  ) async {
+    final api =
+        _FakeInboxApi(
+            _attentionWithApprovals(const [
+              ApprovalRequest(
+                id: 'a1',
+                chatId: 'c1',
+                toolName: 'run_command',
+                summary: 'flutter test',
+                reason: 'Run the test command?',
+              ),
+            ]),
+          )
+          ..handoffs = ClientHandoffSnapshot(
+            revision: 2,
+            active: [
+              ClientHandoffOwnerView(
+                handoffId: 'h1',
+                chatId: 'c1',
+                ownerSessionId: 'phone',
+                ownerDeviceName: 'iPhone',
+                mode: ClientHandoffMode.move,
+                generation: 1,
+                acceptedAt: DateTime.utc(2026, 11, 27),
+                ownedByCurrent: false,
+              ),
+            ],
+          );
+    await _pump(tester, api);
+
+    // Подтверждение примет владелец: вместо кнопки — подсказка, где решать.
+    expect(
+      find.text(
+        'The chat is controlled by iPhone. Decisions are accepted there.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Approve'), findsNothing);
+    expect(find.text('Approve all (1)'), findsNothing);
+    // Отказ остаётся: остановить действие можно с любого экрана.
+    expect(find.text('Deny'), findsOneWidget);
   });
 
   testWidgets('a phone manifest hides diff but keeps approval actions', (
@@ -408,8 +454,12 @@ Future<void> _pump(
 }
 
 final class _FakeInboxApi
-    implements AgentApi, AttentionApi, AttentionSnoozeApi {
+    implements AgentApi, AttentionApi, AttentionSnoozeApi, ClientHandoffApi {
   _FakeInboxApi(this._snapshot, {this.hostList = const []});
+
+  /// Снимок передач: по нему «Входящие» понимают, что решение примет другой
+  /// экран.
+  ClientHandoffSnapshot handoffs = const ClientHandoffSnapshot(revision: 1);
 
   AttentionSnapshot _snapshot;
   final List<Host> hostList;
@@ -506,6 +556,36 @@ final class _FakeInboxApi
 
   @override
   Set<String> get waitingChatIds => const {};
+
+  @override
+  bool get supportsHandoff => true;
+
+  @override
+  Stream<ClientHandoffEvent> get handoffEvents =>
+      const Stream<ClientHandoffEvent>.empty();
+
+  @override
+  Future<ClientHandoffSnapshot> refreshHandoffs() async => handoffs;
+
+  @override
+  Future<ClientHandoffRequestView> requestHandoff(
+    String chatId, {
+    required String targetSessionId,
+    ClientHandoffMode mode = ClientHandoffMode.move,
+    int? anchorSeq,
+  }) => throw UnsupportedError('not used in this test');
+
+  @override
+  Future<void> acceptHandoff(String handoffId) =>
+      throw UnsupportedError('not used in this test');
+
+  @override
+  Future<void> declineHandoff(String handoffId) =>
+      throw UnsupportedError('not used in this test');
+
+  @override
+  Future<void> cancelHandoff(String handoffId) =>
+      throw UnsupportedError('not used in this test');
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

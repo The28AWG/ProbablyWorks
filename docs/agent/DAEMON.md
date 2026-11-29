@@ -59,6 +59,11 @@ PUT    /api/v1/client/session       heartbeat и присутствие
 DELETE /api/v1/client/session
 DELETE /api/v1/client/sessions/{id} убрать другое подключение по fingerprint
 GET    /api/v1/client/sessions
+GET    /api/v1/client/handoffs     снимок запросов и владения чатами
+POST   /api/v1/client/handoff      попросить другой экран продолжить чат
+POST   /api/v1/client/handoff/{id}/accept  подтвердить перенос
+POST   /api/v1/client/handoff/{id}/decline отклонить перенос
+DELETE /api/v1/client/handoff/{id} отменить запрос или передачу
 GET    /api/v1/client/devices        реестр устройств: имя и последняя активность
 PATCH  /api/v1/client/devices/{id}   переименовать устройство
 PUT    /api/v1/client/devices/{id}/control  сделать устройство основным
@@ -372,6 +377,30 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   возвращается к вычисленному `attention`. Это маршрутизация внимания, а не
   авторизация: `control` не даёт прав на действия и не заменяет проверку
   `trusted`.
+- Handoff чата. `POST /client/handoff` с `{"chatId": "…", "targetSession":
+  "<fingerprint>", "mode": "move"|"mirror", "anchorSeq": 42}` создаёт запрос,
+  а не сразу открывает чат. Целевой экран получает адресное SSE-событие
+  `handoffRequested` и подтверждает его `POST /client/handoff/{id}/accept` или
+  отклоняет `…/decline`; источник видит `handoffAccepted`/`handoffDeclined`.
+  `mode: "move"` передаёт владение: после подтверждения сервер хранит владельца
+  чата и поколение, а все изменяющие запросы к чату с другого представления
+  получают `409 chat_handed_off`. Это и маршруты `/chats/**` (сообщения,
+  черновик, правки, очередь, метаданные, ход), и решения по карточкам
+  (`PUT /approvals/{id}/decision`, `/questions/{id}/answer`,
+  `/edit-file-changes/{id}/decision`): чат берётся из живой карточки, а не из
+  тела запроса. Исключение — отказ подтверждения: остановить опасное действие
+  можно с любого экрана. Чтение, `PUT /chats/{id}/read` и присутствие остаются
+  доступны наблюдателю. `mode: "mirror"` просто открывает тот же чат, не отбирая
+  управление. `DELETE /client/handoff/{id}` отменяет запрос или уже принятую
+  передачу и снимает владение; так источник возвращает управление себе.
+  `GET /client/handoffs` возвращает `pending`, `outgoing` и `active` с
+  ревизией: после обрыва SSE клиент не теряет баннер. Запрос живёт 2 минуты;
+  исчезновение целевой или исходной сессии отменяет его, а исчезновение
+  владельца снимает блокировку. Целевой экран обязан объявить `handoff: true`
+  в манифесте, иначе запрос получает `409 handoff_not_supported`. Сырые
+  `sessionId` наружу не отдаются, только fingerprint. Handoff не останавливает
+  ход агента: целевой экран догоняет `turnSnapshot`, как при обычном открытии
+  чата.
 - Сопряжение и доверие. `POST /client/devices/self/pair` ставит ключ текущему
   устройству без кода и возвращает его `deviceToken`. Это первый шаг, пока
   требование выключено, и восстановление после потери ключа: новый ключ
@@ -538,8 +567,9 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `chatReadChanged`, `stateAreaChanged`, `draftChanged`, `approval`,
 `approvalResolved`, `question`,
 `questionResolved`, `editFileChanges`, `editFileChangesResolved`,
-`chatStatusChanged`, `clientSessionsChanged`, `attentionDue`,
-`notificationDigestDue`, `modelRuntime`. `modelRuntime` —
+`chatStatusChanged`, `clientSessionsChanged`, `handoffRequested`,
+`handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
+`attentionDue`, `notificationDigestDue`, `modelRuntime`. `modelRuntime` —
 глобальное состояние загрузки моделей, не привязанное к чату; оно приходит и в
 чат-фильтрованный SSE. `chatStatusChanged` несёт тот же снимок, что и
 `GET /attention`, с новой ревизией: окно обновляет бейдж и список решений без
@@ -550,6 +580,20 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 отфильтрованный по чату. `notificationDigestDue` приходит после окончания
 общей паузы уведомлений и несёт дайджест; окно показывает по нему одно
 системное уведомление.
+
+`handoffRequested` приходит только целевому экрану и содержит `handoffId`,
+`chatId`, `chatTitle`, `fromSessionId`, `fromDeviceName`, `toSessionId`, `mode`,
+`expiresAt` и `revision`. `handoffAccepted` рассылается всем окнам: по
+`byCurrentSession` целевой экран отличает своё подтверждение от чужого, а
+остальные понимают, почему чат стал доступен только для чтения. `canRelease`
+отмечает участников передачи — только источник и владелец могут её снять;
+третий экран видит чат только для чтения и кнопки возврата не получает. Отказ
+`handoffDeclined` и отмена `handoffCancelled` адресованы участнику, который их
+ждёт; `handoffEnded` снимает признак владения у всех, например когда владелец
+закрыл экран или чат удалили. Причина уходит в поле `reason`: `expired` для
+истёкшего запроса, `cancelled` для явной отмены, `session_gone` для
+исчезнувшего экрана и `chat_deleted` для удалённого чата. Устаревшее событие
+отбрасывается по `revision`, как `presenceRevision`.
 
 Без `?chatId=` поток остаётся глобальным, но тяжёлые события открытых чатов
 (`textDelta`, `reasoningDelta`, `messageAdded`, `turnSnapshot`, `runChanged`,

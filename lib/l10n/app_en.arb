@@ -135,6 +135,16 @@
   "@inboxAnswerHint": {
     "description": "Placeholder of the answer field in the inbox."
   },
+  "inboxHandedOff": "The chat is controlled by {device}. Decisions are accepted there.",
+  "@inboxHandedOff": {
+    "description": "Inbox hint for a chat that was handed off to another screen: the card explains where the decision must be made.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
   "inboxDismiss": "Dismiss",
   "@inboxDismiss": {
     "description": "Button that removes a finished problem from the inbox without starting a new turn."
@@ -462,6 +472,30 @@
       }
     }
   },
+  "chatDockCollapse": "Hide cards",
+  "@chatDockCollapse": {
+    "description": "Action that folds the attention cards into small badges on a screen that only observes a handed off chat."
+  },
+  "chatDockExpand": "Show cards",
+  "@chatDockExpand": {
+    "description": "Action that unfolds the attention cards after they were collapsed into badges."
+  },
+  "chatDockApprovals": "Waiting for confirmation",
+  "@chatDockApprovals": {
+    "description": "Badge that counts confirmations waiting for a decision on another screen."
+  },
+  "chatDockQuestions": "Waiting for an answer",
+  "@chatDockQuestions": {
+    "description": "Badge that counts agent questions waiting for an answer on another screen."
+  },
+  "chatDockFiles": "Waiting for a file decision",
+  "@chatDockFiles": {
+    "description": "Badge that counts file rollback cards waiting for a decision on another screen."
+  },
+  "chatDockQueue": "Queued messages",
+  "@chatDockQueue": {
+    "description": "Badge that counts messages queued in the chat."
+  },
   "chatConflictTitle": "Draft changed in another window",
   "@chatConflictTitle": {
     "description": "Draft conflict banner and actions."
@@ -671,6 +705,92 @@
   "chatPresenceDisconnectDeviceFailed": "Could not disconnect the device screens",
   "@chatPresenceDisconnectDeviceFailed": {
     "description": "Error when disconnecting all screens of a device failed."
+  },
+  "chatPresenceHandoffOpen": "Open here",
+  "@chatPresenceHandoffOpen": {
+    "description": "Action that asks another screen to open the current chat and take control of it."
+  },
+  "chatPresenceHandoffMirror": "Show here",
+  "@chatPresenceHandoffMirror": {
+    "description": "Action that asks another screen to open the current chat without taking control."
+  },
+  "chatPresenceHandoffFailed": "Could not send the handoff request",
+  "@chatPresenceHandoffFailed": {
+    "description": "Error when requesting a chat handoff to another screen failed."
+  },
+  "chatPresenceHandoffUnsupported": "This screen cannot accept a chat",
+  "@chatPresenceHandoffUnsupported": {
+    "description": "The target screen is an old client without handoff support."
+  },
+  "chatPresenceHandoffBusy": "Another handoff is already in progress",
+  "@chatPresenceHandoffBusy": {
+    "description": "The chat is already handed off or another request is waiting for confirmation."
+  },
+  "chatPresenceHandoffDraftConflict": "Resolve the draft conflict before transferring the chat",
+  "@chatPresenceHandoffDraftConflict": {
+    "description": "A draft conflict must be resolved before the chat can move to another screen."
+  },
+  "chatPresenceHandoffSent": "Waiting for confirmation on {device}",
+  "@chatPresenceHandoffSent": {
+    "description": "The handoff request was delivered and the target screen must confirm it.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "chatHandoffRequestTitle": "Continue the chat here?",
+  "@chatHandoffRequestTitle": {
+    "description": "Title of the banner that asks the target screen to accept a chat handoff."
+  },
+  "chatHandoffRequestMessage": "Continue “{title}” from {device}?",
+  "@chatHandoffRequestMessage": {
+    "description": "Banner text on the target screen of a chat handoff.",
+    "placeholders": {
+      "title": {
+        "type": "String",
+        "example": "Fix the build"
+      },
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      }
+    }
+  },
+  "chatHandoffOpen": "Open",
+  "@chatHandoffOpen": {
+    "description": "Accepts a chat handoff and opens the chat."
+  },
+  "chatHandoffLater": "Not now",
+  "@chatHandoffLater": {
+    "description": "Declines a chat handoff without opening the chat."
+  },
+  "chatHandoffAcceptFailed": "Could not open the chat on this screen",
+  "@chatHandoffAcceptFailed": {
+    "description": "Error when accepting a chat handoff failed, for example because the request expired."
+  },
+  "chatHandoffDeclineFailed": "Could not decline the handoff request",
+  "@chatHandoffDeclineFailed": {
+    "description": "Error when declining a chat handoff failed, for example because the request expired."
+  },
+  "chatHandedOffTo": "Chat continued on {device}. Input is available there.",
+  "@chatHandedOffTo": {
+    "description": "Banner on the source screen after the chat was handed off and became read-only.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "chatHandedOffTakeBack": "Continue here",
+  "@chatHandedOffTakeBack": {
+    "description": "Action on the source screen that takes the chat back from the other screen."
+  },
+  "chatHandedOffTakeBackFailed": "Could not take the chat back",
+  "@chatHandedOffTakeBackFailed": {
+    "description": "Error when taking a handed off chat back failed."
   },
   "chatPresenceKnownDevices": "Known devices",
   "@chatPresenceKnownDevices": {

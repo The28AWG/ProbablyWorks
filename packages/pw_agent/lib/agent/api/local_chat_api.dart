@@ -48,7 +48,8 @@ class LocalChatApi
         AttentionDigestApi,
         AttentionSnoozeApi,
         AttentionPauseApi,
-        ApprovalLookupApi {
+        ApprovalLookupApi,
+        InteractionLookupApi {
   LocalChatApi(AgentHub hub, [this.runtime, this.changes]) : _hub = hub {
     _mentions = MentionSearchService(hub.projectStore, hub.hosts, hub.runtimes);
     // Удаление живёт в отдельном сервисе: тот же путь использует очистка истории.
@@ -498,9 +499,16 @@ class LocalChatApi
   Future<List<UserQuestion>> pendingQuestions(String chatId) async =>
       _hub.broker.pendingQuestions(chatId);
 
+  @override
+  UserQuestion? pendingQuestion(String id) => _hub.broker.pendingQuestion(id);
+
   Future<List<EditFileChangesRequest>> pendingEditFileChanges(
     String chatId,
   ) async => _hub.broker.pendingEditFileChanges(chatId);
+
+  @override
+  EditFileChangesRequest? pendingEditFileChangesRequest(String id) =>
+      _hub.broker.pendingEditFileChangesRequest(id);
 
   Future<void> resumeAfterRestart() => _hub.resumeAfterRestart();
 

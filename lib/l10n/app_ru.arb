@@ -135,6 +135,16 @@
   "@inboxAnswerHint": {
     "description": "Подсказка поля ответа во входящих."
   },
+  "inboxHandedOff": "Чат открыт на {device}: решения принимаются там.",
+  "@inboxHandedOff": {
+    "description": "Подсказка во «Входящих» для переданного чата: карточка объясняет, где принимать решение.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
   "inboxDismiss": "Скрыть",
   "@inboxDismiss": {
     "description": "Кнопка, убирающая завершённую проблему из входящих без нового хода."
@@ -462,6 +472,30 @@
       }
     }
   },
+  "chatDockCollapse": "Скрыть карточки",
+  "@chatDockCollapse": {
+    "description": "Действие, которое сворачивает карточки внимания в маленькие бейджи на экране-наблюдателе."
+  },
+  "chatDockExpand": "Показать карточки",
+  "@chatDockExpand": {
+    "description": "Действие, которое разворачивает карточки внимания после сворачивания в бейджи."
+  },
+  "chatDockApprovals": "Ждут подтверждения",
+  "@chatDockApprovals": {
+    "description": "Бейдж с числом подтверждений, которые ждут решения на другом экране."
+  },
+  "chatDockQuestions": "Ждут ответа",
+  "@chatDockQuestions": {
+    "description": "Бейдж с числом вопросов агента, которые ждут ответа на другом экране."
+  },
+  "chatDockFiles": "Ждут выбора по файлам",
+  "@chatDockFiles": {
+    "description": "Бейдж с числом карточек отката файлов, которые ждут решения на другом экране."
+  },
+  "chatDockQueue": "Очередь сообщений",
+  "@chatDockQueue": {
+    "description": "Бейдж с числом сообщений в очереди чата."
+  },
   "chatConflictTitle": "Черновик изменён в другом окне",
   "@chatConflictTitle": {
     "description": "Draft conflict banner and actions."
@@ -671,6 +705,92 @@
   "chatPresenceDisconnectDeviceFailed": "Не удалось отключить экраны устройства",
   "@chatPresenceDisconnectDeviceFailed": {
     "description": "Ошибка отключения всех экранов устройства."
+  },
+  "chatPresenceHandoffOpen": "Открыть здесь",
+  "@chatPresenceHandoffOpen": {
+    "description": "Действие, которое просит другой экран открыть текущий чат и взять управление."
+  },
+  "chatPresenceHandoffMirror": "Показать здесь",
+  "@chatPresenceHandoffMirror": {
+    "description": "Действие, которое просит другой экран открыть текущий чат без передачи управления."
+  },
+  "chatPresenceHandoffFailed": "Не удалось отправить запрос на перенос",
+  "@chatPresenceHandoffFailed": {
+    "description": "Ошибка запроса переноса чата на другой экран."
+  },
+  "chatPresenceHandoffUnsupported": "Этот экран не умеет принимать чат",
+  "@chatPresenceHandoffUnsupported": {
+    "description": "Целевой экран — старый клиент без поддержки переноса."
+  },
+  "chatPresenceHandoffBusy": "Другой перенос уже выполняется",
+  "@chatPresenceHandoffBusy": {
+    "description": "Чат уже передан или другой запрос ждёт подтверждения."
+  },
+  "chatPresenceHandoffDraftConflict": "Сначала решите конфликт черновика",
+  "@chatPresenceHandoffDraftConflict": {
+    "description": "Перед переносом чата нужно решить конфликт черновика."
+  },
+  "chatPresenceHandoffSent": "Ждём подтверждения на {device}",
+  "@chatPresenceHandoffSent": {
+    "description": "Запрос доставлен, целевой экран должен его подтвердить.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "chatHandoffRequestTitle": "Продолжить чат здесь?",
+  "@chatHandoffRequestTitle": {
+    "description": "Заголовок баннера, который просит целевой экран принять чат."
+  },
+  "chatHandoffRequestMessage": "Продолжить «{title}» с {device}?",
+  "@chatHandoffRequestMessage": {
+    "description": "Текст баннера на целевом экране переноса чата.",
+    "placeholders": {
+      "title": {
+        "type": "String",
+        "example": "Починить сборку"
+      },
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      }
+    }
+  },
+  "chatHandoffOpen": "Открыть",
+  "@chatHandoffOpen": {
+    "description": "Принять перенос и открыть чат."
+  },
+  "chatHandoffLater": "Не сейчас",
+  "@chatHandoffLater": {
+    "description": "Отклонить перенос, не открывая чат."
+  },
+  "chatHandoffAcceptFailed": "Не удалось открыть чат на этом экране",
+  "@chatHandoffAcceptFailed": {
+    "description": "Ошибка принятия переноса, например если запрос уже истёк."
+  },
+  "chatHandoffDeclineFailed": "Не удалось отклонить запрос на перенос",
+  "@chatHandoffDeclineFailed": {
+    "description": "Ошибка отказа от переноса, например если запрос уже истёк."
+  },
+  "chatHandedOffTo": "Чат продолжен на {device}. Ввод доступен там.",
+  "@chatHandedOffTo": {
+    "description": "Баннер на исходном экране после переноса: чат стал доступен только для чтения.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "chatHandedOffTakeBack": "Продолжить здесь",
+  "@chatHandedOffTakeBack": {
+    "description": "Действие на исходном экране, которое возвращает управление чатом с другого экрана."
+  },
+  "chatHandedOffTakeBackFailed": "Не удалось вернуть управление чатом",
+  "@chatHandedOffTakeBackFailed": {
+    "description": "Ошибка возврата управления переданным чатом."
   },
   "chatPresenceKnownDevices": "Известные устройства",
   "@chatPresenceKnownDevices": {

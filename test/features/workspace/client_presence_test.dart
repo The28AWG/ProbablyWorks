@@ -7,6 +7,7 @@ import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/client_presence.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 
 final _now = DateTime.utc(2026, 11, 24, 12);
 
@@ -23,6 +24,7 @@ ClientSessionView _session(
   String clientId = '',
   String deviceName = '',
   String? deviceId,
+  DeviceCapabilities? capabilities,
 }) => ClientSessionView(
   id: id,
   deviceId: deviceId ?? id,
@@ -45,6 +47,7 @@ ClientSessionView _session(
   activeChatAtEnd: activeChatAtEnd,
   online: true,
   current: current,
+  capabilities: capabilities,
 );
 
 void main() {
@@ -775,5 +778,118 @@ void main() {
     // потеряться, а список должен позволить повторить попытку.
     expect(find.text('Connected screens'), findsOneWidget);
     expect(find.text('Could not disconnect the screen'), findsOneWidget);
+  });
+
+  testWidgets('offers a handoff only for capable foreign screens', (
+    tester,
+  ) async {
+    final sessions = [
+      _session('s1', current: true),
+      _session(
+        's2',
+        clientId: 'phone-install',
+        platform: 'android',
+        capabilities: const DeviceCapabilities(handoff: true),
+      ),
+      // На этом экране уже открыт тот же чат: открывать его ещё раз незачем.
+      _session(
+        's3',
+        clientId: 'tablet-install',
+        platform: 'android',
+        activeChatId: 'c1',
+        capabilities: const DeviceCapabilities(handoff: true),
+      ),
+    ];
+    final requests = <(String, ClientHandoffMode)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: sessions,
+            handoffChatId: 'c1',
+            onHandoff: (sessionId, mode) async {
+              requests.add((sessionId, mode));
+              return null;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+
+    // Только у экрана без этого чата есть действие; у s3 чат уже открыт.
+    expect(find.byIcon(Icons.open_in_new), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.open_in_new));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open here'));
+    await tester.pumpAndSettle();
+
+    expect(requests, [('s2', ClientHandoffMode.move)]);
+    expect(find.textContaining('Waiting for confirmation'), findsOneWidget);
+  });
+
+  testWidgets('the handoff notice clears when the target answers', (
+    tester,
+  ) async {
+    final events = StreamController<ClientHandoffEvent>.broadcast();
+    addTearDown(events.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: [
+              _session('s1', current: true),
+              _session(
+                's2',
+                clientId: 'phone-install',
+                platform: 'android',
+                capabilities: const DeviceCapabilities(handoff: true),
+              ),
+            ],
+            handoffChatId: 'c1',
+            handoffEvents: events.stream,
+            onHandoff: (sessionId, mode) async => null,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.open_in_new));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open here'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for confirmation on'), findsOneWidget);
+
+    // Чужой чат ожидание не снимает: запрос отсюда один и он про 'c1'.
+    events.add(
+      const ClientHandoffDeclined(
+        handoffId: 'h-other',
+        chatId: 'c2',
+        revision: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Waiting for confirmation'),
+      findsAtLeastNWidgets(1),
+    );
+
+    events.add(
+      const ClientHandoffDeclined(handoffId: 'h1', chatId: 'c1', revision: 2),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for confirmation'), findsNothing);
   });
 }

@@ -78,6 +78,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatDraftConflictAcceptRemote>(_onConflictAcceptRemote);
     on<_ConflictChanged>(_onConflictChanged);
     on<_SessionsChanged>(_onSessionsChanged);
+    on<_HandoffChanged>(_onHandoffChanged);
+    on<_HandoffOwnerChanged>(
+      (event, emit) => _applyHandoffOwner(event.owner, emit),
+    );
     on<ChatContinued>((_, _) async => _session?.continueAfterStepLimit());
     on<ChatRegenerateRequested>((_, _) async {
       await _session?.regenerateLast();
@@ -128,6 +132,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<_HostsChanged>(
       (event, emit) => emit(state.copyWith(hosts: event.hosts)),
     );
+    // Переподключение важно и до открытия чата: снимок владельца читается по
+    // событию, а пропустить его из-за порядка подписок нельзя.
+    if (_hub case final ChatReconnectApi reconnect) {
+      _reconnectSub = reconnect.reconnects.listen(
+        (_) => add(const _Reconnect()),
+      );
+    }
   }
 
   final ChatApi _hub;
@@ -174,7 +185,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   StreamSubscription<InteractionResolution>? _resolutionSub;
   StreamSubscription<DraftConflict>? _conflictSub;
   StreamSubscription<List<ClientSessionView>>? _sessionsSub;
+  StreamSubscription<ClientHandoffEvent>? _handoffSub;
   List<ClientSessionView> _sessionsList = const [];
+
+  /// Чаты, управление которыми передано другому экрану: имя экрана для
+  /// баннера и id передачи для возврата управления.
+  ///
+  /// Id есть только у участника передачи: третий экран видит чат только для
+  /// чтения, а снять чужую передачу сервер ему не разрешит. Собирается из
+  /// снимка и событий handoff, а не из состояния открытого чата: событие о
+  /// чужом чате приходит и тогда, когда он не открыт, а переключение на
+  /// переданный чат не должно открывать его для записи.
+  final _handoffOwners = <String, ({String deviceName, String? releaseId})>{};
 
   /// Общие подписки блока (каталог, хосты, журнал шагов): живут, пока открыт блок, и не зависят от чата.
   var _sharedWatching = false;
@@ -242,6 +264,11 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         draftConflict: _drafts.conflictFor(event.chatId),
         clientSessions: _sessionsList,
         otherSessions: _otherSessions(event.chatId),
+        // Передача управления — свойство чата, а не открытого экрана: если
+        // вернуться в переданный чат, он сразу должен остаться только для
+        // чтения, а не ждать ответа снимка.
+        handedOffTo: _handoffOwners[event.chatId]?.deviceName,
+        handedOffHandoffId: _handoffOwners[event.chatId]?.releaseId,
         loading: true,
       ),
       _drafts.of(event.chatId),
@@ -334,6 +361,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _resolutionSub?.cancel();
     await _conflictSub?.cancel();
     await _sessionsSub?.cancel();
+    await _handoffSub?.cancel();
     await _reconnectSub?.cancel();
     await _catalogSub?.cancel();
     await _hostsSub?.cancel();
@@ -388,10 +416,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _draftSub = _hub.chatStore.watchDraftChanges().listen(
       (chatId) => unawaited(_refreshDraft(chatId)),
     );
-    final hub = _hub;
-    if (hub is ChatReconnectApi) {
-      _reconnectSub = hub.reconnects.listen((_) => add(const _Reconnect()));
-    }
   }
 
   Future<void> _refreshDraft(String chatId) async {
@@ -445,6 +469,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _conflictSub = null;
     await _sessionsSub?.cancel();
     _sessionsSub = null;
+    await _handoffSub?.cancel();
+    _handoffSub = null;
     _pendingLive.clear();
     _session = null;
   }
@@ -481,12 +507,23 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       );
       unawaited(_refreshSessions(sessions));
     }
+    final handoffs = _handoffApi;
+    if (handoffs != null) {
+      // Снимок владельца читает `_onOpened` после смены состояния: до неё
+      // ответ снимка относился бы к прежнему чату.
+      _handoffSub = handoffs.handoffEvents.listen(
+        (event) => add(_HandoffChanged(event)),
+      );
+    }
   }
 
   Future<void> _onOpened(ChatOpened event, Emitter<ChatState> emit) async {
     await _attach(event.chatId);
     // Смена чата: композер и шапка держат прежние значения до прихода данных нового чата.
     if (state.chatId != event.chatId) emit(_switchState(event));
+    // Снимок владельца читаем сразу после смены чата: до неё ответ относился бы
+    // к прежнему чату, а в конце загрузки состояние наблюдения опоздало бы.
+    unawaited(_refreshHandoffState(chatId: event.chatId));
     // После первого состояния: подписка на каталог сразу отдаёт текущее значение, и оно не должно
     // выйти отдельным кадром до загрузки чата.
     _watchShared();
@@ -691,6 +728,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) async {
     if (event.text.trim().isEmpty && event.attachments.isEmpty) return;
+    // Чат передан другому экрану: сервер всё равно отклонит запись, а
+    // показывать ошибку на каждый Enter хуже, чем сразу не отправлять.
+    if (state.handedOff) return;
     final created = state.unsaved;
     if (created) await _saveNewChat(emit);
     final session = _session;
@@ -700,15 +740,34 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _composerMentions = const [];
     emit(state.copyWith(attachments: const [], mentions: const []));
     _saveDraft();
-    await session.submit(
-      event.text,
-      attachments: event.attachments,
-      mentions: event.mentions,
-      sendNow: event.sendNow,
-      // Идентификатор создан вместе с событием: повторная доставка той же
-      // отправки не создаст второе сообщение после потерянного ответа.
-      clientMessageId: event.clientMessageId,
-    );
+    try {
+      await session.submit(
+        event.text,
+        attachments: event.attachments,
+        mentions: event.mentions,
+        sendNow: event.sendNow,
+        // Идентификатор создан вместе с событием: повторная доставка той же
+        // отправки не создаст второе сообщение после потерянного ответа.
+        clientMessageId: event.clientMessageId,
+      );
+    } on AgentApiException catch (error) {
+      if (error.code != 'chat_handed_off') rethrow;
+      // Окно ещё не знало о передаче (событие не дошло). Возвращаем текст в
+      // поле, чтобы он не пропал, и перечитываем владельца чата.
+      _composerText = event.text;
+      _composerMentions = event.mentions;
+      _saveDraft();
+      emit(
+        state.copyWith(
+          draft: event.text,
+          draftId: state.draftId + 1,
+          attachments: event.attachments,
+          mentions: event.mentions,
+        ),
+      );
+      await _refreshHandoffState();
+      return;
+    }
     emit(state.copyWith(queue: _queueItems(), clearFailure: true));
     if (created) onChatCreated?.call(state.chatId!);
   }
@@ -1312,6 +1371,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Future<void> _onReconnect(_Reconnect event, Emitter<ChatState> emit) async {
     final chatId = state.chatId;
     if (chatId == null) return;
+    // Владение чатом живёт в памяти сервера: за время обрыва его могли снять,
+    // передать дальше или потерять вместе с перезапуском. Без этого чтения
+    // источник остался бы только для чтения, а новый владелец — писателем.
+    unawaited(_refreshHandoffState(chatId: chatId));
     try {
       // openChat на удалённом клиенте заново читает очередь, снимок хода и
       // карточки; локальному восстановлению это не вредит.
@@ -1502,6 +1565,208 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       return true;
     } on Object {
       return false;
+    }
+  }
+
+  ClientHandoffApi? get _handoffApi {
+    final Object hub = _hub;
+    return hub is ClientHandoffApi ? hub : null;
+  }
+
+  /// Умеет ли подключённый агент передачу чата на другой экран.
+  ///
+  /// Встроенный агент и старый демон не умеют: действие в списке экранов
+  /// скрыто, а чат работает как раньше.
+  bool get supportsHandoff => _handoffApi?.supportsHandoff ?? false;
+
+  /// События handoff агента. Диалог экранов очищает по ним ожидание ответа,
+  /// а встроенный агент отдаёт пустой поток.
+  Stream<ClientHandoffEvent> get handoffEvents =>
+      _handoffApi?.handoffEvents ?? const Stream<ClientHandoffEvent>.empty();
+
+  /// Просит другой экран продолжить открытый чат.
+  ///
+  /// Перед запросом черновик и правки сохраняются: иначе целевой экран увидел
+  /// бы старую версию, а источник остался бы с «потерянной» правкой. Если
+  /// черновик конфликтует, передача не начинается: решать конфликт должен
+  /// пользователь, а не перенос.
+  Future<HandoffRequestProblem?> handoffTo(
+    String targetSessionId,
+    ClientHandoffMode mode,
+  ) async {
+    final api = _handoffApi;
+    final chatId = state.chatId;
+    if (api == null || !api.supportsHandoff || chatId == null) {
+      return HandoffRequestProblem.unsupported;
+    }
+    if (state.handedOff) return HandoffRequestProblem.busy;
+    if (_drafts.conflictFor(chatId) != null) {
+      return HandoffRequestProblem.draftConflict;
+    }
+    _saveDraft();
+    await _drafts.flush();
+    if (_drafts.conflictFor(chatId) != null) {
+      return HandoffRequestProblem.draftConflict;
+    }
+    try {
+      await api.requestHandoff(
+        chatId,
+        targetSessionId: targetSessionId,
+        mode: mode,
+      );
+      return null;
+    } on AgentApiException catch (error) {
+      return switch (error.code) {
+        'handoff_not_supported' => HandoffRequestProblem.unsupported,
+        'handoff_in_progress' ||
+        'handoff_unavailable' ||
+        'chat_handed_off' => HandoffRequestProblem.busy,
+        // Целевой экран уже отключился или это тот же экран: диалог говорит
+        // «не удалось отправить», а не «экран не умеет принимать чат».
+        _ => HandoffRequestProblem.unavailable,
+      };
+    } on Object {
+      return HandoffRequestProblem.unavailable;
+    }
+  }
+
+  /// Перечитывает активные передачи и обновляет режим только для чтения.
+  Future<void> _refreshHandoffState({String? chatId}) async {
+    final api = _handoffApi;
+    final current = chatId ?? state.chatId;
+    if (api == null || current == null) return;
+    try {
+      final snapshot = await api.refreshHandoffs();
+      if (isClosed) return;
+      // Кэш обновляем всегда: снимок описывает все чаты, и следующий открытый
+      // чат должен получить актуального владельца без лишнего запроса.
+      _storeHandoffOwners(snapshot);
+      if (state.chatId != current) return;
+      add(_HandoffOwnerChanged(snapshot.ownerOf(current)));
+    } on Object {
+      // Старый сервер или сеть: чат остаётся доступным, пока не придёт
+      // событие или не сработает серверная проверка.
+    }
+  }
+
+  /// Заменяет кэш владельцев снимком.
+  ///
+  /// Снимок важнее накопленного: события могли не дойти, пока SSE был закрыт,
+  /// и частичное слияние оставило бы фантомного владельца.
+  void _storeHandoffOwners(ClientHandoffSnapshot snapshot) {
+    _handoffOwners
+      ..clear()
+      ..addEntries([
+        for (final owner in snapshot.active)
+          if (!owner.ownedByCurrent)
+            MapEntry(owner.chatId, (
+              deviceName: owner.ownerDeviceName,
+              // Кнопку возврата показывает только участник передачи: третий
+              // экран видит чат только для чтения.
+              releaseId: owner.canRelease ? owner.handoffId : null,
+            )),
+      ]);
+  }
+
+  /// Возвращает управление чатом на этот экран.
+  ///
+  /// Снимает принятую передачу: сервер удаляет владельца, после чего писать
+  /// снова может любой экран. `false` — снять передачу не удалось или чат
+  /// остался за другим экраном; состояние в обоих случаях перечитывается.
+  Future<bool> releaseHandoff() async {
+    final api = _handoffApi;
+    final chatId = state.chatId;
+    final handoffId = state.handedOffHandoffId;
+    if (api == null || chatId == null || handoffId == null) return false;
+    try {
+      await api.cancelHandoff(handoffId);
+    } on AgentApiException catch (error) {
+      // `handoff_unavailable` значит, что записи уже нет. Свободен ли чат на
+      // самом деле, покажет снимок: передачу мог снять другой экран, а могла
+      // остаться чужая.
+      if (error.code != 'handoff_unavailable') return false;
+    } on Object {
+      return false;
+    }
+    try {
+      final snapshot = await api.refreshHandoffs();
+      if (isClosed) return false;
+      _storeHandoffOwners(snapshot);
+      final owner = snapshot.ownerOf(chatId);
+      // Пока шёл запрос, пользователь мог открыть другой чат: чужой снимок в
+      // его состояние не применяем, но кэш уже обновлён.
+      if (state.chatId == chatId) add(_HandoffOwnerChanged(owner));
+      return owner == null || owner.ownedByCurrent;
+    } on Object {
+      return false;
+    }
+  }
+
+  void _onHandoffChanged(_HandoffChanged event, Emitter<ChatState> emit) {
+    final change = event.event;
+    switch (change) {
+      case ClientHandoffAccepted():
+        if (change.mode == ClientHandoffMode.mirror) return;
+        final releaseId = change.canRelease ? change.handoffId : null;
+        if (change.byCurrentSession) {
+          _handoffOwners.remove(change.chatId);
+        } else {
+          _handoffOwners[change.chatId] = (
+            deviceName: change.toDeviceName,
+            releaseId: releaseId,
+          );
+        }
+        if (state.chatId != change.chatId) return;
+        emit(
+          change.byCurrentSession
+              ? state.copyWith(clearHandedOffTo: true)
+              : state.copyWith(
+                  handedOffTo: change.toDeviceName,
+                  handedOffHandoffId: releaseId,
+                  clearHandedOffHandoffId: releaseId == null,
+                ),
+        );
+      case ClientHandoffEnded():
+        _handoffOwners.remove(change.chatId);
+        if (state.chatId != change.chatId) return;
+        emit(state.copyWith(clearHandedOffTo: true));
+      case ClientHandoffRequested():
+      case ClientHandoffDeclined():
+      case ClientHandoffCancelled():
+        // Входящий запрос показывает оболочка, а отказ и отмена касаются
+        // исходящего запроса источника. Экран чата это не меняет.
+        break;
+    }
+  }
+
+  /// Применяет владельца чата к состоянию экрана.
+  ///
+  /// Владелец приходит из снимка, который мог быть запрошен для другого чата:
+  /// чужую запись к открытому экрану не применяем.
+  void _applyHandoffOwner(
+    ClientHandoffOwnerView? owner,
+    Emitter<ChatState> emit,
+  ) {
+    if (owner != null && owner.chatId != state.chatId) return;
+    if (owner == null || owner.ownedByCurrent) {
+      _handoffOwners.remove(state.chatId);
+      if (state.handedOff) emit(state.copyWith(clearHandedOffTo: true));
+      return;
+    }
+    final releaseId = owner.canRelease ? owner.handoffId : null;
+    _handoffOwners[owner.chatId] = (
+      deviceName: owner.ownerDeviceName,
+      releaseId: releaseId,
+    );
+    if (state.handedOffTo != owner.ownerDeviceName ||
+        state.handedOffHandoffId != releaseId) {
+      emit(
+        state.copyWith(
+          handedOffTo: owner.ownerDeviceName,
+          handedOffHandoffId: releaseId,
+          clearHandedOffHandoffId: releaseId == null,
+        ),
+      );
     }
   }
 
@@ -1722,4 +1987,18 @@ final class _SessionsChanged extends ChatEvent {
   const _SessionsChanged(this.sessions);
 
   final List<ClientSessionView> sessions;
+}
+
+/// Пришло событие handoff: смена владельца меняет режим чата.
+final class _HandoffChanged extends ChatEvent {
+  const _HandoffChanged(this.event);
+
+  final ClientHandoffEvent event;
+}
+
+/// Перечитанный владелец чата после открытия или переподключения.
+final class _HandoffOwnerChanged extends ChatEvent {
+  const _HandoffOwnerChanged(this.owner);
+
+  final ClientHandoffOwnerView? owner;
 }

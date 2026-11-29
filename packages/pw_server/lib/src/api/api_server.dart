@@ -52,6 +52,7 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 import 'package:pw_server/src/api/api_access_log.dart';
 import 'package:pw_server/src/api/api_rate_limiter.dart';
 import 'package:pw_server/src/api/api_token.dart';
+import 'package:pw_server/src/api/client_handoff.dart';
 import 'package:pw_server/src/api/client_session.dart';
 import 'package:pw_server/src/api/device_pairing.dart';
 import 'package:pw_server/src/web/static_web.dart';
@@ -84,6 +85,7 @@ final class ApiServer {
     this.requestTimeout = const Duration(minutes: 5),
     ApiRateLimiter? rateLimiter,
     ClientSessionRegistry? clientSessions,
+    ClientHandoffRegistry? handoffs,
     this.clientDevices,
     this.devicePush,
     this.devicePushApi,
@@ -96,10 +98,39 @@ final class ApiServer {
        _projectsApi = projects,
        _rateLimiter = rateLimiter ?? ApiRateLimiter(),
        _clientSessions = clientSessions ?? ClientSessionRegistry(),
+       _handoffs = handoffs ?? ClientHandoffRegistry(),
        _pairing = pairing ?? DevicePairingService(),
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
        assert(maxConcurrentRequests > 0),
        assert(requestTimeout > Duration.zero) {
+    // Истёкший запрос исчезает сам: целевой экран иначе показывал бы баннер,
+    // который уже нельзя подтвердить, а источник — «ждём ответа» навсегда.
+    _handoffs.onExpired = (expired) {
+      for (final request in expired) {
+        _emitHandoffEvent(
+          name: 'handoffCancelled',
+          chatId: request.chatId,
+          targetSessionId: request.toSessionId,
+          data: {
+            'handoffId': request.id,
+            'chatId': request.chatId,
+            'reason': 'expired',
+            'revision': _handoffs.revision,
+          },
+        );
+        _emitHandoffEvent(
+          name: 'handoffCancelled',
+          chatId: request.chatId,
+          targetSessionId: request.fromSessionId,
+          data: {
+            'handoffId': request.id,
+            'chatId': request.chatId,
+            'reason': 'expired',
+            'revision': _handoffs.revision,
+          },
+        );
+      }
+    };
     // Сессия исчезает раньше следующего снимка: сохраняем её последнюю
     // активность в реестре устройств, иначе офлайн-устройство показывало бы
     // время рукопожатия вместо последнего запроса.
@@ -112,8 +143,14 @@ final class ApiServer {
         _deviceCache[key] = cached.copyWith(lastSeenAt: session.lastSeenAt);
       }
       final store = clientDevices;
-      if (store == null) return;
-      unawaited(store.touch(key, session.lastSeenAt));
+      if (store != null) {
+        unawaited(store.touch(key, session.lastSeenAt));
+      }
+      // Владелец чата и адресат запроса — живые представления. После их
+      // исчезновения нельзя ни блокировать ввод навсегда, ни ждать
+      // подтверждения от закрытого экрана.
+      final cleanup = _handoffs.cleanupSession(session.id);
+      _emitHandoffCleanup(cleanup, reason: 'session_gone');
     };
     // Одна подписка на весь сервер: иначе каждая SSE-подписка добавляла бы
     // своё событие в общий _stateEvents и N клиентов получали бы N^2 копий.
@@ -268,6 +305,9 @@ final class ApiServer {
   final String instanceId;
 
   final ClientSessionRegistry _clientSessions;
+
+  /// Реестр handoff-записей. Живёт в памяти вместе с сессиями.
+  final ClientHandoffRegistry _handoffs;
   late final StreamSubscription<void> _sessionChangesSub;
   late final StreamSubscription<SharedResource>? _domainChangesSub;
   StreamSubscription<void>? _settingsChangesSub;
@@ -336,6 +376,7 @@ final class ApiServer {
     _pendingStateAreas.clear();
     _pendingChatChanges.clear();
     _clientSessions.dispose();
+    _handoffs.dispose();
     await _stateEvents.close();
     await _server?.close(force: true);
     _server = null;
@@ -1191,6 +1232,29 @@ final class ApiServer {
         request.method == 'PUT') {
       return _updateChatSubscriptions(request);
     }
+    if (rest.length == 1 &&
+        rest.first == 'handoffs' &&
+        request.method == 'GET') {
+      return _listHandoffs(request);
+    }
+    if (rest.length == 1 &&
+        rest.first == 'handoff' &&
+        request.method == 'POST') {
+      return _requestHandoff(request);
+    }
+    if (rest.length == 3 && rest.first == 'handoff') {
+      if (rest[2] == 'accept' && request.method == 'POST') {
+        return _acceptHandoff(request, rest[1]);
+      }
+      if (rest[2] == 'decline' && request.method == 'POST') {
+        return _declineHandoff(request, rest[1]);
+      }
+    }
+    if (rest.length == 2 &&
+        rest.first == 'handoff' &&
+        request.method == 'DELETE') {
+      return _cancelHandoff(request, rest[1]);
+    }
     throw const AgentApiException(
       HttpStatus.notFound,
       'not_found',
@@ -1323,6 +1387,9 @@ final class ApiServer {
       // просто не показывает действие, если поля нет.
       'supportsControl': true,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
+      // Новый сервер умеет транзакцию handoff. Старый клиент просто не
+      // показывает действие, если поля нет.
+      'supportsHandoff': true,
       // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
       // ответ позволяет отличить сервер, который понял поле, от старого.
       'capabilities': session.capabilities?.toJson(),
@@ -1507,6 +1574,7 @@ final class ApiServer {
       'instanceId': instanceId,
       'presenceRevision': _clientSessions.revision,
       'supportsControl': true,
+      'supportsHandoff': true,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -1539,6 +1607,7 @@ final class ApiServer {
       'devices': _clientDevicesJson(currentSessionId: current),
       'presenceRevision': _clientSessions.revision,
       'supportsControl': true,
+      'supportsHandoff': true,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -2371,6 +2440,433 @@ final class ApiServer {
     _json(request.response, HttpStatus.noContent, {});
   }
 
+  /// Снимок handoff для текущего представления.
+  ///
+  /// Входящие запросы нужны целевому экрану для баннера, исходящие — источнику
+  /// для «ждём подтверждения», а принятые передачи — всем: по ним каждое окно
+  /// понимает, почему чат стал доступен только для чтения.
+  Future<void> _listHandoffs(HttpRequest request) {
+    final session = _requireHandoffSession(request);
+    _json(request.response, HttpStatus.ok, _handoffSnapshotJson(session));
+    return Future<void>.value();
+  }
+
+  /// Создаёт запрос «продолжить чат на другом экране».
+  ///
+  /// Это ещё не передача: целевой экран должен подтвердить. Сервер проверяет
+  /// живую сессию, возможность принять handoff и текущего владельца чата,
+  /// чтобы устаревшее окно не отняло управление у нового.
+  Future<void> _requestHandoff(HttpRequest request) async {
+    final session = _requireHandoffSession(request);
+    final body = await _body(request);
+    final chatId = _string(body, 'chatId');
+    final targetFingerprint = _string(body, 'targetSession');
+    final mode = HandoffMode.parse(body['mode'] ?? HandoffMode.move.name);
+    if (mode == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_handoff_mode',
+        'mode must be "move" or "mirror"',
+      );
+    }
+    final chat = await _backend.chat(chatId);
+    if (chat == null) {
+      throw AgentApiException(
+        HttpStatus.notFound,
+        'chat_not_found',
+        'chat $chatId not found',
+      );
+    }
+    final target = _sessionByFingerprint(targetFingerprint);
+    if (target == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'handoff_target_not_found',
+        'the target screen is not connected',
+      );
+    }
+    if (target.id == session.id) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'handoff_same_session',
+        'the chat is already open on this screen',
+      );
+    }
+    // Старый клиент не покажет баннер подтверждения. Отправлять ему запрос
+    // бессмысленно: он либо молча проигнорирует событие, либо откроет чат без
+    // подтверждения, чего транзакция как раз должна избегать.
+    if (target.capabilities?.handoff != true) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'handoff_not_supported',
+        'the target screen cannot accept a handoff',
+      );
+    }
+    final owner = _handoffs.ownerOf(chatId);
+    if (owner != null && owner.ownerSessionId != session.id) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'chat_handed_off',
+        'the chat is controlled by another screen',
+      );
+    }
+    final anchor = body['anchorSeq'];
+    final requestRecord = _handoffs.request(
+      chatId: chatId,
+      chatTitle: chat.title,
+      fromSessionId: session.id,
+      toSessionId: target.id,
+      mode: mode,
+      anchorSeq: anchor is num && anchor.isFinite && anchor >= 0
+          ? anchor.toInt()
+          : null,
+    );
+    if (requestRecord == null) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'handoff_in_progress',
+        'another handoff for this chat is already waiting',
+      );
+    }
+    _emitHandoffEvent(
+      name: 'handoffRequested',
+      chatId: chatId,
+      targetSessionId: target.id,
+      data: _handoffRequestJson(requestRecord),
+    );
+    _json(
+      request.response,
+      HttpStatus.accepted,
+      _handoffRequestJson(requestRecord),
+    );
+  }
+
+  /// Подтверждает входящий запрос от имени целевого экрана.
+  Future<void> _acceptHandoff(HttpRequest request, String id) {
+    final session = _requireHandoffSession(request);
+    final accepted = _handoffs.accept(id, session.id);
+    if (accepted == null) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'handoff_unavailable',
+        'the handoff request is no longer available',
+      );
+    }
+    _emitHandoffAccepted(accepted);
+    _json(request.response, HttpStatus.ok, _handoffAcceptedJson(accepted));
+    return Future<void>.value();
+  }
+
+  /// Отклоняет входящий запрос. Источник сразу узнаёт ответ.
+  Future<void> _declineHandoff(HttpRequest request, String id) {
+    final session = _requireHandoffSession(request);
+    final declined = _handoffs.decline(id, session.id);
+    if (declined == null) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'handoff_unavailable',
+        'the handoff request is no longer available',
+      );
+    }
+    _emitHandoffEvent(
+      name: 'handoffDeclined',
+      chatId: declined.chatId,
+      targetSessionId: declined.fromSessionId,
+      data: {
+        'handoffId': declined.id,
+        'chatId': declined.chatId,
+        'revision': _handoffs.revision,
+      },
+    );
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Отменяет запрос или уже принятую передачу.
+  ///
+  /// Источник может передумать до подтверждения, а любой участник — отпустить
+  /// управление после. В обоих случаях чат снова доступен для ввода.
+  Future<void> _cancelHandoff(HttpRequest request, String id) {
+    final session = _requireHandoffSession(request);
+    final cancelled = _handoffs.cancel(id, session.id);
+    if (cancelled == null) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'handoff_unavailable',
+        'the handoff is no longer active',
+      );
+    }
+    final record = cancelled.request;
+    _emitHandoffEvent(
+      name: 'handoffCancelled',
+      chatId: record.chatId,
+      targetSessionId: record.fromSessionId == session.id
+          ? record.toSessionId
+          : record.fromSessionId,
+      data: {
+        'handoffId': record.id,
+        'chatId': record.chatId,
+        'reason': 'cancelled',
+        'revision': _handoffs.revision,
+      },
+    );
+    if (cancelled.released case final owner?) {
+      _emitHandoffEnded(owner, reason: 'cancelled');
+    }
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Сессия, от имени которой пришёл запрос handoff.
+  ClientSession _requireHandoffSession(HttpRequest request) {
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.gone,
+        'session_expired',
+        'session is unknown or expired',
+      );
+    }
+    return session;
+  }
+
+  /// Находит живое представление по короткому fingerprint из списка экранов.
+  ClientSession? _sessionByFingerprint(String fingerprint) {
+    if (fingerprint.isEmpty) return null;
+    for (final session in _clientSessions.list()) {
+      if (ApiAccessLog.fingerprint(session.id) == fingerprint) return session;
+    }
+    return null;
+  }
+
+  /// Снимок handoff вместе с ревизией.
+  Map<String, Object?> _handoffSnapshotJson(ClientSession session) => {
+    'revision': _handoffs.revision,
+    'supportsHandoff': true,
+    'pending': [
+      for (final request in _handoffs.pendingForSession(session.id))
+        _handoffRequestJson(request),
+    ],
+    'outgoing': [
+      for (final request in _handoffs.pendingFrom(session.id))
+        _handoffRequestJson(request),
+    ],
+    'active': [
+      for (final owner in _handoffs.owners())
+        _handoffOwnerJson(owner, currentSessionId: session.id),
+    ],
+  };
+
+  /// JSON запроса. Сырые id сессий наружу не отдаются, только fingerprint.
+  Map<String, Object?> _handoffRequestJson(ClientHandoffRequest request) {
+    final from = _clientSessions.byId(request.fromSessionId);
+    return {
+      'revision': _handoffs.revision,
+      'handoffId': request.id,
+      'chatId': request.chatId,
+      'chatTitle': request.chatTitle,
+      'fromSessionId': ApiAccessLog.fingerprint(request.fromSessionId),
+      'fromDeviceName': from == null ? '' : _deviceNameFor(from),
+      'toSessionId': ApiAccessLog.fingerprint(request.toSessionId),
+      'mode': request.mode.name,
+      'anchorSeq': request.anchorSeq,
+      'createdAt': request.createdAt.toUtc().toIso8601String(),
+      'expiresAt': request.expiresAt.toUtc().toIso8601String(),
+    };
+  }
+
+  /// JSON принятой передачи.
+  Map<String, Object?> _handoffAcceptedJson(ClientHandoffRequest request) {
+    final target = _clientSessions.byId(request.toSessionId);
+    return {
+      'revision': _handoffs.revision,
+      'handoffId': request.id,
+      'chatId': request.chatId,
+      'toSessionId': ApiAccessLog.fingerprint(request.toSessionId),
+      'toDeviceName': target == null ? '' : _deviceNameFor(target),
+      'mode': request.mode.name,
+      'generation': request.generation ?? 0,
+    };
+  }
+
+  /// JSON владельца чата.
+  Map<String, Object?> _handoffOwnerJson(
+    ClientHandoffOwner owner, {
+    required String currentSessionId,
+  }) {
+    final session = _clientSessions.byId(owner.ownerSessionId);
+    return {
+      'revision': _handoffs.revision,
+      'handoffId': owner.handoffId,
+      'chatId': owner.chatId,
+      'fromSessionId': ApiAccessLog.fingerprint(owner.fromSessionId),
+      'ownerSessionId': ApiAccessLog.fingerprint(owner.ownerSessionId),
+      'ownerDeviceName': session == null ? '' : _deviceNameFor(session),
+      'mode': HandoffMode.move.name,
+      'generation': owner.generation,
+      'acceptedAt': owner.acceptedAt.toUtc().toIso8601String(),
+      'ownedByCurrent': owner.ownerSessionId == currentSessionId,
+      // Снять передачу может только её участник: источник передумал или
+      // целевой экран отпускает управление. Третьему экрану кнопка не нужна:
+      // сервер всё равно отклонит его запрос.
+      'canRelease':
+          owner.fromSessionId == currentSessionId ||
+          owner.ownerSessionId == currentSessionId,
+    };
+  }
+
+  /// Публикует handoff-событие. [targetSessionId] ограничивает доставку одним
+  /// представлением; без него событие видят все окна.
+  void _emitHandoffEvent({
+    required String name,
+    required String chatId,
+    required Map<String, Object?> data,
+    String? targetSessionId,
+  }) {
+    if (_stateEvents.isClosed) return;
+    _stateEvents.add(
+      _HandoffEvent(
+        name: name,
+        chatId: chatId,
+        targetSessionId: targetSessionId,
+        data: data,
+      ),
+    );
+  }
+
+  /// Сообщает о принятой передаче всем окнам.
+  void _emitHandoffAccepted(ClientHandoffRequest request) {
+    final target = _clientSessions.byId(request.toSessionId);
+    _emitHandoffEvent(
+      name: 'handoffAccepted',
+      chatId: request.chatId,
+      data: {
+        'revision': _handoffs.revision,
+        'handoffId': request.id,
+        'chatId': request.chatId,
+        'fromSessionId': ApiAccessLog.fingerprint(request.fromSessionId),
+        'toSessionId': ApiAccessLog.fingerprint(request.toSessionId),
+        'toDeviceName': target == null ? '' : _deviceNameFor(target),
+        'mode': request.mode.name,
+        'generation': request.generation ?? 0,
+      },
+    );
+  }
+
+  /// Сообщает, что владение чатом снято.
+  void _emitHandoffEnded(ClientHandoffOwner owner, {required String reason}) {
+    _emitHandoffEvent(
+      name: 'handoffEnded',
+      chatId: owner.chatId,
+      data: {
+        'revision': _handoffs.revision,
+        'handoffId': owner.handoffId,
+        'chatId': owner.chatId,
+        'generation': owner.generation,
+        'reason': reason,
+      },
+    );
+  }
+
+  /// Рассылает последствия исчезнувшей сессии или удалённого чата.
+  ///
+  /// [reason] — почему запись исчезла: `session_gone` для закрытого экрана и
+  /// `chat_deleted` для удалённого чата. Причина уходит клиенту, чтобы он
+  /// отличил обрыв участника от собственной отмены.
+  ///
+  /// Запрос уходит обоим участникам: тот, кто ещё жив, должен убрать баннер
+  /// или перестать ждать ответа. Исчезнувшая сессия событие всё равно не
+  /// получит, а адресность не даёт запросу всплыть на третьем экране.
+  void _emitHandoffCleanup(
+    ClientHandoffCleanup cleanup, {
+    required String reason,
+  }) {
+    for (final request in cleanup.cancelled) {
+      for (final target in {request.fromSessionId, request.toSessionId}) {
+        _emitHandoffEvent(
+          name: 'handoffCancelled',
+          chatId: request.chatId,
+          targetSessionId: target,
+          data: {
+            'revision': _handoffs.revision,
+            'handoffId': request.id,
+            'chatId': request.chatId,
+            'reason': reason,
+          },
+        );
+      }
+    }
+    for (final owner in cleanup.released) {
+      _emitHandoffEnded(owner, reason: reason);
+    }
+  }
+
+  /// Проверяет, что текущее представление владеет чатом после `move`.
+  ///
+  /// Проверка стоит на всех изменяющих маршрутах чата, а не только в
+  /// отправке сообщения: очередь, черновик, правки, метаданные, ход и решения
+  /// по карточкам тоже меняют общее состояние. Чтение, отметка прочтения и
+  /// присутствие остаются доступны: источник должен видеть, что работа
+  /// продолжена.
+  void _requireChatOwner(HttpRequest request, String chatId) {
+    final owner = _handoffs.ownerOf(chatId);
+    if (owner == null) return;
+    final session = _requestSession(request);
+    if (session != null && session.id == owner.ownerSessionId) return;
+    throw const AgentApiException(
+      HttpStatus.conflict,
+      'chat_handed_off',
+      'the chat is controlled by another screen',
+    );
+  }
+
+  /// Проверяет владельца чата, к которому относится карточка взаимодействия.
+  ///
+  /// Чат берётся из живой карточки, а не из тела запроса: id карточки чата не
+  /// содержит, а подставить чужой чат клиент не должен. Карточка уже закрыта
+  /// или бэкенд не умеет её искать — проверять нечего: решение всё равно не
+  /// изменит чужой чат.
+  ///
+  /// Остановка (`deny`, отмена хода) под проверку не попадает: опасное действие
+  /// должно уметь остановить любой экран, который показывает карточку.
+  void _requireCardOwner(HttpRequest request, String? chatId) {
+    if (chatId == null) return;
+    _requireChatOwner(request, chatId);
+  }
+
+  /// Чат карточки по её id или `null`, если бэкенд не умеет ответить.
+  ///
+  /// Отсутствие интерфейса — старая конфигурация без многоэкранности; в ней
+  /// передачи чата нет, поэтому и проверять нечего.
+  String? _cardChatId(String id, _InteractionCard card) {
+    // Object, а не AgentApi: статический тип не знает о необязательных
+    // интерфейсах, которые реализует локальный адаптер.
+    final Object backend = _backend;
+    if (card == _InteractionCard.approval) {
+      return backend is ApprovalLookupApi
+          ? backend.pendingApproval(id)?.chatId
+          : null;
+    }
+    if (backend is! InteractionLookupApi) return null;
+    return switch (card) {
+      _InteractionCard.question => backend.pendingQuestion(id)?.chatId,
+      _InteractionCard.editFileChanges =>
+        backend.pendingEditFileChangesRequest(id)?.chatId,
+      _InteractionCard.approval => null,
+    };
+  }
+
+  /// Меняет ли маршрут чата общее состояние.
+  static bool _isChatMutation(HttpRequest request, List<String> rest) {
+    if (request.method == 'GET') return false;
+    if (rest.length > 1 && (rest[1] == 'read' || rest[1] == 'presence')) {
+      // Прочтение и присутствие не меняют содержимое чата: наблюдателю
+      // полезно отмечать прочитанное и оставаться видимым.
+      return false;
+    }
+    return true;
+  }
+
   /// Загружает реестр устройств в память при старте.
   ///
   /// Ошибка базы не мешает поднять API: присутствие и сессии остаются
@@ -2848,6 +3344,12 @@ final class ApiServer {
   }
 
   Future<void> _routeChats(HttpRequest request, List<String> rest) async {
+    // Передача управления действует на все изменения чата, а не только на
+    // отправку сообщения: очередь, черновик, правки и метаданные тоже общие.
+    // Чтение и отметка прочтения остаются доступны наблюдателю.
+    if (rest.isNotEmpty && _isChatMutation(request, rest)) {
+      _requireChatOwner(request, rest.first);
+    }
     if (rest.isEmpty && request.method == 'GET') return _chats(request);
     if (rest.isEmpty && request.method == 'POST') return _createChat(request);
     if (rest.length == 1) {
@@ -2861,6 +3363,13 @@ final class ApiServer {
         // означает старый/внешний бэкенд: корневой чат всё равно закрываем.
         final ids = deleted.isEmpty ? [id] : deleted;
         for (final chatId in ids) {
+          // Удалённый чат больше некому передавать: снимаем владение и
+          // висящие запросы, иначе событие handoff ссылалось бы на несуществующий
+          // объект.
+          _emitHandoffCleanup(
+            _handoffs.cleanupChat(chatId),
+            reason: 'chat_deleted',
+          );
           _emitChatDeleted(chatId);
         }
         return _json(request.response, HttpStatus.ok, {'chatIds': ids});
@@ -4374,6 +4883,13 @@ final class ApiServer {
         );
       }
     }
+    // Решение меняет общий чат, поэтому с экрана, которому чат не принадлежит,
+    // оно отклоняется так же, как правка сообщения. Исключение — отказ: это
+    // остановка, а не изменение, и она должна работать с любого экрана, как и
+    // для недоверенного устройства выше.
+    if (action != ApprovalAction.deny) {
+      _requireCardOwner(request, _cardChatId(id, _InteractionCard.approval));
+    }
     await _backend.resolveApproval(
       id,
       action,
@@ -4390,6 +4906,7 @@ final class ApiServer {
         : null;
     // Ключ идемпотентности приходит только из действий уведомлений.
     // Обычный ответ из карточки обходится без него.
+    _requireCardOwner(request, _cardChatId(id, _InteractionCard.question));
     await _backend.answerQuestion(
       id,
       value is String ? value : null,
@@ -4411,6 +4928,10 @@ final class ApiServer {
         'unknown choice: $value',
       ),
     };
+    _requireCardOwner(
+      request,
+      _cardChatId(id, _InteractionCard.editFileChanges),
+    );
     await _backend.resolveEditFileChanges(id, choice);
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -4517,6 +5038,12 @@ final class ApiServer {
     // Подписку ставим после flush: runtime может прислать снимок сразу,
     // а запись в ответ во время flush недопустима.
     final subscription = _allEvents().listen((event) {
+      if (event case _HandoffEvent(:final targetSessionId)) {
+        // Запрос и его отказ адресованы конкретному представлению. Остальные
+        // окна не должны видеть чужой баннер и не должны знать, куда
+        // пользователь собирается продолжить работу.
+        if (targetSessionId != null && targetSessionId != sessionId) return;
+      }
       if (!_matchesChat(event, filterChatId)) return;
       final subscribed = subscriptions();
       if (event is AgentMessageAdded &&
@@ -5343,6 +5870,7 @@ String? _eventChatId(Object event) => switch (event) {
   _ChatReadChanged value => value.chatId,
   _DraftChanged value => value.chatId,
   _AttentionDue value => value.chatId,
+  _HandoffEvent value => value.chatId,
   _ => null,
 };
 
@@ -5379,6 +5907,12 @@ bool _deviceMatchesSession(
 ///
 /// Принимает [Object], а не [AgentApi]: интерфейс поиска необязательный, и
 /// статический анализ не должен считать проверку типа заведомо ложной.
+/// Вид карточки взаимодействия, решение по которой меняет чат.
+///
+/// Нужен только серверу: по нему он знает, каким интерфейсом искать чат
+/// карточки перед проверкой владельца.
+enum _InteractionCard { approval, question, editFileChanges }
+
 ApprovalLookupApi _requireApprovalLookup(Object backend) {
   if (backend is ApprovalLookupApi) return backend;
   throw const AgentApiException(
@@ -5493,6 +6027,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'currentSessionId': currentSessionFingerprint,
       'presenceRevision': value.revision,
       'supportsControl': true,
+      'supportsHandoff': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
@@ -5541,6 +6076,22 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'deviceName': value.deviceName,
       'trustedAt': value.trustedAt.toUtc().toIso8601String(),
     },
+  ),
+  _HandoffEvent value => (
+    value.name,
+    value.name == 'handoffAccepted'
+        ? {
+            ...value.data,
+            // Признаки считаются для конкретного соединения: событие одно на
+            // всех, а целевой экран у каждого свой.
+            'byCurrentSession':
+                value.data['toSessionId'] == currentSessionFingerprint,
+            // Снимать передачу может только участник: источник или владелец.
+            'canRelease':
+                value.data['toSessionId'] == currentSessionFingerprint ||
+                value.data['fromSessionId'] == currentSessionFingerprint,
+          }
+        : value.data,
   ),
   _ => ('unknown', {'type': event.runtimeType.toString()}),
 };
@@ -5635,6 +6186,25 @@ final class _DevicePaired {
   final String deviceId;
   final String deviceName;
   final DateTime trustedAt;
+}
+
+/// Внутреннее событие handoff.
+///
+/// Данные уже собраны в JSON: сервер различает снимок и событие только
+/// адресацией, а клиенту нужны одни и те же поля. [targetSessionId] — сырой
+/// id представления; в SSE он не попадает, по нему только фильтруется доставка.
+final class _HandoffEvent {
+  const _HandoffEvent({
+    required this.name,
+    required this.chatId,
+    required this.data,
+    this.targetSessionId,
+  });
+
+  final String name;
+  final String chatId;
+  final Map<String, Object?> data;
+  final String? targetSessionId;
 }
 
 final class _DraftChanged {

@@ -58,6 +58,20 @@ abstract interface class ApprovalLookupApi {
   ApprovalRequest? pendingApproval(String id);
 }
 
+/// Доступ к ожидающим вопросам и откатам файлов по id.
+///
+/// Отдельный интерфейс по той же причине, что и [ApprovalLookupApi]: сервер
+/// берёт из карточки её чат, чтобы проверить, что решение пришло с экрана,
+/// которому этот чат принадлежит. Id карточки чата не содержит, а тело
+/// запроса могла прислать старая сборка.
+abstract interface class InteractionLookupApi {
+  /// Неотвеченный вопрос или `null`, если карточка уже закрыта.
+  UserQuestion? pendingQuestion(String id);
+
+  /// Необработанный выбор отката файлов или `null`, если карточка закрыта.
+  EditFileChangesRequest? pendingEditFileChangesRequest(String id);
+}
+
 abstract interface class AgentApi {
   /// Текущее состояние соединения. Локальный агент всегда online.
   AgentStatus get status;

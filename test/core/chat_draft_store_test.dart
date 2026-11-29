@@ -81,6 +81,30 @@ void main() {
     expect(backend.saves, firstAttempts);
   });
 
+  test('a handed off chat keeps the draft without retrying', () async {
+    final backend = _FailingDraft(
+      error: const AgentApiException(409, 'chat_handed_off', 'handed off'),
+    );
+    final store = ChatDraftStore(backend);
+    addTearDown(store.dispose);
+
+    store.update('c1', const ChatDraft(text: 'наберу позже'));
+    await store.flush();
+    final firstAttempts = backend.saves;
+    expect(firstAttempts, 1);
+    // Черновик не потерян: он остался в памяти до возврата управления.
+    expect(store.of('c1').text, 'наберу позже');
+
+    // Повтор по таймеру не назначается: пока чат у другого экрана, каждый
+    // запрос всё равно получил бы отказ.
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(backend.saves, firstAttempts);
+
+    // Явный flush пробует снова: управление могли уже вернуть.
+    await store.flush();
+    expect(backend.saves, 2);
+  });
+
   test('a deleted chat drops the draft instead of retrying', () async {
     final backend = _FailingDraft(
       error: const AgentApiException(404, 'chat_not_found', 'chat not found'),
