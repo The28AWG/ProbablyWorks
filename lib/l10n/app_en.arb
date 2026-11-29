@@ -774,6 +774,54 @@
   "@chatHandoffDeclineFailed": {
     "description": "Error when declining a chat handoff failed, for example because the request expired."
   },
+  "workspaceHandoffRequestTitle": "Workspace from another device?",
+  "@workspaceHandoffRequestTitle": {
+    "description": "Title of the banner that asks the target screen to restore a whole workspace."
+  },
+  "workspaceHandoffRequestMessage": "Continue {summary} from {device}?",
+  "@workspaceHandoffRequestMessage": {
+    "description": "Banner text on the target screen of a workspace handoff.",
+    "placeholders": {
+      "summary": {
+        "type": "String",
+        "example": "3 chats · Projects"
+      },
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      }
+    }
+  },
+  "workspaceHandoffRestore": "Restore",
+  "@workspaceHandoffRestore": {
+    "description": "Accepts a workspace handoff and opens the transferred chats and section."
+  },
+  "workspaceChatCount": "{count, plural, =0{No chats} one{1 chat} other{{count} chats}}",
+  "@workspaceChatCount": {
+    "description": "Number of chats in a transferred workspace.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "workspaceSummaryEmpty": "No open chats",
+  "@workspaceSummaryEmpty": {
+    "description": "Workspace summary when there are neither chats nor a section to name."
+  },
+  "workspaceChatsTitle": "Open chats",
+  "@workspaceChatsTitle": {
+    "description": "Label of the strip of chats kept open in the workspace."
+  },
+  "chatPresenceWorkspaceHandoffOpen": "Open workspace here",
+  "@chatPresenceWorkspaceHandoffOpen": {
+    "description": "Hands off the whole workspace, including all open chats and the active section."
+  },
+  "chatPresenceWorkspaceHandoffUnsupported": "This screen cannot restore a workspace",
+  "@chatPresenceWorkspaceHandoffUnsupported": {
+    "description": "Error when the target screen does not support workspace handoff."
+  },
   "chatHandedOffTo": "Chat continued on {device}. Input is available there.",
   "@chatHandedOffTo": {
     "description": "Banner on the source screen after the chat was handed off and became read-only.",

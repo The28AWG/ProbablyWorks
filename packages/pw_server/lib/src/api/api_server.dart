@@ -13,6 +13,7 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_device_store.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
@@ -207,6 +208,12 @@ final class ApiServer {
 
   static const _maxBodyBytes = 8 << 20;
   static const _eventHeartbeat = Duration(seconds: 15);
+
+  /// Сколько чатов переносить вместе с рабочей областью.
+  ///
+  /// Ограничение не даёт одному запросу прочитать сотни чатов и раздуть
+  /// событие. Десятка хватает для реального контекста работы.
+  static const _maxWorkspaceChats = 12;
 
   /// Версия протокола клиентских сессий. Одна на рукопожатие и проверку
   /// демона, чтобы клиент и сервер не разошлись в допущении.
@@ -1390,6 +1397,8 @@ final class ApiServer {
       // Новый сервер умеет транзакцию handoff. Старый клиент просто не
       // показывает действие, если поля нет.
       'supportsHandoff': true,
+      // Новый сервер умеет переносить рабочую область, а не один чат.
+      'supportsWorkspace': true,
       // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
       // ответ позволяет отличить сервер, который понял поле, от старого.
       'capabilities': session.capabilities?.toJson(),
@@ -1464,6 +1473,21 @@ final class ApiServer {
       );
     }
     final atEnd = body['activeChatAtEnd'];
+    // Рабочая область необязательна: старый клиент присылает только
+    // activeChatId, и для него остаётся прежнее поведение. Список читается
+    // строго: неверный тип не должен сбрасывать уже принятый набор.
+    final rawOpenChatIds = body['openChatIds'];
+    final hasOpenChatIds = rawOpenChatIds is List;
+    final openChatIds = <String>{};
+    if (hasOpenChatIds) {
+      for (final item in rawOpenChatIds) {
+        if (item is String && item.isNotEmpty) openChatIds.add(item);
+      }
+    }
+    final activeArea = ClientWorkspaceArea.parse(body['activeArea']);
+    final hasActiveArea = activeArea != null;
+    final hasActiveProject = body.containsKey('activeProjectId');
+    final activeProjectId = body['activeProjectId'];
     final session = _clientSessions.updatePresence(
       sessionId,
       focused: focused is bool ? focused : null,
@@ -1476,6 +1500,14 @@ final class ApiServer {
       lastInteractionAt: lastInteractionAt,
       interactionSpecified: hasInteraction,
       activeChatAtEnd: atEnd is bool ? atEnd : null,
+      openChatIds: hasOpenChatIds ? openChatIds : null,
+      openChatIdsSpecified: hasOpenChatIds,
+      activeArea: activeArea?.name,
+      activeAreaSpecified: hasActiveArea,
+      activeProjectId: activeProjectId is String && activeProjectId.isNotEmpty
+          ? activeProjectId
+          : null,
+      activeProjectIdSpecified: hasActiveProject,
       revision: revision is num && revision.isFinite ? revision.toInt() : null,
     );
     if (session == null) {
@@ -1575,6 +1607,7 @@ final class ApiServer {
       'presenceRevision': _clientSessions.revision,
       'supportsControl': true,
       'supportsHandoff': true,
+      'supportsWorkspace': true,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -1608,6 +1641,7 @@ final class ApiServer {
       'presenceRevision': _clientSessions.revision,
       'supportsControl': true,
       'supportsHandoff': true,
+      'supportsWorkspace': true,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -2510,6 +2544,29 @@ final class ApiServer {
         'the chat is controlled by another screen',
       );
     }
+    final wantsWorkspace = body['workspace'] == true;
+    ClientWorkspace? workspace;
+    if (wantsWorkspace) {
+      // Старый клиент не умеет открыть остальные чаты: он показал бы только
+      // один и оставил остальные висеть в источнике. Поэтому нужен отдельный
+      // манифест, а не только `handoff`.
+      if (target.capabilities?.workspace != true) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'workspace_not_supported',
+          'the target screen cannot restore a workspace',
+        );
+      }
+      workspace = await _buildWorkspace(session, chatId, chat: chat);
+      final foreign = _foreignOwnedChatIds(workspace, session.id);
+      if (foreign.isNotEmpty) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'chat_handed_off',
+          'one of the workspace chats is controlled by another screen',
+        );
+      }
+    }
     final anchor = body['anchorSeq'];
     final requestRecord = _handoffs.request(
       chatId: chatId,
@@ -2520,6 +2577,7 @@ final class ApiServer {
       anchorSeq: anchor is num && anchor.isFinite && anchor >= 0
           ? anchor.toInt()
           : null,
+      workspace: workspace,
     );
     if (requestRecord == null) {
       throw const AgentApiException(
@@ -2539,6 +2597,59 @@ final class ApiServer {
       HttpStatus.accepted,
       _handoffRequestJson(requestRecord),
     );
+  }
+
+  /// Собирает снимок рабочей области источника.
+  ///
+  /// Набор берётся из присутствия: клиент присылает открытые чаты, а активный
+  /// чат всегда входит в него. Заголовки читаются из агента: целевой экран
+  /// мог ещё не загрузить список, а показывать «3 чата» без названий неудобно.
+  /// Размер ограничен: десять-двадцать вкладок — уже не контекст, а свалка.
+  Future<ClientWorkspace> _buildWorkspace(
+    ClientSession source,
+    String activeChatId, {
+    Chat? chat,
+  }) async {
+    final ids = <String>[activeChatId];
+    for (final id in source.workspaceChatIds) {
+      if (id.isEmpty || ids.contains(id)) continue;
+      if (ids.length >= _maxWorkspaceChats) break;
+      ids.add(id);
+    }
+    final chats = <ClientWorkspaceChat>[];
+    for (var index = 0; index < ids.length; index++) {
+      final id = ids[index];
+      final resolved = index == 0 && chat != null && chat.id == id
+          ? chat
+          : await _backend.chat(id);
+      if (resolved == null) continue;
+      chats.add(ClientWorkspaceChat(id: id, title: resolved.title));
+    }
+    return ClientWorkspace(
+      chats: chats,
+      activeChatId: activeChatId,
+      activeArea: ClientWorkspaceArea.parse(source.activeArea),
+      activeProjectId: source.activeProjectId,
+    );
+  }
+
+  /// Чаты рабочей области, которыми уже управляет другой экран.
+  ///
+  /// Перенос всей области не должен отнимать чат, открытый на третьем экране:
+  /// иначе один пользователь получил бы два владельца и гонку, от которой
+  /// защищает транзакция.
+  List<String> _foreignOwnedChatIds(
+    ClientWorkspace workspace,
+    String sourceSessionId,
+  ) {
+    final result = <String>[];
+    for (final chat in workspace.chats) {
+      final owner = _handoffs.ownerOf(chat.id);
+      if (owner != null && owner.ownerSessionId != sourceSessionId) {
+        result.add(chat.id);
+      }
+    }
+    return result;
   }
 
   /// Подтверждает входящий запрос от имени целевого экрана.
@@ -2610,7 +2721,11 @@ final class ApiServer {
         'revision': _handoffs.revision,
       },
     );
-    if (cancelled.released case final owner?) {
+    if (cancelled.releasedOwners.isNotEmpty) {
+      for (final owner in cancelled.releasedOwners) {
+        _emitHandoffEnded(owner, reason: 'cancelled');
+      }
+    } else if (cancelled.released case final owner?) {
       _emitHandoffEnded(owner, reason: 'cancelled');
     }
     _json(request.response, HttpStatus.noContent, {});
@@ -2643,6 +2758,7 @@ final class ApiServer {
   Map<String, Object?> _handoffSnapshotJson(ClientSession session) => {
     'revision': _handoffs.revision,
     'supportsHandoff': true,
+    'supportsWorkspace': true,
     'pending': [
       for (final request in _handoffs.pendingForSession(session.id))
         _handoffRequestJson(request),
@@ -2670,6 +2786,7 @@ final class ApiServer {
       'toSessionId': ApiAccessLog.fingerprint(request.toSessionId),
       'mode': request.mode.name,
       'anchorSeq': request.anchorSeq,
+      'workspace': request.workspace?.toJson(),
       'createdAt': request.createdAt.toUtc().toIso8601String(),
       'expiresAt': request.expiresAt.toUtc().toIso8601String(),
     };
@@ -2686,6 +2803,7 @@ final class ApiServer {
       'toDeviceName': target == null ? '' : _deviceNameFor(target),
       'mode': request.mode.name,
       'generation': request.generation ?? 0,
+      'workspace': request.workspace?.toJson(),
     };
   }
 
@@ -2749,6 +2867,7 @@ final class ApiServer {
         'toDeviceName': target == null ? '' : _deviceNameFor(target),
         'mode': request.mode.name,
         'generation': request.generation ?? 0,
+        'workspace': request.workspace?.toJson(),
       },
     );
   }
@@ -3171,6 +3290,11 @@ final class ApiServer {
       'capabilities': session.capabilities?.toJson(),
       'activeChatId': session.activeChatId,
       'activeChatAtEnd': session.activeChatAtEnd,
+      // Рабочая область экрана: набор открытых чатов и активный раздел.
+      // Старый сервер этих полей не присылал, а старый клиент их игнорирует.
+      'openChatIds': (session.workspaceChatIds.toList()..sort()),
+      'activeArea': session.activeArea,
+      'activeProjectId': session.activeProjectId,
       // Именно экран, а не всё устройство: фоновое окно того же клиента не
       // должно выглядеть как «пользователь здесь» и глушить уведомления.
       'active': session.isPresentAt(now, _clientSessions.activeTimeout),
@@ -6028,6 +6152,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'presenceRevision': value.revision,
       'supportsControl': true,
       'supportsHandoff': true,
+      'supportsWorkspace': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,

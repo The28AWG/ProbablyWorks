@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_server/pw_server.dart';
 import 'package:test/test.dart';
 
@@ -609,6 +610,49 @@ void main() {
 
     expect(registry.byId(session.id), isNull);
   });
+
+  test('presence carries open chats and the active workspace section', () {
+    final session = registry.handshake(info: info);
+
+    final changed = registry.updatePresence(
+      session.id,
+      activeChatId: 'c1',
+      activeChatIdSpecified: true,
+      openChatIds: {'c1', 'c2', 'c3'},
+      openChatIdsSpecified: true,
+      activeArea: ClientWorkspaceArea.projects.name,
+      activeAreaSpecified: true,
+      activeProjectId: 'p1',
+      activeProjectIdSpecified: true,
+      revision: 1,
+    );
+
+    expect(changed, isNotNull);
+    expect(changed!.workspaceChatIds, {'c1', 'c2', 'c3'});
+    expect(changed.activeArea, 'projects');
+    expect(changed.activeProjectId, 'p1');
+
+    // Закрытие одного чата — изменение присутствия, а не только подписки.
+    registry.updatePresence(
+      session.id,
+      openChatIds: {'c1', 'c2'},
+      openChatIdsSpecified: true,
+      revision: 2,
+    );
+    expect(session.presenceRevision, 2);
+    expect(session.workspaceChatIds, {'c1', 'c2'});
+  });
+
+  test(
+    'an old client without open chats falls back to heavy subscriptions',
+    () {
+      final session = registry.handshake(info: info);
+      registry.updateChatSubscriptions(session.id, {'c1', 'c2'});
+
+      expect(session.openChatIds, isNull);
+      expect(session.workspaceChatIds, {'c1', 'c2'});
+    },
+  );
 }
 
 final class _FakeResponse implements HttpResponse {

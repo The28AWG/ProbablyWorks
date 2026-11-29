@@ -2910,6 +2910,7 @@ void main() {
         'approvalActions': true,
         'readState': false,
         'handoff': false,
+        'workspace': false,
         'maxPayload': 4096,
       });
       expect(
@@ -3536,6 +3537,41 @@ void main() {
       expect(current['online'], isTrue);
     });
 
+    test('heartbeat exposes the open chats and active section', () async {
+      final (status, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/session',
+        token: _token,
+        session: sessionId,
+        body: {
+          'focused': true,
+          'activeChatId': 'c1',
+          'openChatIds': ['c1', 'c2', 'c3'],
+          'activeArea': 'projects',
+          'activeProjectId': 'p1',
+          'presenceRevision': 1,
+        },
+      );
+      expect(status, HttpStatus.ok);
+
+      final (_, body) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/sessions',
+        token: _token,
+        session: sessionId,
+      );
+      final current = ((jsonDecode(body) as Map)['sessions'] as List)
+          .cast<Map>()
+          .firstWhere((entry) => entry['current'] == true);
+      expect(current['openChatIds'], ['c1', 'c2', 'c3']);
+      expect(current['activeArea'], 'projects');
+      expect(current['activeProjectId'], 'p1');
+    });
+
     test('heartbeat reports activity and the end of the chat', () async {
       sessionNow = sessionNow.add(const Duration(seconds: 5));
       final (status, _) = await _request(
@@ -4137,6 +4173,188 @@ void main() {
       );
       expect(denied, HttpStatus.noContent);
       expect(backend.decisions.last, ApprovalAction.deny);
+    });
+
+    test('workspace handoff moves every open chat', () async {
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/session',
+        token: _token,
+        session: sessionId,
+        body: {
+          'focused': true,
+          'activeChatId': 'c1',
+          'openChatIds': ['c1', 'c2'],
+          'activeArea': 'projects',
+          'activeProjectId': 'p1',
+          'presenceRevision': 1,
+        },
+      );
+
+      final (targetStatus, targetBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'workspace-phone',
+          'x-client-platform': 'android',
+        },
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(
+            handoff: true,
+            workspace: true,
+            approvalActions: true,
+          ).toJson(),
+        },
+      );
+      expect(targetStatus, HttpStatus.ok);
+      final targetJson = jsonDecode(targetBody) as Map;
+      final targetSession = targetJson['sessionId'] as String;
+      final targetFingerprint = ApiAccessLog.fingerprint(targetSession);
+
+      final (requestStatus, requestBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': targetFingerprint,
+          'mode': 'move',
+          'workspace': true,
+        },
+      );
+      expect(requestStatus, HttpStatus.accepted);
+      final requestJson = jsonDecode(requestBody) as Map;
+      final handoffId = requestJson['handoffId'] as String;
+      final workspace = requestJson['workspace'] as Map;
+      expect(workspace['activeChatId'], 'c1');
+      expect(workspace['activeArea'], 'projects');
+      expect(workspace['activeProjectId'], 'p1');
+      expect(
+        (workspace['chats'] as List).cast<Map>().map((item) => item['id']),
+        ['c1', 'c2'],
+      );
+
+      final (acceptStatus, acceptBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff/$handoffId/accept',
+        token: _token,
+        session: targetSession,
+      );
+      expect(acceptStatus, HttpStatus.ok);
+      expect((jsonDecode(acceptBody) as Map)['workspace'], isNotNull);
+
+      // Целевой экран владеет обоими чатами: область переносится целиком, а не
+      // только активный чат.
+      final (_, targetSnapshot) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/handoffs',
+        token: _token,
+        session: targetSession,
+      );
+      final targetActive =
+          ((jsonDecode(targetSnapshot) as Map)['active'] as List).cast<Map>();
+      expect(targetActive.map((item) => item['chatId']), ['c1', 'c2']);
+      expect(
+        targetActive.every((item) => item['ownedByCurrent'] == true),
+        isTrue,
+      );
+
+      final (blockedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c2/messages',
+        token: _token,
+        session: sessionId,
+        body: {'text': 'from the old screen'},
+      );
+      expect(blockedStatus, HttpStatus.conflict);
+      final (allowedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c2/messages',
+        token: _token,
+        session: targetSession,
+        body: {'text': 'from the restored workspace'},
+      );
+      expect(allowedStatus, HttpStatus.accepted);
+
+      // Отмена возвращает управление всей областью, а не одному чату.
+      final (cancelStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/handoff/$handoffId',
+        token: _token,
+        session: sessionId,
+      );
+      expect(cancelStatus, HttpStatus.noContent);
+      final (_, sourceSnapshot) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/handoffs',
+        token: _token,
+        session: sessionId,
+      );
+      expect((jsonDecode(sourceSnapshot) as Map)['active'], isEmpty);
+    });
+
+    test('workspace handoff needs the target capability', () async {
+      final (targetStatus, targetBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'plain-phone',
+          'x-client-platform': 'android',
+        },
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(handoff: true).toJson(),
+        },
+      );
+      expect(targetStatus, HttpStatus.ok);
+      final targetFingerprint = ApiAccessLog.fingerprint(
+        (jsonDecode(targetBody) as Map)['sessionId'] as String,
+      );
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': targetFingerprint,
+          'workspace': true,
+        },
+      );
+      expect(status, HttpStatus.conflict);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'workspace_not_supported',
+      );
     });
 
     test('handoff rejects a target without the capability', () async {
@@ -6422,7 +6640,19 @@ final class _FakeBackend
   }
 
   @override
-  Future<Chat?> chat(String id) async => id == 'c1' ? _chatWithRead : null;
+  Future<Chat?> chat(String id) async {
+    if (id == 'c1') return _chatWithRead;
+    if (id == 'c2') {
+      return Chat(
+        id: 'c2',
+        hostId: 'local',
+        title: 'Review the build',
+        createdAt: DateTime(2026, 11, 11),
+        updatedAt: DateTime(2026, 11, 11),
+      );
+    }
+    return null;
+  }
 
   @override
   Future<List<ChatMessage>> messages(String id) async {

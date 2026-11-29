@@ -482,6 +482,8 @@ class _ChatBodyState extends State<ChatBody> {
                                     : null,
                                 handoffChatId: state.chatId,
                                 handoffEvents: bloc.handoffEvents,
+                                workspaceHandoffSupported:
+                                    bloc.supportsWorkspaceHandoff,
                               ),
                           ],
                         ),

@@ -1579,6 +1579,14 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// скрыто, а чат работает как раньше.
   bool get supportsHandoff => _handoffApi?.supportsHandoff ?? false;
 
+  /// Умеет ли сервер переносить всю рабочую область.
+  ///
+  /// Перенос области — отдельная возможность сервера: старый демон умеет
+  /// только один чат, поэтому диалог экранов не предлагает лишнее действие.
+  bool get supportsWorkspaceHandoff =>
+      _handoffApi?.supportsHandoff == true &&
+      _handoffApi?.supportsWorkspace == true;
+
   /// События handoff агента. Диалог экранов очищает по ним ожидание ответа,
   /// а встроенный агент отдаёт пустой поток.
   Stream<ClientHandoffEvent> get handoffEvents =>
@@ -1592,8 +1600,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// пользователь, а не перенос.
   Future<HandoffRequestProblem?> handoffTo(
     String targetSessionId,
-    ClientHandoffMode mode,
-  ) async {
+    ClientHandoffMode mode, {
+    bool workspace = false,
+  }) async {
     final api = _handoffApi;
     final chatId = state.chatId;
     if (api == null || !api.supportsHandoff || chatId == null) {
@@ -1613,11 +1622,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         chatId,
         targetSessionId: targetSessionId,
         mode: mode,
+        workspace: workspace,
       );
       return null;
     } on AgentApiException catch (error) {
       return switch (error.code) {
-        'handoff_not_supported' => HandoffRequestProblem.unsupported,
+        'handoff_not_supported' ||
+        'workspace_not_supported' => HandoffRequestProblem.unsupported,
         'handoff_in_progress' ||
         'handoff_unavailable' ||
         'chat_handed_off' => HandoffRequestProblem.busy,

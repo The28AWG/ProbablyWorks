@@ -165,14 +165,16 @@ typedef ClientControlReleaser = Future<bool> Function(String deviceKey);
 /// Иначе возвращается причина, по которой диалог покажет понятный текст.
 typedef ClientHandoffRequester = Future<HandoffRequestProblem?> Function(
   String sessionId,
-  ClientHandoffMode mode,
-);
+  ClientHandoffMode mode, {
+  bool workspace,
+});
 
 /// Действие handoff для конкретного экрана в списке устройств.
 typedef ClientSessionHandoffAction = Future<void> Function(
   ClientSessionView session,
-  ClientHandoffMode mode,
-);
+  ClientHandoffMode mode, {
+  bool workspace,
+});
 
 /// Открывает список подключённых экранов.
 ///
@@ -192,6 +194,7 @@ Future<void> showClientPresenceDialog(
   ClientHandoffRequester? onHandoff,
   String? handoffChatId,
   Stream<ClientHandoffEvent>? handoffEvents,
+  bool workspaceHandoffSupported = false,
 }) async {
   final disconnected = await showDialog<bool>(
     context: context,
@@ -208,6 +211,7 @@ Future<void> showClientPresenceDialog(
       onHandoff: onHandoff,
       handoffChatId: handoffChatId,
       handoffEvents: handoffEvents,
+      workspaceHandoffSupported: workspaceHandoffSupported,
     ),
   );
   // Успех показываем после закрытия диалога: snackbar за модальным барьером
@@ -238,6 +242,7 @@ class ClientPresenceIconButton extends StatelessWidget {
     this.onHandoff,
     this.handoffChatId,
     this.handoffEvents,
+    this.workspaceHandoffSupported = false,
     super.key,
   });
 
@@ -284,6 +289,9 @@ class ClientPresenceIconButton extends StatelessWidget {
   /// События handoff: диалог по ним перестаёт ждать подтверждения.
   final Stream<ClientHandoffEvent>? handoffEvents;
 
+  /// Сервер умеет переносить рабочую область, а не только один чат.
+  final bool workspaceHandoffSupported;
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -312,6 +320,7 @@ class ClientPresenceIconButton extends StatelessWidget {
               onHandoff: onHandoff,
               handoffChatId: handoffChatId,
               handoffEvents: handoffEvents,
+              workspaceHandoffSupported: workspaceHandoffSupported,
             ),
     );
   }
@@ -339,6 +348,7 @@ class ClientPresenceDialog extends StatefulWidget {
     this.onHandoff,
     this.handoffChatId,
     this.handoffEvents,
+    this.workspaceHandoffSupported = false,
     super.key,
   });
 
@@ -361,6 +371,9 @@ class ClientPresenceDialog extends StatefulWidget {
   /// События handoff: по ним диалог перестаёт ждать подтверждения, когда
   /// запрос подтвердили, отклонили или он истёк. Null — поток недоступен.
   final Stream<ClientHandoffEvent>? handoffEvents;
+
+  /// Сервер умеет переносить рабочую область целиком.
+  final bool workspaceHandoffSupported;
 
   @override
   State<ClientPresenceDialog> createState() => _ClientPresenceDialogState();
@@ -623,11 +636,12 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
   /// мог отправить его на другое устройство, если это было ошибкой.
   Future<void> _handoff(
     ClientSessionView session,
-    ClientHandoffMode mode,
-  ) async {
+    ClientHandoffMode mode, {
+    bool workspace = false,
+  }) async {
     final request = widget.onHandoff;
     if (request == null) return;
-    final problem = await request(session.id, mode);
+    final problem = await request(session.id, mode, workspace: workspace);
     if (!mounted) return;
     final l10n = AppLocalizations.of(context);
     setState(() {
@@ -641,7 +655,9 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
       _notice = null;
       _error = switch (problem) {
         HandoffRequestProblem.unsupported =>
-          l10n.chatPresenceHandoffUnsupported,
+          workspace
+              ? l10n.chatPresenceWorkspaceHandoffUnsupported
+              : l10n.chatPresenceHandoffUnsupported,
         HandoffRequestProblem.busy => l10n.chatPresenceHandoffBusy,
         HandoffRequestProblem.draftConflict =>
           l10n.chatPresenceHandoffDraftConflict,
@@ -755,6 +771,7 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
                         ? null
                         : _handoff,
                     handoffChatId: widget.handoffChatId,
+                    workspaceHandoffSupported: widget.workspaceHandoffSupported,
                   ),
                 ),
               if (offline.isNotEmpty) ...[
@@ -809,6 +826,7 @@ class _DeviceGroup extends StatelessWidget {
     required this.onReleaseControl,
     required this.onHandoff,
     required this.handoffChatId,
+    required this.workspaceHandoffSupported,
   });
 
   final ClientSessionDeviceGroup group;
@@ -837,20 +855,27 @@ class _DeviceGroup extends StatelessWidget {
   /// Чат, который можно открыть на другом экране.
   final String? handoffChatId;
 
+  /// Сервер умеет переносить всю рабочую область.
+  final bool workspaceHandoffSupported;
+
   /// Действие handoff для конкретного экрана или null.
   ///
   /// Текущий экран не предлагается, экран с тем же чатом — тоже: открывать
   /// там уже открытое незачем. Старый клиент без `handoff` в манифесте баннер
   /// подтверждения не покажет, поэтому действие скрыто, а не падает ошибкой.
-  Future<void> Function(ClientHandoffMode mode)? _handoffActionFor(
-    ClientSessionView session,
-  ) {
+  /// Перенос рабочей области предлагается только экрану с `workspace`:
+  /// остальные умеют открыть лишь один чат.
+  ClientSessionHandoffAction? _handoffActionFor(ClientSessionView session) {
     final request = onHandoff;
     final chatId = handoffChatId;
     if (request == null || chatId == null) return null;
     if (session.current || session.activeChatId == chatId) return null;
     if (!session.capabilities.supportsHandoff) return null;
-    return (mode) => request(session, mode);
+    return (session, mode, {workspace = false}) => request(
+      session,
+      mode,
+      workspace: workspace && session.capabilities.supportsWorkspace,
+    );
   }
 
   @override
@@ -994,6 +1019,7 @@ class _DeviceGroup extends StatelessWidget {
                               ? null
                               : () => onDisconnect!(session),
                           onHandoff: _handoffActionFor(session),
+                          workspaceHandoffSupported: workspaceHandoffSupported,
                         ),
                       ),
                   ],
@@ -1111,10 +1137,14 @@ class _OfflineDeviceRow extends StatelessWidget {
   }
 }
 
+/// Что именно перенести из меню экрана.
+enum _HandoffChoice { open, mirror, workspace }
+
 /// Строка сессии внутри устройства: fingerprint и состояние.
 class _SessionRow extends StatelessWidget {
   const _SessionRow({
     required this.session,
+    required this.workspaceHandoffSupported,
     this.chatTitle,
     this.onDisconnect,
     this.onHandoff,
@@ -1123,12 +1153,15 @@ class _SessionRow extends StatelessWidget {
   final ClientSessionView session;
   final String? chatTitle;
 
+  /// Сервер умеет переносить всю рабочую область.
+  final bool workspaceHandoffSupported;
+
   /// Убирает этот экран. Для текущего и для списка только для чтения — null.
   final VoidCallback? onDisconnect;
 
   /// Открывает текущий чат на этом экране или показывает его без передачи
   /// управления. null — handoff недоступен для этого экрана.
-  final Future<void> Function(ClientHandoffMode mode)? onHandoff;
+  final ClientSessionHandoffAction? onHandoff;
 
   @override
   Widget build(BuildContext context) {
@@ -1178,20 +1211,40 @@ class _SessionRow extends StatelessWidget {
           ),
         ),
         if (onHandoff != null)
-          PopupMenuButton<ClientHandoffMode>(
+          PopupMenuButton<_HandoffChoice>(
             tooltip: l10n.chatPresenceHandoffOpen,
             icon: const Icon(Icons.open_in_new, size: 18),
             padding: EdgeInsets.zero,
-            onSelected: (mode) => unawaited(onHandoff!(mode)),
+            onSelected: (choice) => unawaited(switch (choice) {
+              _HandoffChoice.open => onHandoff!(
+                session,
+                ClientHandoffMode.move,
+              ),
+              _HandoffChoice.mirror => onHandoff!(
+                session,
+                ClientHandoffMode.mirror,
+              ),
+              _HandoffChoice.workspace => onHandoff!(
+                session,
+                ClientHandoffMode.move,
+                workspace: true,
+              ),
+            }),
             itemBuilder: (context) => [
               PopupMenuItem(
-                value: ClientHandoffMode.move,
+                value: _HandoffChoice.open,
                 child: Text(l10n.chatPresenceHandoffOpen),
               ),
               PopupMenuItem(
-                value: ClientHandoffMode.mirror,
+                value: _HandoffChoice.mirror,
                 child: Text(l10n.chatPresenceHandoffMirror),
               ),
+              if (workspaceHandoffSupported &&
+                  session.capabilities.supportsWorkspace)
+                PopupMenuItem(
+                  value: _HandoffChoice.workspace,
+                  child: Text(l10n.chatPresenceWorkspaceHandoffOpen),
+                ),
             ],
           ),
         if (onDisconnect != null)

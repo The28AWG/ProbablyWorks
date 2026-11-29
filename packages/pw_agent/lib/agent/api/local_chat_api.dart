@@ -145,6 +145,10 @@ class LocalChatApi
     bool clearActiveChat = false,
     ClientVisibility? visibility,
     bool? activeChatAtEnd,
+    List<String>? openChatIds,
+    ClientWorkspaceArea? activeArea,
+    String? activeProjectId,
+    bool clearActiveProject = false,
   }) {
     // Встроенный агент не имеет внешних клиентских сессий.
     return;

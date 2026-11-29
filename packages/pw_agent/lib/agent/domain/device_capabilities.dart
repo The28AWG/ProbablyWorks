@@ -22,6 +22,7 @@ final class DeviceCapabilities {
     this.approvalActions = false,
     this.readState = false,
     this.handoff = false,
+    this.workspace = false,
     this.maxPayload = 0,
   });
 
@@ -36,6 +37,7 @@ final class DeviceCapabilities {
     terminal: true,
     approvalActions: true,
     handoff: true,
+    workspace: true,
   );
 
   /// Предел data-сообщения FCM/APNs/Web Push.
@@ -50,6 +52,7 @@ final class DeviceCapabilities {
   static const mobile = DeviceCapabilities(
     approvalActions: true,
     handoff: true,
+    workspace: true,
     maxPayload: _pushTransportLimit,
   );
 
@@ -60,6 +63,7 @@ final class DeviceCapabilities {
     diffView: true,
     approvalActions: true,
     handoff: true,
+    workspace: true,
     maxPayload: _pushTransportLimit,
   );
 
@@ -75,6 +79,7 @@ final class DeviceCapabilities {
     approvalActions: true,
     readState: true,
     handoff: true,
+    workspace: true,
   );
 
   /// Устройство умеет показывать unified diff в карточке подтверждения.
@@ -97,6 +102,14 @@ final class DeviceCapabilities {
 
   /// Устройство умеет принимать handoff чата.
   final bool handoff;
+
+  /// Устройство умеет восстанавливать не только чат, но и рабочую область:
+  /// набор открытых чатов, активный раздел и проект.
+  ///
+  /// Отдельное поле, а не расширение [handoff]: старый клиент покажет баннер
+  /// только для одного чата и не откроет остальные. Сервер не отправляет ему
+  /// workspace-запрос, а отвечает отдельной ошибкой.
+  final bool workspace;
 
   /// Предел одного payload в байтах. Ноль — предел не заявлен.
   ///
@@ -123,6 +136,7 @@ final class DeviceCapabilities {
       approvalActions: raw['approvalActions'] == true,
       readState: raw['readState'] == true,
       handoff: raw['handoff'] == true,
+      workspace: raw['workspace'] == true,
       maxPayload: max is num && max.isFinite
           ? max.toInt().clamp(0, _maxPayloadLimit)
           : 0,
@@ -154,6 +168,7 @@ final class DeviceCapabilities {
     'approvalActions': approvalActions,
     'readState': readState,
     'handoff': handoff,
+    'workspace': workspace,
     'maxPayload': maxPayload,
   };
 
@@ -170,6 +185,7 @@ final class DeviceCapabilities {
       other.approvalActions == approvalActions &&
       other.readState == readState &&
       other.handoff == handoff &&
+      other.workspace == workspace &&
       other.maxPayload == maxPayload;
 
   @override
@@ -181,6 +197,7 @@ final class DeviceCapabilities {
     approvalActions,
     readState,
     handoff,
+    workspace,
     maxPayload,
   );
 
@@ -188,7 +205,8 @@ final class DeviceCapabilities {
   String toString() =>
       'DeviceCapabilities(diffView: $diffView, terminal: $terminal, '
       'camera: $camera, voice: $voice, approvalActions: $approvalActions, '
-      'readState: $readState, handoff: $handoff, maxPayload: $maxPayload)';
+      'readState: $readState, handoff: $handoff, workspace: $workspace, '
+      'maxPayload: $maxPayload)';
 }
 
 /// Совместимость со старым клиентом и сервером.
@@ -213,6 +231,12 @@ extension DeviceCapabilitiesFallback on DeviceCapabilities? {
   /// сервер отклоняет такой запрос отдельным кодом, а не оставляет его
   /// висеть без ответа.
   bool get supportsHandoff => this?.handoff ?? false;
+
+  /// Принимать ли handoff рабочей области.
+  ///
+  /// false у старого клиента: он умеет открыть только один чат и не покажет
+  /// остальные. Неизвестный манифест здесь тоже означает «не умеет».
+  bool get supportsWorkspace => this?.workspace ?? false;
 
   /// Предел payload в байтах; ноль — без заявленного предела.
   int get payloadLimit => this?.maxPayload ?? 0;

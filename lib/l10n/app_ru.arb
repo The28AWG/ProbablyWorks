@@ -774,6 +774,54 @@
   "@chatHandoffDeclineFailed": {
     "description": "Ошибка отказа от переноса, например если запрос уже истёк."
   },
+  "workspaceHandoffRequestTitle": "Рабочая область с другого устройства?",
+  "@workspaceHandoffRequestTitle": {
+    "description": "Заголовок баннера, который предлагает восстановить рабочую область целиком."
+  },
+  "workspaceHandoffRequestMessage": "Продолжить {summary} с {device}?",
+  "@workspaceHandoffRequestMessage": {
+    "description": "Текст баннера на целевом экране при переносе рабочей области.",
+    "placeholders": {
+      "summary": {
+        "type": "String",
+        "example": "3 чата · Проекты"
+      },
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      }
+    }
+  },
+  "workspaceHandoffRestore": "Восстановить",
+  "@workspaceHandoffRestore": {
+    "description": "Принять перенос и открыть переданные чаты и раздел."
+  },
+  "workspaceChatCount": "{count, plural, =0{Нет чатов} one{{count} чат} few{{count} чата} many{{count} чатов} other{{count} чата}}",
+  "@workspaceChatCount": {
+    "description": "Число чатов в перенесённой рабочей области.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "3"
+      }
+    }
+  },
+  "workspaceSummaryEmpty": "Нет открытых чатов",
+  "@workspaceSummaryEmpty": {
+    "description": "Подпись рабочей области, когда нечего назвать."
+  },
+  "workspaceChatsTitle": "Открытые чаты",
+  "@workspaceChatsTitle": {
+    "description": "Подпись полосы чатов, открытых в рабочей области."
+  },
+  "chatPresenceWorkspaceHandoffOpen": "Открыть рабочую область здесь",
+  "@chatPresenceWorkspaceHandoffOpen": {
+    "description": "Передать всю рабочую область: открытые чаты и активный раздел."
+  },
+  "chatPresenceWorkspaceHandoffUnsupported": "Этот экран не умеет восстанавливать рабочую область",
+  "@chatPresenceWorkspaceHandoffUnsupported": {
+    "description": "Ошибка, когда целевой экран не поддерживает перенос рабочей области."
+  },
   "chatHandedOffTo": "Чат продолжен на {device}. Ввод доступен там.",
   "@chatHandedOffTo": {
     "description": "Баннер на исходном экране после переноса: чат стал доступен только для чтения.",

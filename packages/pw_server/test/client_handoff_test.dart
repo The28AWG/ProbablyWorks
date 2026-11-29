@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_server/pw_server.dart';
 import 'package:test/test.dart';
 
@@ -216,6 +217,92 @@ void main() {
 
     expect(cleanup.cancelled, isEmpty);
     expect(cleanup.released, hasLength(1));
+    expect(registry.ownerOf('c1'), isNull);
+  });
+
+  test('a workspace move owns every open chat', () {
+    final request = registry.request(
+      chatId: 'c1',
+      chatTitle: 'Fix the build',
+      fromSessionId: 'source',
+      toSessionId: 'target',
+      mode: HandoffMode.move,
+      workspace: const ClientWorkspace(
+        chats: [
+          ClientWorkspaceChat(id: 'c1', title: 'Fix the build'),
+          ClientWorkspaceChat(id: 'c2', title: 'Review'),
+          ClientWorkspaceChat(id: 'c3', title: 'Notes'),
+        ],
+        activeChatId: 'c1',
+        activeArea: ClientWorkspaceArea.projects,
+        activeProjectId: 'p1',
+      ),
+    );
+
+    final accepted = registry.accept(request!.id, 'target');
+
+    expect(accepted, isNotNull);
+    expect(accepted!.movedChatIds, ['c1', 'c2', 'c3']);
+    expect(accepted.generation, 1);
+    for (final chatId in ['c1', 'c2', 'c3']) {
+      final owner = registry.ownerOf(chatId);
+      expect(owner, isNotNull);
+      expect(owner!.ownerSessionId, 'target');
+      expect(owner.handoffId, request.id);
+    }
+  });
+
+  test('cancelling a workspace move releases every owned chat', () {
+    final request = registry.request(
+      chatId: 'c1',
+      chatTitle: 'Fix the build',
+      fromSessionId: 'source',
+      toSessionId: 'target',
+      mode: HandoffMode.move,
+      workspace: const ClientWorkspace(
+        chats: [
+          ClientWorkspaceChat(id: 'c1', title: 'Fix the build'),
+          ClientWorkspaceChat(id: 'c2', title: 'Review'),
+        ],
+        activeChatId: 'c1',
+      ),
+    );
+    registry.accept(request!.id, 'target');
+
+    final cancelled = registry.cancel(request.id, 'source');
+
+    expect(cancelled, isNotNull);
+    expect(cancelled!.releasedOwners, hasLength(2));
+    expect(registry.ownerOf('c1'), isNull);
+    expect(registry.ownerOf('c2'), isNull);
+  });
+
+  test('a workspace move is rejected when another screen owns a chat', () {
+    final first = registry.request(
+      chatId: 'c2',
+      chatTitle: 'Review',
+      fromSessionId: 'other',
+      toSessionId: 'third',
+      mode: HandoffMode.move,
+    );
+    registry.accept(first!.id, 'third');
+    final request = registry.request(
+      chatId: 'c1',
+      chatTitle: 'Fix the build',
+      fromSessionId: 'source',
+      toSessionId: 'target',
+      mode: HandoffMode.move,
+      workspace: const ClientWorkspace(
+        chats: [
+          ClientWorkspaceChat(id: 'c1', title: 'Fix the build'),
+          ClientWorkspaceChat(id: 'c2', title: 'Review'),
+        ],
+        activeChatId: 'c1',
+      ),
+    );
+
+    expect(registry.accept(request!.id, 'target'), isNull);
+    expect(registry.ownerOf('c2')!.ownerSessionId, 'third');
     expect(registry.ownerOf('c1'), isNull);
   });
 }

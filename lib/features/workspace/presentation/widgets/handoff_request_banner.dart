@@ -4,7 +4,9 @@ import 'package:app_ui/app_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
+import 'package:probably_works/features/workspace/presentation/widgets/workspace_summary.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 
@@ -52,7 +54,15 @@ class _HandoffRequestHostState extends State<HandoffRequestHost> {
     if (!accepted) return;
     // Открываем после подтверждения: сервер уже считает этот экран
     // владельцем чата, и обычный маршрут подхватит подписку и снимок хода.
-    openChat(context, request.chatId);
+    // Workspace-запрос несёт не только чат: набор открытых чатов и активный
+    // раздел восстанавливаются до перехода.
+    final workspace = request.workspace;
+    if (workspace != null) {
+      context.read<WorkspaceChatsCubit>().restore(workspace);
+      openWorkspace(context, workspace);
+    } else {
+      openChat(context, request.chatId);
+    }
   }
 
   Future<void> _decline(
@@ -88,12 +98,22 @@ class _HandoffRequestHostState extends State<HandoffRequestHost> {
           final l10n = AppLocalizations.of(context);
           final cubit = context.read<ChatListCubit>();
           final error = _errorFor == request.id ? _error : null;
-          final title = request.chatTitle.isEmpty
+          final workspace = request.workspace;
+          final heading = workspace != null
+              ? l10n.workspaceHandoffRequestTitle
+              : l10n.chatHandoffRequestTitle;
+          final chatTitle = request.chatTitle.isEmpty
               ? l10n.chatsNew
               : request.chatTitle;
           final device = request.fromDeviceName.isEmpty
               ? l10n.chatPresenceUnknownDevice
               : request.fromDeviceName;
+          final message = workspace != null
+              ? l10n.workspaceHandoffRequestMessage(
+                  workspaceSummary(l10n, workspace),
+                  device,
+                )
+              : l10n.chatHandoffRequestMessage(chatTitle, device);
           return Padding(
             padding: const EdgeInsetsDirectional.only(
               start: AppSpacing.lg,
@@ -110,7 +130,9 @@ class _HandoffRequestHostState extends State<HandoffRequestHost> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
-                        Icons.swap_horiz,
+                        workspace != null
+                            ? Icons.workspaces_outline
+                            : Icons.swap_horiz,
                         size: 20,
                         color: Theme.of(context).colorScheme.primary,
                       ),
@@ -121,12 +143,12 @@ class _HandoffRequestHostState extends State<HandoffRequestHost> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              l10n.chatHandoffRequestTitle,
+                              heading,
                               style: Theme.of(context).textTheme.titleSmall,
                             ),
                             const SizedBox(height: AppSpacing.xs),
                             Text(
-                              l10n.chatHandoffRequestMessage(title, device),
+                              message,
                               style: Theme.of(context).textTheme.bodyMedium,
                             ),
                           ],
@@ -160,7 +182,11 @@ class _HandoffRequestHostState extends State<HandoffRequestHost> {
                           onPressed: _handling
                               ? null
                               : () => unawaited(_accept(cubit, request)),
-                          child: Text(l10n.chatHandoffOpen),
+                          child: Text(
+                            workspace != null
+                                ? l10n.workspaceHandoffRestore
+                                : l10n.chatHandoffOpen,
+                          ),
                         ),
                       ],
                     ),

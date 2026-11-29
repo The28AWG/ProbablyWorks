@@ -171,6 +171,20 @@ class RemoteAgentApi
   bool _focused = false;
   String? _activeChatId;
 
+  /// Открытые чаты рабочей области. Null — клиент ещё не сообщал её.
+  List<String>? _openChatIds;
+
+  /// Активный раздел рабочей области.
+  ClientWorkspaceArea? _activeArea;
+
+  /// Проект, открытый в рабочей области.
+  String? _activeProjectId;
+
+  /// Клиент уже присылает рабочую область. Новые поля не отправляются, пока
+  /// клиент ими не пользуется: старый сервер их игнорирует, а существующие
+  /// тесты и клиенты не должны получать лишние изменения протокола.
+  bool _workspacePresence = false;
+
   /// Видимость приложения из последнего обновления. `null` — старый клиент
   /// без поля: сервер тогда довольствуется одним `focused`.
   ClientVisibility? _visibility;
@@ -230,6 +244,10 @@ class RemoteAgentApi
     bool clearActiveChat = false,
     ClientVisibility? visibility,
     bool? activeChatAtEnd,
+    List<String>? openChatIds,
+    ClientWorkspaceArea? activeArea,
+    String? activeProjectId,
+    bool clearActiveProject = false,
   }) {
     if (visibility != null) {
       _visibility = visibility;
@@ -252,6 +270,24 @@ class RemoteAgentApi
       _activeChatId = null;
     } else if (activeChatId != null) {
       _activeChatId = activeChatId;
+    }
+    if (openChatIds != null) {
+      _workspacePresence = true;
+      _openChatIds = [
+        for (final id in {...openChatIds})
+          if (id.isNotEmpty) id,
+      ];
+    }
+    if (activeArea != null) {
+      _workspacePresence = true;
+      _activeArea = activeArea;
+    }
+    if (clearActiveProject) {
+      _workspacePresence = true;
+      _activeProjectId = null;
+    } else if (activeProjectId != null) {
+      _workspacePresence = true;
+      _activeProjectId = activeProjectId;
     }
     if (!_disposed) unawaited(_publishPresence());
   }
@@ -388,6 +424,13 @@ class RemoteAgentApi
   /// Старый демон не знает маршрутов `/client/handoff`, поэтому действие в
   /// списке экранов скрыто.
   var _supportsHandoff = false;
+
+  /// Поддерживает ли сервер перенос рабочей области целиком.
+  ///
+  /// Признак — `supportsWorkspace` в рукопожатии, снимке присутствия или
+  /// снимке handoff. Новый сервер умеет искать все открытые чаты источника;
+  /// старый принял бы только один чат, поэтому перенос области скрыт.
+  var _supportsWorkspace = false;
 
   /// Последний принятый снимок handoff.
   ///
@@ -809,6 +852,7 @@ class RemoteAgentApi
     if (sequence != _clientSessionsRefreshSequence) return _clientSessions;
     if (json['supportsControl'] == true) _supportsControl = true;
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
+    if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -875,6 +919,9 @@ class RemoteAgentApi
   bool get supportsHandoff => _supportsHandoff;
 
   @override
+  bool get supportsWorkspace => _supportsWorkspace;
+
+  @override
   Stream<ClientHandoffEvent> get handoffEvents => _handoffChanges.stream;
 
   /// Читает снимок handoff.
@@ -886,13 +933,17 @@ class RemoteAgentApi
     try {
       final json = await _get('/client/handoffs');
       _supportsHandoff = json['supportsHandoff'] == true;
+      _supportsWorkspace = json['supportsWorkspace'] == true;
       final snapshot = _handoffSnapshotFrom(json);
       // Снимок заменяет локальное состояние целиком: события могли не дойти,
       // пока SSE был закрыт, и частичное слияние оставило бы фантомный запрос.
       _handoffSnapshot = snapshot;
       return snapshot;
     } on AgentApiException catch (error) {
-      if (_isMissingHandoffRoute(error)) _supportsHandoff = false;
+      if (_isMissingHandoffRoute(error)) {
+        _supportsHandoff = false;
+        _supportsWorkspace = false;
+      }
       rethrow;
     }
   }
@@ -907,6 +958,7 @@ class RemoteAgentApi
     required String targetSessionId,
     ClientHandoffMode mode = ClientHandoffMode.move,
     int? anchorSeq,
+    bool workspace = false,
   }) async {
     try {
       final json = await _send(
@@ -917,12 +969,16 @@ class RemoteAgentApi
           'targetSession': targetSessionId,
           'mode': mode.wireName,
           'anchorSeq': ?anchorSeq,
+          if (workspace) 'workspace': true,
         },
       );
       _supportsHandoff = true;
       return _handoffRequestFrom(_asMap(json));
     } on AgentApiException catch (error) {
-      if (_isMissingHandoffRoute(error)) _supportsHandoff = false;
+      if (_isMissingHandoffRoute(error)) {
+        _supportsHandoff = false;
+        _supportsWorkspace = false;
+      }
       rethrow;
     }
   }
@@ -976,12 +1032,16 @@ class RemoteAgentApi
         final request = index < 0 ? null : pending.removeAt(index);
         outgoing.removeWhere((item) => item.id == event.handoffId);
         if (event.mode == ClientHandoffMode.move) {
-          active
-            ..removeWhere((item) => item.chatId == event.chatId)
-            ..add(
+          final chatIds =
+              event.workspace == null || event.workspace!.chats.isEmpty
+              ? [event.chatId]
+              : [for (final chat in event.workspace!.chats) chat.id];
+          active.removeWhere((item) => chatIds.contains(item.chatId));
+          for (final chatId in chatIds) {
+            active.add(
               ClientHandoffOwnerView(
                 handoffId: event.handoffId,
-                chatId: event.chatId,
+                chatId: chatId,
                 ownerSessionId: event.toSessionId,
                 ownerDeviceName: event.toDeviceName,
                 mode: event.mode,
@@ -991,6 +1051,7 @@ class RemoteAgentApi
                 revision: event.revision,
               ),
             );
+          }
         }
       case ClientHandoffDeclined():
         pending.removeWhere((item) => item.id == event.handoffId);
@@ -1509,6 +1570,7 @@ class RemoteAgentApi
   void _applyClientSessions(Map<String, dynamic> json) {
     if (json['supportsControl'] == true) _supportsControl = true;
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
+    if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -2887,6 +2949,7 @@ class RemoteAgentApi
     }
     if (map['supportsControl'] == true) _supportsControl = true;
     if (map['supportsHandoff'] == true) _supportsHandoff = true;
+    if (map['supportsWorkspace'] == true) _supportsWorkspace = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -2952,6 +3015,7 @@ class RemoteAgentApi
     // владелец не должен блокировать ввод, а события новой нумерации —
     // отбрасываться high-water mark прошлого экземпляра.
     _supportsHandoff = false;
+    _supportsWorkspace = false;
     _handoffSnapshot = const ClientHandoffSnapshot();
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
@@ -3004,6 +3068,15 @@ class RemoteAgentApi
               DateTime.now().difference(interaction).inMilliseconds,
             ),
           if (_visibility != null) 'activeChatAtEnd': _activeChatAtEnd,
+          // Рабочая область отправляется только клиентом, который её знает:
+          // старый сервер поля игнорирует, а тесты присутствия не получают
+          // лишних изменений протокола.
+          if (_workspacePresence) ...{
+            if (_openChatIds != null)
+              'openChatIds': ([..._openChatIds!]..sort()),
+            'activeArea': _activeArea?.name,
+            'activeProjectId': _activeProjectId,
+          },
           'presenceRevision': revision,
         },
       );
@@ -3389,6 +3462,7 @@ class RemoteAgentApi
             generation: _int(json, 'generation'),
             byCurrentSession: json['byCurrentSession'] == true,
             canRelease: json['canRelease'] == true,
+            workspace: ClientWorkspace.fromJson(json['workspace']),
             revision: _int(json, 'revision'),
           ),
         );
@@ -3943,6 +4017,7 @@ ClientHandoffRequestView _handoffRequestFrom(Map<String, dynamic> item) {
     anchorSeq: item['anchorSeq'] is num
         ? (item['anchorSeq'] as num).toInt()
         : null,
+    workspace: ClientWorkspace.fromJson(item['workspace']),
     createdAt: createdAt,
     expiresAt: _date(item['expiresAt']) ?? createdAt,
     revision: _int(item, 'revision'),
@@ -3995,6 +4070,12 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
     activeChatAtEnd: item['activeChatAtEnd'] != false,
     online: item['online'] != false,
     current: item['current'] == true,
+    openChatIds: [
+      for (final id in (item['openChatIds'] as List? ?? const []))
+        if (id is String && id.isNotEmpty) id,
+    ],
+    activeArea: ClientWorkspaceArea.parse(item['activeArea']),
+    activeProjectId: item['activeProjectId'] as String?,
     capabilities: DeviceCapabilities.fromJson(item['capabilities']),
   );
 }

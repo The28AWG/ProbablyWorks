@@ -118,7 +118,7 @@ class WorkspaceSidebar extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const _SidebarPresence(),
+                _SidebarPresence(selectedChatId: selectedChatId),
                 _SidebarRow(
                   icon: Icons.workspaces_outline,
                   label: l10n.navProjects,
@@ -359,12 +359,28 @@ class _CountBadge extends StatelessWidget {
   }
 }
 
+/// Строит запрос handoff для строки списка экранов.
+///
+/// Список доступен на любом разделе, поэтому перенос начинается из чата,
+/// выбранного в неактивной вкладке, и несёт текущий раздел в presence.
+ClientHandoffRequester? _handoffRequester(
+  ChatListCubit cubit,
+  String? chatId,
+) => chatId == null || !cubit.supportsHandoff
+    ? null
+    : (sessionId, mode, {workspace = false}) =>
+          cubit.handoffTo(chatId, sessionId, mode: mode, workspace: workspace);
+
 /// Строка «Ещё N экранов» в развёрнутой панели.
 ///
 /// Появляется только когда есть соседи: иначе она занимала бы место и
 /// сообщала бы очевидное «только этот экран».
 class _SidebarPresence extends StatelessWidget {
-  const _SidebarPresence();
+  const _SidebarPresence({required this.selectedChatId});
+
+  /// Чат из неактивной вкладки чатов: с ним можно продолжить работу на
+  /// другом экране, даже когда открыт проект или настройки.
+  final String? selectedChatId;
 
   @override
   Widget build(BuildContext context) =>
@@ -379,6 +395,9 @@ class _SidebarPresence extends StatelessWidget {
           final cubit = context.read<ChatListCubit>();
           final deviceActions = cubit.supportsClientDevices;
           final controlActions = cubit.supportsControl;
+          // Список экранов доступен на любом разделе, поэтому handoff отсюда
+          // переносит и активный раздел: presence уже знает, что открыт проект.
+          final handoff = _handoffRequester(cubit, selectedChatId);
           return _SidebarRow(
             icon: Icons.devices_other_outlined,
             label: l10n.chatPresenceOthers(others.length),
@@ -398,6 +417,9 @@ class _SidebarPresence extends StatelessWidget {
                   : null,
               onTakeControl: controlActions ? cubit.takeControl : null,
               onReleaseControl: controlActions ? cubit.releaseControl : null,
+              onHandoff: handoff,
+              handoffChatId: handoff == null ? null : selectedChatId,
+              workspaceHandoffSupported: cubit.supportsWorkspaceHandoff,
             ),
           );
         },
@@ -407,7 +429,11 @@ class _SidebarPresence extends StatelessWidget {
 /// Значок других экранов в свёрнутой полосе. Повторяет строку панели, но без
 /// подписи: место в полосе ограничено иконками.
 class WorkspacePresenceRail extends StatelessWidget {
-  const WorkspacePresenceRail({super.key});
+  const WorkspacePresenceRail({this.selectedChatId, super.key});
+
+  /// Чат из неактивной вкладки чатов: с ним можно продолжить работу на
+  /// другом экране, даже когда открыт другой раздел.
+  final String? selectedChatId;
 
   @override
   Widget build(BuildContext context) =>
@@ -422,6 +448,7 @@ class WorkspacePresenceRail extends StatelessWidget {
           final cubit = context.read<ChatListCubit>();
           final deviceActions = cubit.supportsClientDevices;
           final controlActions = cubit.supportsControl;
+          final handoff = _handoffRequester(cubit, selectedChatId);
           return ClientPresenceIconButton(
             sessions: state.sessions,
             changes: cubit.stream.map((state) => state.sessions).distinct(),
@@ -438,6 +465,9 @@ class WorkspacePresenceRail extends StatelessWidget {
                 : null,
             onTakeControl: controlActions ? cubit.takeControl : null,
             onReleaseControl: controlActions ? cubit.releaseControl : null,
+            onHandoff: handoff,
+            handoffChatId: handoff == null ? null : selectedChatId,
+            workspaceHandoffSupported: cubit.supportsWorkspaceHandoff,
           );
         },
       );

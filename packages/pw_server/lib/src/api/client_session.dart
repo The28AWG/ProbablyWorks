@@ -220,6 +220,12 @@ final class ClientSession {
     DateTime? lastInteractionAt,
     bool interactionSpecified = false,
     bool? activeChatAtEnd,
+    Set<String>? openChatIds,
+    bool openChatIdsSpecified = false,
+    String? activeArea,
+    bool activeAreaSpecified = false,
+    String? activeProjectId,
+    bool activeProjectIdSpecified = false,
     int? revision,
   }) {
     if (revision != null && revision <= presenceRevision) return false;
@@ -229,6 +235,13 @@ final class ClientSession {
         : this.activeChatId;
     final nextVisibility = visibilitySpecified ? visibility : this.visibility;
     final nextActiveChatAtEnd = activeChatAtEnd ?? this.activeChatAtEnd;
+    final nextOpenChatIds = openChatIdsSpecified
+        ? openChatIds
+        : this.openChatIds;
+    final nextActiveArea = activeAreaSpecified ? activeArea : this.activeArea;
+    final nextActiveProjectId = activeProjectIdSpecified
+        ? activeProjectId
+        : this.activeProjectId;
     var nextInteraction = this.lastInteractionAt;
     if (interactionSpecified &&
         lastInteractionAt != null &&
@@ -242,14 +255,27 @@ final class ClientSession {
         nextActiveChatId != this.activeChatId ||
         nextVisibility != this.visibility ||
         nextInteraction != this.lastInteractionAt ||
-        nextActiveChatAtEnd != this.activeChatAtEnd;
+        nextActiveChatAtEnd != this.activeChatAtEnd ||
+        !_sameIds(nextOpenChatIds, this.openChatIds) ||
+        nextActiveArea != this.activeArea ||
+        nextActiveProjectId != this.activeProjectId;
     if (focused != null) this.focused = focused;
     if (activeChatIdSpecified) this.activeChatId = activeChatId;
     if (visibilitySpecified) this.visibility = visibility;
     this.lastInteractionAt = nextInteraction;
     this.activeChatAtEnd = nextActiveChatAtEnd;
+    if (openChatIdsSpecified) this.openChatIds = nextOpenChatIds;
+    if (activeAreaSpecified) this.activeArea = nextActiveArea;
+    if (activeProjectIdSpecified) this.activeProjectId = nextActiveProjectId;
     if (revision != null) presenceRevision = revision;
     return changed;
+  }
+
+  /// Сравнивает наборы id без учёта порядка.
+  static bool _sameIds(Set<String>? a, Set<String>? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.length == b.length && a.containsAll(b);
   }
 
   /// Находится ли приложение в фокусе на этом клиенте.
@@ -298,6 +324,31 @@ final class ClientSession {
   /// прокрутил вверх или стоит на разделителе непрочитанного, — тогда
   /// уведомление о новом сообщении уместно.
   bool activeChatAtEnd = true;
+
+  /// Открытые чаты рабочей области, которые прислал клиент.
+  ///
+  /// `null` — старый клиент: у него известен только [activeChatId], а для
+  /// handoff можно взять подписки на тяжёлые события. Пустое множество —
+  /// клиент явно сказал, что открытых чатов нет.
+  Set<String>? openChatIds;
+
+  /// Активный раздел рабочей области.
+  ///
+  /// Хранится строкой, чтобы старый сервер не ломался от нового значения, а
+  /// домен разбирает её тем же `ClientWorkspaceArea.parse`. `null` — клиент не
+  /// присылал или старый сервер.
+  String? activeArea;
+
+  /// Проект, открытый в источнике. `null` — проект не выбран.
+  String? activeProjectId;
+
+  /// Открытые чаты для переноса рабочей области.
+  ///
+  /// Приоритет у явного [openChatIds]: клиент знает свою рабочую область
+  /// точнее, чем транспортный список тяжёлых подписок. Старый клиент поля не
+  /// присылал, поэтому запасной источник — [chatSubscriptions].
+  Set<String> get workspaceChatIds =>
+      openChatIds ?? chatSubscriptions ?? const <String>{};
 
   /// Видимо ли приложение на экране с учётом совместимости.
   bool get isForeground =>
@@ -568,6 +619,12 @@ final class ClientSessionRegistry {
     DateTime? lastInteractionAt,
     bool interactionSpecified = false,
     bool? activeChatAtEnd,
+    Set<String>? openChatIds,
+    bool openChatIdsSpecified = false,
+    String? activeArea,
+    bool activeAreaSpecified = false,
+    String? activeProjectId,
+    bool activeProjectIdSpecified = false,
     int? revision,
   }) {
     final session = _sessions[id];
@@ -582,6 +639,12 @@ final class ClientSessionRegistry {
       lastInteractionAt: lastInteractionAt,
       interactionSpecified: interactionSpecified,
       activeChatAtEnd: activeChatAtEnd,
+      openChatIds: openChatIds,
+      openChatIdsSpecified: openChatIdsSpecified,
+      activeArea: activeArea,
+      activeAreaSpecified: activeAreaSpecified,
+      activeProjectId: activeProjectId,
+      activeProjectIdSpecified: activeProjectIdSpecified,
       revision: revision,
     );
     if (changed) _notify();

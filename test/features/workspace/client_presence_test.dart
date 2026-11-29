@@ -811,7 +811,7 @@ void main() {
           body: ClientPresenceIconButton(
             sessions: sessions,
             handoffChatId: 'c1',
-            onHandoff: (sessionId, mode) async {
+            onHandoff: (sessionId, mode, {workspace = false}) async {
               requests.add((sessionId, mode));
               return null;
             },
@@ -832,6 +832,87 @@ void main() {
 
     expect(requests, [('s2', ClientHandoffMode.move)]);
     expect(find.textContaining('Waiting for confirmation'), findsOneWidget);
+  });
+
+  testWidgets('offers a workspace handoff when the server supports it', (
+    tester,
+  ) async {
+    final requests = <(String, bool)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: [
+              _session('s1', current: true),
+              _session(
+                's2',
+                clientId: 'phone-install',
+                platform: 'android',
+                capabilities: const DeviceCapabilities(
+                  handoff: true,
+                  workspace: true,
+                ),
+              ),
+            ],
+            handoffChatId: 'c1',
+            workspaceHandoffSupported: true,
+            onHandoff: (sessionId, mode, {workspace = false}) async {
+              requests.add((sessionId, workspace));
+              return null;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.open_in_new));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open workspace here'));
+    await tester.pumpAndSettle();
+
+    expect(requests, [('s2', true)]);
+  });
+
+  testWidgets('hides workspace handoff without server support', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: [
+              _session('s1', current: true),
+              _session(
+                's2',
+                clientId: 'phone-install',
+                platform: 'android',
+                capabilities: const DeviceCapabilities(
+                  handoff: true,
+                  workspace: true,
+                ),
+              ),
+            ],
+            handoffChatId: 'c1',
+            onHandoff: (sessionId, mode, {workspace = false}) async => null,
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.open_in_new));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Open workspace here'), findsNothing);
   });
 
   testWidgets('the handoff notice clears when the target answers', (
@@ -858,7 +939,7 @@ void main() {
             ],
             handoffChatId: 'c1',
             handoffEvents: events.stream,
-            onHandoff: (sessionId, mode) async => null,
+            onHandoff: (sessionId, mode, {workspace = false}) async => null,
           ),
         ),
       ),

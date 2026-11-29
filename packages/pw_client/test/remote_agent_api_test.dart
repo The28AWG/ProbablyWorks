@@ -1355,6 +1355,96 @@ void main() {
     await phone.send('c1', 'from the new screen');
   });
 
+  test('hands off the whole workspace and restores its chats', () async {
+    final phone = RemoteAgentApi(
+      baseUri: remote.baseUri,
+      token: _token,
+      capabilities: const DeviceCapabilities(
+        handoff: true,
+        workspace: true,
+        approvalActions: true,
+      ),
+      clientHeaders: const {
+        'x-client-id': 'workspace-phone',
+        'x-client-app': 'ProbablyWorks',
+        'x-client-package': 'probably_works',
+        'x-client-version': '1.0.0',
+        'x-client-build': '1',
+        'x-client-platform': 'android',
+        'x-client-name': 'Workspace Phone',
+      },
+    );
+    addTearDown(phone.dispose);
+    await phone.refreshClientSessions();
+    await phone.startEvents();
+    await phone.eventsReady.timeout(const Duration(seconds: 2));
+
+    // Источник сообщает рабочую область: открытые чаты и активный проект.
+    await remote.sendJson(
+      'PUT',
+      '/client/session',
+      body: {
+        'focused': true,
+        'activeChatId': 'c1',
+        'openChatIds': ['c1', 'c2'],
+        'activeArea': 'projects',
+        'activeProjectId': 'p1',
+        'presenceRevision': 99,
+      },
+    );
+
+    final sessions = await remote.refreshClientSessions();
+    final target = sessions.firstWhere((session) => !session.current);
+    final requested = phone.handoffEvents
+        .where((event) => event is ClientHandoffRequested)
+        .cast<ClientHandoffRequested>()
+        .first;
+    final accepted = phone.handoffEvents
+        .where((event) => event is ClientHandoffAccepted)
+        .cast<ClientHandoffAccepted>()
+        .first;
+
+    final request = await remote.requestHandoff(
+      'c1',
+      targetSessionId: target.id,
+      workspace: true,
+    );
+    final incoming = await requested.timeout(const Duration(seconds: 3));
+    final workspace = incoming.request.workspace;
+    expect(workspace, isNotNull);
+    expect(workspace!.chatCount, 2);
+    expect(workspace.activeArea, ClientWorkspaceArea.projects);
+    expect(workspace.activeProjectId, 'p1');
+    expect(workspace.chats.map((chat) => chat.id), ['c1', 'c2']);
+
+    await phone.acceptHandoff(request.id);
+    final done = await accepted.timeout(const Duration(seconds: 3));
+    expect(done.workspace?.chatCount, 2);
+    expect(done.byCurrentSession, isTrue);
+
+    final targetSnapshot = await phone.refreshHandoffs();
+    expect(targetSnapshot.ownerOf('c1')?.ownedByCurrent, isTrue);
+    expect(targetSnapshot.ownerOf('c2')?.ownedByCurrent, isTrue);
+
+    await expectLater(
+      remote.send('c2', 'from the old screen'),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'chat_handed_off',
+        ),
+      ),
+    );
+    await phone.send('c2', 'from the restored workspace');
+
+    await remote.cancelHandoff(request.id);
+    final sourceSnapshot = await remote.refreshHandoffs();
+    expect(sourceSnapshot.ownerOf('c1'), isNull);
+    expect(sourceSnapshot.ownerOf('c2'), isNull);
+    await remote.send('c2', 'back on the source');
+  });
+
   test('reads and renames devices from the registry', () async {
     final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final now = DateTime.now().toUtc();
@@ -2031,6 +2121,8 @@ void main() {
 
     final sessions = await remote.refreshClientSessions();
     expect(remote.supportsControl, isTrue);
+    expect(remote.supportsHandoff, isTrue);
+    expect(remote.supportsWorkspace, isTrue);
     expect(sessions, hasLength(2));
     final currentKey = sessions.firstWhere((item) => item.current).deviceKey;
     final otherKey = sessions.firstWhere((item) => !item.current).deviceKey;
@@ -3097,7 +3189,19 @@ final class _FakeAgent
   }
 
   @override
-  Future<Chat?> chat(String id) async => id == 'c1' ? _chatWithRead : null;
+  Future<Chat?> chat(String id) async {
+    if (id == 'c1') return _chatWithRead;
+    if (id == 'c2') {
+      return Chat(
+        id: 'c2',
+        hostId: 'local',
+        title: 'Second chat',
+        createdAt: DateTime.utc(2026, 11, 11),
+        updatedAt: DateTime.utc(2026, 11, 11),
+      );
+    }
+    return null;
+  }
 
   @override
   Future<Chat> createChat(String hostId) async => _chat.copyWith(id: 'c2');

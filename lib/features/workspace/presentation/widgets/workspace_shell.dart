@@ -12,6 +12,7 @@ import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubi
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/handoff_request_banner.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/sidebar_resize_handle.dart';
+import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_bar.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_sidebar.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -318,6 +319,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                           children: [
                             const AttentionDigestHost(),
                             const HandoffRequestHost(),
+                            if (activeTab == WorkspaceTab.chats)
+                              const WorkspaceChatsBar(),
                             if (offline && !chatsOffline)
                               const BackendOfflineBanner(),
                             Expanded(
@@ -389,8 +392,16 @@ class _SidebarSlot extends StatelessWidget {
   @override
   Widget build(BuildContext context) => switch (layout) {
     .compact => const SizedBox.shrink(),
-    .medium => _RailSlot(activeTab: activeTab, onExpand: onOpenSidebar),
-    .wide when collapsed => _RailSlot(activeTab: activeTab, onExpand: onToggle),
+    .medium => _RailSlot(
+      activeTab: activeTab,
+      selectedChatId: selectedChatId,
+      onExpand: onOpenSidebar,
+    ),
+    .wide when collapsed => _RailSlot(
+      activeTab: activeTab,
+      selectedChatId: selectedChatId,
+      onExpand: onToggle,
+    ),
     .wide => SizedBox(
       width: sidebarWidth,
       child: _ShellSidebar(
@@ -404,9 +415,14 @@ class _SidebarSlot extends StatelessWidget {
 
 /// Полоса иконок. Стоит внутри Scaffold, поэтому [onExpand] открывает drawer этого Scaffold.
 class _RailSlot extends StatelessWidget {
-  const _RailSlot({required this.activeTab, required this.onExpand});
+  const _RailSlot({
+    required this.activeTab,
+    required this.selectedChatId,
+    required this.onExpand,
+  });
 
   final WorkspaceTab activeTab;
+  final String? selectedChatId;
   final VoidCallback onExpand;
 
   @override
@@ -419,7 +435,7 @@ class _RailSlot extends StatelessWidget {
     inboxCount: context.select<ChatListCubit, int>(
       (cubit) => cubit.state.actionableCount,
     ),
-    presence: const WorkspacePresenceRail(),
+    presence: WorkspacePresenceRail(selectedChatId: selectedChatId),
   );
 }
 

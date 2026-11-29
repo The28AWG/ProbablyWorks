@@ -26,7 +26,23 @@ void main() {
       expect(capabilities.approvalActions, isTrue);
       expect(capabilities.terminal, isFalse);
       expect(capabilities.camera, isFalse);
+      expect(capabilities.workspace, isFalse);
       expect(capabilities.maxPayload, 4096);
+    });
+
+    test('workspace is a separate capability from chat handoff', () {
+      final capabilities = DeviceCapabilities.fromJson({
+        'handoff': true,
+        'workspace': true,
+      });
+
+      expect(capabilities, isNotNull);
+      expect(capabilities!.supportsHandoff, isTrue);
+      expect(capabilities.supportsWorkspace, isTrue);
+      expect(
+        DeviceCapabilities.fromJson({'handoff': true})!.supportsWorkspace,
+        isFalse,
+      );
     });
 
     test('unknown values do not widen capabilities', () {

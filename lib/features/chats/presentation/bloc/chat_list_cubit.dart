@@ -659,6 +659,65 @@ class ChatListCubit extends Cubit<ChatListState> {
     return api is ClientSessionApi && api.supportsControl;
   }
 
+  /// Умеет ли подключённый сервер передачу чата.
+  bool get supportsHandoff => _handoffApi?.supportsHandoff ?? false;
+
+  /// Умеет ли сервер переносить рабочую область целиком.
+  ///
+  /// Область — отдельная возможность: старый демон умеет только один чат,
+  /// поэтому диалог экранов не предлагает перенос всей рабочей области.
+  bool get supportsWorkspaceHandoff =>
+      _handoffApi?.supportsHandoff == true &&
+      _handoffApi?.supportsWorkspace == true;
+
+  /// Просит другой экран продолжить [chatId] или всю рабочую область.
+  ///
+  /// Нужен списку экранов из боковой панели: он доступен на любом разделе,
+  /// поэтому запрос можно начать, когда открыт проект, а чат лежит в
+  /// неактивной вкладке. Черновик и правки сохраняются до запроса, иначе
+  /// целевой экран увидел бы старую версию.
+  Future<HandoffRequestProblem?> handoffTo(
+    String chatId,
+    String targetSessionId, {
+    ClientHandoffMode mode = ClientHandoffMode.move,
+    bool workspace = false,
+  }) async {
+    final api = _handoffApi;
+    if (api == null || !api.supportsHandoff) {
+      return HandoffRequestProblem.unsupported;
+    }
+    if (state.handoffOwnerOf(chatId) != null) {
+      return HandoffRequestProblem.busy;
+    }
+    if (_drafts.conflictFor(chatId) != null) {
+      return HandoffRequestProblem.draftConflict;
+    }
+    await _drafts.flush();
+    if (_drafts.conflictFor(chatId) != null) {
+      return HandoffRequestProblem.draftConflict;
+    }
+    try {
+      await api.requestHandoff(
+        chatId,
+        targetSessionId: targetSessionId,
+        mode: mode,
+        workspace: workspace,
+      );
+      return null;
+    } on AgentApiException catch (error) {
+      return switch (error.code) {
+        'handoff_not_supported' ||
+        'workspace_not_supported' => HandoffRequestProblem.unsupported,
+        'handoff_in_progress' ||
+        'handoff_unavailable' ||
+        'chat_handed_off' => HandoffRequestProblem.busy,
+        _ => HandoffRequestProblem.unavailable,
+      };
+    } on Object {
+      return HandoffRequestProblem.unavailable;
+    }
+  }
+
   /// Делает устройство основным для уведомлений и продолжения работы.
   ///
   /// Возвращает `false`, если API не умеет ручной выбор или запрос не прошёл.
@@ -738,19 +797,25 @@ class ChatListCubit extends Cubit<ChatListState> {
       case ClientHandoffAccepted():
         pending.removeWhere((item) => item.id == event.handoffId);
         if (event.mode == ClientHandoffMode.move) {
-          if (event.byCurrentSession) {
-            owners.remove(event.chatId);
-          } else {
-            owners[event.chatId] = ClientHandoffOwnerView(
-              handoffId: event.handoffId,
-              chatId: event.chatId,
-              ownerSessionId: event.toSessionId,
-              ownerDeviceName: event.toDeviceName,
-              mode: event.mode,
-              generation: event.generation,
-              acceptedAt: DateTime.now(),
-              ownedByCurrent: false,
-            );
+          final chatIds =
+              event.workspace == null || event.workspace!.chats.isEmpty
+              ? [event.chatId]
+              : [for (final chat in event.workspace!.chats) chat.id];
+          for (final chatId in chatIds) {
+            if (event.byCurrentSession) {
+              owners.remove(chatId);
+            } else {
+              owners[chatId] = ClientHandoffOwnerView(
+                handoffId: event.handoffId,
+                chatId: chatId,
+                ownerSessionId: event.toSessionId,
+                ownerDeviceName: event.toDeviceName,
+                mode: event.mode,
+                generation: event.generation,
+                acceptedAt: DateTime.now(),
+                ownedByCurrent: false,
+              );
+            }
           }
         }
       case ClientHandoffDeclined():

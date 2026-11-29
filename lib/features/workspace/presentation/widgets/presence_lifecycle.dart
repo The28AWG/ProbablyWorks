@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 
@@ -52,6 +55,7 @@ class PresenceLifecycle extends StatefulWidget {
   const PresenceLifecycle({
     required this.tabs,
     required this.sessionApi,
+    this.workspaceChats,
     required this.child,
     super.key,
   });
@@ -62,6 +66,10 @@ class PresenceLifecycle extends StatefulWidget {
 
   /// Присутствие профиля. `null` — API без клиентских сессий.
   final ClientSessionApi? sessionApi;
+
+  /// Открытые чаты и активный раздел. `null` в виджет-тестах без оболочки:
+  /// тогда отправляется только активный чат, как раньше.
+  final WorkspaceChatsCubit? workspaceChats;
 
   final Widget child;
 
@@ -97,6 +105,14 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
   /// heartbeat на каждую перестройку.
   bool _presenceSent = false;
 
+  /// Последний набор открытых чатов и раздел, отправленный в присутствии.
+  ///
+  /// Смена набора не меняет маршрут, поэтому без отдельной подписи закрытие
+  /// вкладки из полосы не дошло бы до других экранов до следующего heartbeat.
+  String? _lastWorkspaceSignature;
+
+  StreamSubscription<WorkspaceChatsState>? _workspaceSub;
+
   /// Видимый чат для [VisibleChatScope]. Отдельный notifier, чтобы смена
   /// вкладки не перестраивала всю рабочую область через `setState`.
   final _visibleChat = ValueNotifier<String?>(null);
@@ -114,6 +130,7 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
         : ClientVisibility.background;
     _focused = _visibility == ClientVisibility.foreground;
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
+    _listenWorkspace();
     // Старт приложения тоже взаимодействие: без отметки сервер считал бы
     // только что открытое окно давно забытым.
     _noteInteraction();
@@ -138,6 +155,13 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
       _presenceSent = false;
       _publishPresence(includeFocus: true);
     }
+    if (!identical(oldWidget.workspaceChats, widget.workspaceChats)) {
+      unawaited(_workspaceSub?.cancel());
+      _workspaceSub = null;
+      _listenWorkspace();
+      _presenceSent = false;
+      _publishPresence(includeFocus: true);
+    }
   }
 
   @override
@@ -153,6 +177,7 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
     );
     _tabs.removeListener(_onTabsChanged);
     _chatsStack?.removeListener(_onChatsStackChanged);
+    unawaited(_workspaceSub?.cancel());
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _listener.dispose();
     _visibleChat.dispose();
@@ -194,6 +219,18 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
 
   void _onChatsStackChanged() => _publishPresence();
 
+  /// Слушает ручное закрытие чатов в полосе рабочей области.
+  ///
+  /// Такое изменение не меняет маршрут, но другой экран должен увидеть новый
+  /// набор открытых чатов: иначе handoff перенёс бы закрытую вкладку.
+  void _listenWorkspace() {
+    final workspace = widget.workspaceChats;
+    if (workspace == null) return;
+    // Подпись набора уже обновлена `_publishPresence`; повторный вызов сам
+    // отсеется по ней и не отправит второй heartbeat на ту же навигацию.
+    _workspaceSub = workspace.stream.listen((_) => _publishPresence());
+  }
+
   /// Подписывается на стек вкладки чатов, когда он появляется.
   ///
   /// Стек создаётся лениво, а замена чата внутри него не всегда уведомляет
@@ -216,16 +253,35 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
     });
   }
 
-  /// Отправляет фокус и активный чат. Активный чат — только на вкладке чатов:
-  /// настройки и проекты не должны выглядеть как открытый чат.
+  /// Отправляет фокус, активный чат и рабочую область. Активный чат — только
+  /// на вкладке чатов: настройки и проекты не должны выглядеть как открытый
+  /// чат. Набор открытых чатов при этом сохраняется.
   void _publishPresence({bool includeFocus = false}) {
     final chatId = visibleChatIdOf(_tabs);
-    if (!includeFocus && _presenceSent && chatId == _lastChatId) return;
+    final area = _workspaceAreaOf(_tabs);
+    final projectId = selectedProjectIdOf(_tabs);
+    final workspace = widget.workspaceChats;
+    workspace?.observeNavigation(
+      activeChatId: chatId,
+      activeArea: area,
+      activeProjectId: projectId,
+    );
+    final workspaceState = workspace?.state;
+    final signature = workspaceState == null
+        ? null
+        : '${workspaceState.openChatIds.join(',')}|${area.name}|$projectId';
+    if (!includeFocus &&
+        _presenceSent &&
+        chatId == _lastChatId &&
+        signature == _lastWorkspaceSignature) {
+      return;
+    }
     // Другой чат открывается на непрочитанном или у конца — до первого
     // сообщения от ленты считаем, что пользователь видит последние сообщения.
     if (chatId != _lastChatId) _chatAtEnd = true;
     _presenceSent = true;
     _lastChatId = chatId;
+    _lastWorkspaceSignature = signature;
     // Лента зависит от видимости: при уходе на другую вкладку она перестаёт
     // отмечать сообщения прочитанными, а при возврате догоняет конец.
     _visibleChat.value = chatId;
@@ -235,8 +291,24 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
       activeChatId: chatId,
       clearActiveChat: chatId == null,
       activeChatAtEnd: _chatAtEnd,
+      openChatIds: workspaceState?.openChatIds,
+      activeArea: workspaceState == null ? null : area,
+      activeProjectId: workspaceState == null ? null : projectId,
+      clearActiveProject: workspaceState != null && projectId == null,
     );
   }
+
+  /// Раздел оболочки в терминах протокола. Порядок [WorkspaceTab] совпадает
+  /// с [ClientWorkspaceArea], но маппинг явный: перестановка вкладок не должна
+  /// молча отправить другой раздел.
+  ClientWorkspaceArea _workspaceAreaOf(TabsRouter tabs) =>
+      switch (WorkspaceTab.values[tabs.activeIndex]) {
+        WorkspaceTab.chats => ClientWorkspaceArea.chats,
+        WorkspaceTab.inbox => ClientWorkspaceArea.inbox,
+        WorkspaceTab.projects => ClientWorkspaceArea.projects,
+        WorkspaceTab.hosts => ClientWorkspaceArea.hosts,
+        WorkspaceTab.settings => ClientWorkspaceArea.settings,
+      };
 
   @override
   Widget build(BuildContext context) => Listener(

@@ -12,6 +12,7 @@ import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.
 import 'package:probably_works/features/palette/presentation/command_palette_host.dart';
 import 'package:probably_works/features/projects/presentation/bloc/projects_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/presence_lifecycle.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -75,14 +76,27 @@ class WorkspacePage extends StatelessWidget {
               getIt<SidebarStartupWidth>().value,
             ),
           ),
+          BlocProvider(create: (_) => WorkspaceChatsCubit()),
         ],
-        child: UnreadBadgeSync(
-          child: AutoTabsRouter(
-            routes: workspaceTabRoutes(agentApi.status),
-            builder: (context, child) => PresenceLifecycle(
-              tabs: AutoTabsRouter.of(context),
-              sessionApi: _sessionApi(agentApi),
-              child: CommandPaletteHost(child: WorkspaceShell(child: child)),
+        child: BlocListener<ChatListCubit, ChatListState>(
+          // Удалённый чат не должен оставаться фантомной вкладкой. Пустой
+          // список — ещё не загруженный: область в этот момент не чистим.
+          listenWhen: (previous, current) => !_sameChatIds(
+            [for (final chat in previous.chats) chat.id],
+            [for (final chat in current.chats) chat.id],
+          ),
+          listener: (context, state) => context
+              .read<WorkspaceChatsCubit>()
+              .retainChats({for (final chat in state.chats) chat.id}),
+          child: UnreadBadgeSync(
+            child: AutoTabsRouter(
+              routes: workspaceTabRoutes(agentApi.status),
+              builder: (context, child) => PresenceLifecycle(
+                tabs: AutoTabsRouter.of(context),
+                sessionApi: _sessionApi(agentApi),
+                workspaceChats: context.read<WorkspaceChatsCubit>(),
+                child: CommandPaletteHost(child: WorkspaceShell(child: child)),
+              ),
             ),
           ),
         ),
@@ -109,4 +123,14 @@ List<PageRouteInfo> workspaceTabRoutes(AgentStatus status) => [
 ClientSessionApi? _sessionApi(AgentApi api) {
   final Object value = api;
   return value is ClientSessionApi ? value : null;
+}
+
+/// Сравнивает состав списка чатов по id: обновления заголовков и статусов
+/// не должны запускать очистку рабочей области.
+bool _sameChatIds(List<String> a, List<String> b) {
+  if (a.length != b.length) return false;
+  for (var index = 0; index < a.length; index++) {
+    if (a[index] != b[index]) return false;
+  }
+  return true;
 }

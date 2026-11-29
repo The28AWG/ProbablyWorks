@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_server/src/api/api_token.dart';
 
 /// Режим передачи чата на другой экран.
@@ -45,6 +46,7 @@ final class ClientHandoffRequest {
     required this.createdAt,
     required this.expiresAt,
     this.anchorSeq,
+    this.workspace,
   });
 
   /// Непрозрачный id записи; по нему клиент подтверждает или отменяет.
@@ -65,6 +67,24 @@ final class ClientHandoffRequest {
   /// Позиция чтения в источнике. Пока протокол только переносит значение:
   /// общий read-cursor — отдельная задача C4.
   final int? anchorSeq;
+
+  /// Рабочая область источника. `null` — передаётся только один чат.
+  final ClientWorkspace? workspace;
+
+  /// Все чаты, которые переходят целевому экрану при `move`.
+  ///
+  /// Для обычного handoff это один [chatId], для workspace — набор открытых
+  /// чатов. Список нужен реестру, чтобы владение появлялось сразу у всей
+  /// области, а не только у активного чата.
+  List<String> get movedChatIds {
+    final workspace = this.workspace;
+    if (workspace == null || workspace.chats.isEmpty) return [chatId];
+    final ids = <String>[chatId];
+    for (final chat in workspace.chats) {
+      if (chat.id.isNotEmpty && !ids.contains(chat.id)) ids.add(chat.id);
+    }
+    return ids;
+  }
 
   final DateTime createdAt;
   final DateTime expiresAt;
@@ -209,6 +229,7 @@ final class ClientHandoffRegistry {
     required String toSessionId,
     required HandoffMode mode,
     int? anchorSeq,
+    ClientWorkspace? workspace,
   }) {
     sweep();
     for (final existing in _pending.values) {
@@ -223,6 +244,7 @@ final class ClientHandoffRegistry {
       toSessionId: toSessionId,
       mode: mode,
       anchorSeq: anchorSeq,
+      workspace: workspace,
       createdAt: at,
       expiresAt: at.add(ttl),
     );
@@ -245,32 +267,43 @@ final class ClientHandoffRegistry {
       return null;
     }
     if (request.mode == HandoffMode.move) {
-      final current = _owners[request.chatId];
-      // Пока запрос ждал, чат мог уйти другому экрану. Такой запрос уже
-      // устарел: подтверждать его нельзя, иначе владельцев станет два.
-      if (current != null &&
-          current.ownerSessionId != request.fromSessionId &&
-          current.ownerSessionId != request.toSessionId) {
-        _pending.remove(id);
-        request.status = HandoffStatus.cancelled;
-        _revision++;
-        return null;
+      for (final chatId in request.movedChatIds) {
+        final current = _owners[chatId];
+        // Пока запрос ждал, чат мог уйти другому экрану. Такой запрос уже
+        // устарел: подтверждать его нельзя, иначе владельцев станет два.
+        if (current != null &&
+            current.ownerSessionId != request.fromSessionId &&
+            current.ownerSessionId != request.toSessionId) {
+          for (final owned in request.movedChatIds) {
+            final owner = _owners[owned];
+            if (owner?.handoffId == request.id) _owners.remove(owned);
+          }
+          _pending.remove(id);
+          request.status = HandoffStatus.cancelled;
+          _revision++;
+          return null;
+        }
       }
     }
     _pending.remove(id);
     request.status = HandoffStatus.accepted;
     if (request.mode == HandoffMode.move) {
-      final generation = (_generations[request.chatId] ?? 0) + 1;
-      _generations[request.chatId] = generation;
-      request.generation = generation;
-      _owners[request.chatId] = ClientHandoffOwner(
-        handoffId: request.id,
-        chatId: request.chatId,
-        fromSessionId: request.fromSessionId,
-        ownerSessionId: request.toSessionId,
-        generation: generation,
-        acceptedAt: now,
-      );
+      final chatIds = request.movedChatIds;
+      final generations = <String, int>{};
+      for (final chatId in chatIds) {
+        final generation = (_generations[chatId] ?? 0) + 1;
+        _generations[chatId] = generation;
+        generations[chatId] = generation;
+        _owners[chatId] = ClientHandoffOwner(
+          handoffId: request.id,
+          chatId: chatId,
+          fromSessionId: request.fromSessionId,
+          ownerSessionId: request.toSessionId,
+          generation: generation,
+          acceptedAt: now,
+        );
+      }
+      request.generation = generations[request.chatId] ?? 1;
     }
     _revision++;
     return request;
@@ -305,33 +338,41 @@ final class ClientHandoffRegistry {
       _revision++;
       return ClientHandoffCancel(request: pending);
     }
-    for (final entry in _owners.entries) {
+    for (final entry in [..._owners.entries]) {
       final owner = entry.value;
       if (owner.handoffId != id) continue;
       if (owner.fromSessionId != sessionId &&
           owner.ownerSessionId != sessionId) {
         return null;
       }
-      _owners.remove(entry.key);
-      _revision++;
-      return ClientHandoffCancel(
-        request:
-            ClientHandoffRequest(
-                id: owner.handoffId,
-                chatId: owner.chatId,
-                chatTitle: '',
-                fromSessionId: owner.fromSessionId,
-                toSessionId: owner.ownerSessionId,
-                mode: HandoffMode.move,
-                createdAt: owner.acceptedAt,
-                expiresAt: owner.acceptedAt,
-              )
-              ..status = HandoffStatus.cancelled
-              ..generation = owner.generation,
-        released: owner,
-      );
     }
-    return null;
+    final released = <ClientHandoffOwner>[];
+    for (final entry in [..._owners.entries]) {
+      final owner = entry.value;
+      if (owner.handoffId != id) continue;
+      _owners.remove(entry.key);
+      released.add(owner);
+    }
+    if (released.isEmpty) return null;
+    _revision++;
+    final first = released.first;
+    return ClientHandoffCancel(
+      request:
+          ClientHandoffRequest(
+              id: first.handoffId,
+              chatId: first.chatId,
+              chatTitle: '',
+              fromSessionId: first.fromSessionId,
+              toSessionId: first.ownerSessionId,
+              mode: HandoffMode.move,
+              createdAt: first.acceptedAt,
+              expiresAt: first.acceptedAt,
+            )
+            ..status = HandoffStatus.cancelled
+            ..generation = first.generation,
+      released: first,
+      releasedOwners: released,
+    );
   }
 
   /// Убирает всё, что связано с исчезнувшей сессией.
@@ -403,10 +444,19 @@ final class ClientHandoffRegistry {
 
 /// Результат отмены записи.
 final class ClientHandoffCancel {
-  const ClientHandoffCancel({required this.request, this.released});
+  const ClientHandoffCancel({
+    required this.request,
+    this.released,
+    this.releasedOwners = const [],
+  });
 
   final ClientHandoffRequest request;
 
-  /// Снятое владение, если отменяли уже принятую передачу.
+  /// Первое снятое владение. Оставлено для обычной передачи одного чата.
   final ClientHandoffOwner? released;
+
+  /// Все снятые владения. У workspace-передачи их несколько: по одному на
+  /// каждый открытый чат. Участники должны получить `handoffEnded` для всех,
+  /// иначе остальные чаты остались бы только для чтения навсегда.
+  final List<ClientHandoffOwner> releasedOwners;
 }

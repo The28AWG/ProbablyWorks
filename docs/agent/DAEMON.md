@@ -60,7 +60,7 @@ DELETE /api/v1/client/session
 DELETE /api/v1/client/sessions/{id} убрать другое подключение по fingerprint
 GET    /api/v1/client/sessions
 GET    /api/v1/client/handoffs     снимок запросов и владения чатами
-POST   /api/v1/client/handoff      попросить другой экран продолжить чат
+POST   /api/v1/client/handoff      попросить другой экран продолжить чат или рабочую область
 POST   /api/v1/client/handoff/{id}/accept  подтвердить перенос
 POST   /api/v1/client/handoff/{id}/decline отклонить перенос
 DELETE /api/v1/client/handoff/{id} отменить запрос или передачу
@@ -223,6 +223,7 @@ Content-Type: application/json
     "approvalActions": true,
     "readState": false,
     "handoff": false,
+    "workspace": false,
     "maxPayload": 0
   }
 }
@@ -234,7 +235,9 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `trusted`, `trustRequired`, `trustRevision`, `trustDegraded`, `recoveryKeySet`,
 `devicePaired` и `canPairCurrentDevice`. Новый сервер добавляет
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
-устройство или `null`. Дальше клиент передаёт `X-Client-Session: <sessionId>`
+устройство или `null` — а также `supportsHandoff` и `supportsWorkspace`:
+клиент показывает передачу чата или рабочей области, только если сервер её
+подтвердил. Дальше клиент передаёт `X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
 `deviceToken` — необязательный ключ сопряжённого устройства. Сервер хранит
@@ -262,6 +265,9 @@ device_store_unavailable`; это не отзыв ключа, и клиент с
 присланный объект читается строго: отсутствующее поле означает `false`,
 `maxPayload` — предел одного payload адресного push в байтах (`0` — без
 заявленного предела); сокращение payload под этот предел best-effort.
+`workspace` разрешает handoff рабочей области; без него запрос с
+`"workspace": true` получает `409 workspace_not_supported`, а обычный handoff
+одного чата продолжает требовать только `handoff`.
 Сервер применяет манифест к адресному push (набор действий и необязательное
 описание), к SSE-событиям подтверждения и REST-снимкам чата и входящих (diff
 не отправляется без `diffView`) и к решению подтверждения: запрос от
@@ -319,7 +325,10 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   для отложенного закрытия вкладки. Новый клиент добавляет
   `"visibility": "foreground" | "background" | "locked"`, `"idleMs"` — возраст
   последнего ввода, нажатия или прокрутки, — и `"activeChatAtEnd"` — виден ли
-  конец открытой ленты. Сервер применяет присутствие, только если
+  конец открытой ленты. Новый клиент также присылает `openChatIds`, `activeArea`
+  (`chats`, `inbox`, `projects`, `hosts`, `settings`) и `activeProjectId`:
+  рабочая область нужна другому экрану для handoff. Сервер применяет
+  присутствие, только если
   ревизия больше уже принятой, поэтому heartbeat, ушедший раньше свежего
   запроса, не откатывает фокус и открытый чат. Запрос с устаревшей ревизией
   всё равно продлевает сессию, а ответ возвращает принятую ревизию: клиент,
@@ -335,7 +344,8 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
 - `GET /client/sessions` возвращает все клиентские сессии и помечает текущую;
   `id` и `currentSessionId` — короткие fingerprint, а `resumeSecret` в список
   не попадает. У сессии есть `visibility`, `lastInteractionAt`,
-  `activeChatAtEnd`, `active` (экран действительно активен), `capabilities`
+  `activeChatAtEnd`, `openChatIds`, `activeArea`, `activeProjectId`, `active`
+  (экран действительно активен), `capabilities`
   (присланный манифест или `null` у старого клиента), `attention`
   (именно это устройство должно показывать системные уведомления) и `control`
   (пользователь вручную выбрал устройство основным). `active` считается для
@@ -378,8 +388,16 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   авторизация: `control` не даёт прав на действия и не заменяет проверку
   `trusted`.
 - Handoff чата. `POST /client/handoff` с `{"chatId": "…", "targetSession":
-  "<fingerprint>", "mode": "move"|"mirror", "anchorSeq": 42}` создаёт запрос,
-  а не сразу открывает чат. Целевой экран получает адресное SSE-событие
+  "<fingerprint>", "mode": "move"|"mirror", "anchorSeq": 42, "workspace":
+  true}` создаёт запрос,
+  а не сразу открывает чат. С `workspace: true` сервер собирает рабочую область
+  источника из присутствия: активный чат, `openChatIds` (до 12), `activeArea` и
+  `activeProjectId`; снимок уходит в `workspace` у `handoffRequested`,
+  `GET /client/handoffs` и `handoffAccepted`. Для `move` владение появляется у
+  всех чатов области, а `DELETE` снимает его по каждому; чат, уже принадлежащий
+  третьему экрану, отклоняет запрос `409 chat_handed_off`. Целевой экран должен
+  объявить `workspace: true`, иначе — `409 workspace_not_supported`.
+  Целевой экран получает адресное SSE-событие
   `handoffRequested` и подтверждает его `POST /client/handoff/{id}/accept` или
   отклоняет `…/decline`; источник видит `handoffAccepted`/`handoffDeclined`.
   `mode: "move"` передаёт владение: после подтверждения сервер хранит владельца
@@ -583,9 +601,11 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 
 `handoffRequested` приходит только целевому экрану и содержит `handoffId`,
 `chatId`, `chatTitle`, `fromSessionId`, `fromDeviceName`, `toSessionId`, `mode`,
-`expiresAt` и `revision`. `handoffAccepted` рассылается всем окнам: по
-`byCurrentSession` целевой экран отличает своё подтверждение от чужого, а
-остальные понимают, почему чат стал доступен только для чтения. `canRelease`
+`expiresAt`, `revision` и необязательный `workspace` — набор открытых чатов,
+активный раздел и проект, если передают область. `handoffAccepted` рассылается
+всем окнам: по `byCurrentSession` целевой экран отличает своё подтверждение от
+чужого, а остальные понимают, почему чат стал доступен только для чтения; поле
+`workspace` сообщает, что передана вся область. `canRelease`
 отмечает участников передачи — только источник и владелец могут её снять;
 третий экран видит чат только для чтения и кнопки возврата не получает. Отказ
 `handoffDeclined` и отмена `handoffCancelled` адресованы участнику, который их

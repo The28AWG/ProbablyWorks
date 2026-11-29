@@ -561,6 +561,9 @@ final class _FakeInboxApi
   bool get supportsHandoff => true;
 
   @override
+  bool get supportsWorkspace => false;
+
+  @override
   Stream<ClientHandoffEvent> get handoffEvents =>
       const Stream<ClientHandoffEvent>.empty();
 
@@ -573,6 +576,7 @@ final class _FakeInboxApi
     required String targetSessionId,
     ClientHandoffMode mode = ClientHandoffMode.move,
     int? anchorSeq,
+    bool workspace = false,
   }) => throw UnsupportedError('not used in this test');
 
   @override

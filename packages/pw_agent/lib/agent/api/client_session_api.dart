@@ -49,6 +49,9 @@ final class ClientSessionView {
     this.active = false,
     this.attention = true,
     this.control = false,
+    this.openChatIds = const [],
+    this.activeArea,
+    this.activeProjectId,
     this.capabilities,
   });
 
@@ -122,6 +125,20 @@ final class ClientSessionView {
   /// Манифест возможностей из рукопожатия. `null` — старый клиент или сервер
   /// без поля. Это описание интерфейса, а не доверие устройства.
   final DeviceCapabilities? capabilities;
+
+  /// Чаты, открытые в рабочей области этого экрана.
+  ///
+  /// Список присылает клиент: он знает не только активный чат, но и остальные
+  /// открытые вкладки. Пустой список — рабочей области нет или сервер старый;
+  /// тогда известен только [activeChatId].
+  final List<String> openChatIds;
+
+  /// Активный раздел рабочей области: `chats`, `inbox`, `projects`, `hosts`
+  /// или `settings`. `null` — старый клиент или сервер.
+  final ClientWorkspaceArea? activeArea;
+
+  /// Проект, открытый в активном разделе. `null` — проект не выбран.
+  final String? activeProjectId;
 
   /// Ключ группировки вкладок и окон в одно устройство.
   ///
@@ -207,12 +224,21 @@ abstract interface class ClientSessionApi {
   /// [visibility] и [activeChatAtEnd] появились позже `focused`: старый
   /// сервер их игнорирует, а новый отличает «окно открыто» от «пользователь
   /// здесь». [activeChatAtEnd] имеет смысл только вместе с [activeChatId].
+  ///
+  /// [openChatIds], [activeArea] и [activeProjectId] описывают рабочую область
+  /// целиком: по ним другой экран видит набор открытых чатов и может
+  /// восстановить его при handoff. Передача полей не означает, что все чаты
+  /// открыты здесь одновременно; это контекст работы.
   void setPresence({
     bool? focused,
     String? activeChatId,
     bool clearActiveChat = false,
     ClientVisibility? visibility,
     bool? activeChatAtEnd,
+    List<String>? openChatIds,
+    ClientWorkspaceArea? activeArea,
+    String? activeProjectId,
+    bool clearActiveProject = false,
   });
 
   /// Отмечает взаимодействие пользователя для idle-детекта.
@@ -239,6 +265,121 @@ abstract interface class ClientSessionApi {
   ///
   /// Идемпотентно: отпускание с другого устройства не трогает чужой выбор.
   Future<void> releaseControl(String deviceKey);
+}
+
+/// Раздел рабочей области, который пользователь видит на экране.
+///
+/// Совпадает с порядком вкладок оболочки, но живёт в домене, а не в UI:
+/// присутствие и handoff переносят активный раздел между клиентами. Старый
+/// сервер поля не присылает, поэтому разбор неизвестного значения даёт `null`
+/// и вызывающая сторона считает разделом чаты.
+enum ClientWorkspaceArea {
+  chats,
+  inbox,
+  projects,
+  hosts,
+  settings;
+
+  /// Разбирает значение протокола. Неизвестное значение — `null`.
+  static ClientWorkspaceArea? parse(Object? value) {
+    for (final area in values) {
+      if (area.name == value) return area;
+    }
+    return null;
+  }
+}
+
+/// Чат в переносимой рабочей области.
+///
+/// [title] — подпись на момент переноса. Целевой экран мог ещё не загрузить
+/// список, а показывать «3 чата» без названий неудобно; title не является
+/// ключом, им остаётся [id].
+final class ClientWorkspaceChat {
+  const ClientWorkspaceChat({required this.id, required this.title});
+
+  final String id;
+  final String title;
+
+  Map<String, Object?> toJson() => {'id': id, 'title': title};
+
+  static ClientWorkspaceChat? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final id = raw['id'];
+    if (id is! String || id.isEmpty) return null;
+    final title = raw['title'];
+    return ClientWorkspaceChat(id: id, title: title is String ? title : '');
+  }
+}
+
+/// Снимок рабочей области для переноса на другой экран.
+///
+/// Это не геометрия окна и не пиксельная прокрутка: набор открытых чатов,
+/// активный чат, раздел и проект. Достаточно, чтобы пользователь продолжил
+/// работу, но не нужно открывать десять вкладок без спроса.
+final class ClientWorkspace {
+  const ClientWorkspace({
+    this.chats = const [],
+    this.activeChatId,
+    this.activeArea,
+    this.activeProjectId,
+  });
+
+  /// Открытые чаты в порядке вкладок. Активный чат входит в список.
+  final List<ClientWorkspaceChat> chats;
+
+  /// Чат, который был на экране в источнике.
+  final String? activeChatId;
+
+  /// Активный раздел. `null` — старый сервер или источник не прислал.
+  final ClientWorkspaceArea? activeArea;
+
+  /// Проект, открытый в источнике.
+  final String? activeProjectId;
+
+  /// Сколько чатов переносится.
+  int get chatCount => chats.length;
+
+  /// Есть ли что восстанавливать кроме одного чата.
+  bool get hasMultipleChats => chats.length > 1;
+
+  /// Пустая область: источник не прислал ничего полезного.
+  bool get isEmpty =>
+      chats.isEmpty && activeChatId == null && activeProjectId == null;
+
+  Map<String, Object?> toJson() => {
+    'chats': [for (final chat in chats) chat.toJson()],
+    'activeChatId': ?activeChatId,
+    'activeArea': ?activeArea?.name,
+    'activeProjectId': ?activeProjectId,
+  };
+
+  /// Разбирает снимок из handoff. Неверный объект — `null`.
+  static ClientWorkspace? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final chats = <ClientWorkspaceChat>[];
+    final rawChats = raw['chats'];
+    if (rawChats is List) {
+      for (final item in rawChats) {
+        final chat = ClientWorkspaceChat.fromJson(item);
+        if (chat == null) continue;
+        if (chats.any((existing) => existing.id == chat.id)) continue;
+        chats.add(chat);
+      }
+    }
+    final activeChatId = raw['activeChatId'];
+    final activeProjectId = raw['activeProjectId'];
+    final workspace = ClientWorkspace(
+      chats: chats,
+      activeChatId: activeChatId is String && activeChatId.isNotEmpty
+          ? activeChatId
+          : null,
+      activeArea: ClientWorkspaceArea.parse(raw['activeArea']),
+      activeProjectId: activeProjectId is String && activeProjectId.isNotEmpty
+          ? activeProjectId
+          : null,
+    );
+    return workspace.isEmpty ? null : workspace;
+  }
 }
 
 /// Режим handoff чата на другой экран.
@@ -272,6 +413,7 @@ final class ClientHandoffRequestView {
     required this.createdAt,
     required this.expiresAt,
     this.anchorSeq,
+    this.workspace,
     this.revision = 0,
   });
 
@@ -296,6 +438,13 @@ final class ClientHandoffRequestView {
   /// общий read-cursor — отдельная задача, а лента пока не запоминает
   /// локальный якорь.
   final int? anchorSeq;
+
+  /// Рабочая область источника, если запрос просил перенести не только чат.
+  ///
+  /// `null` — обычная передача одного чата. Набор открытых чатов нужен
+  /// целевому экрану, чтобы после подтверждения показать «рабочую область»,
+  /// а не оставить пользователя без остальных вкладок.
+  final ClientWorkspace? workspace;
 
   final DateTime createdAt;
   final DateTime expiresAt;
@@ -410,6 +559,7 @@ final class ClientHandoffAccepted extends ClientHandoffEvent {
     required this.generation,
     required this.byCurrentSession,
     this.canRelease = false,
+    this.workspace,
     required super.revision,
   });
 
@@ -423,6 +573,13 @@ final class ClientHandoffAccepted extends ClientHandoffEvent {
 
   /// Текущее представление — участник передачи и может её снять.
   final bool canRelease;
+
+  /// Перенесённая рабочая область, если передавали не один чат.
+  ///
+  /// Событие не перечисляет всех владельцев: снимок `GET /client/handoffs`
+  /// содержит их по одному на чат. По [workspace] клиент показывает, что
+  /// передана вся область, и обновляет карточки остальных чатов.
+  final ClientWorkspace? workspace;
 }
 
 /// Целевой экран отклонил запрос.
@@ -500,6 +657,12 @@ abstract interface class ClientHandoffApi {
   /// экранов скрывает действие, а чат продолжает работать как раньше.
   bool get supportsHandoff;
 
+  /// Умеет ли сервер переносить рабочую область, а не только один чат.
+  ///
+  /// false — сервер старше поля `supportsWorkspace`: диалог экранов скрывает
+  /// перенос всей области, а обычный handoff одного чата продолжает работать.
+  bool get supportsWorkspace;
+
   /// События handoff: входящие запросы, принятие, отказ и завершение.
   Stream<ClientHandoffEvent> get handoffEvents;
 
@@ -517,11 +680,16 @@ abstract interface class ClientHandoffApi {
   /// [anchorSeq] — позиция чтения в источнике. Интерфейс пока её не передаёт:
   /// локальный якорь ленты не запоминается, и подставлять общий курсор значило
   /// бы обещать то, чего целевой экран не получит.
+  ///
+  /// [workspace] — перенести не только чат, но и набор открытых чатов,
+  /// активный раздел и проект. Целевой экран обязан объявить
+  /// `workspace: true`; иначе сервер отвечает `workspace_not_supported`.
   Future<ClientHandoffRequestView> requestHandoff(
     String chatId, {
     required String targetSessionId,
     ClientHandoffMode mode = ClientHandoffMode.move,
     int? anchorSeq,
+    bool workspace = false,
   });
 
   /// Подтверждает входящий запрос. Вызывать должен целевой экран.

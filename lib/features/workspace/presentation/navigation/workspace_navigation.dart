@@ -4,6 +4,7 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter/widgets.dart';
 import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/router/app_router.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 
 /// Разделы оболочки. Порядок совпадает с вкладками [AutoTabsRouter].
 enum WorkspaceTab { chats, inbox, projects, hosts, settings }
@@ -143,4 +144,35 @@ bool _replaceProject(TabsRouter tabs, String projectId) {
     ]),
   );
   return true;
+}
+
+/// Восстанавливает рабочую область, принятую с другого экрана.
+///
+/// Порядок важен: сначала выбирается активный чат в стеке чатов, затем
+/// открывается активный раздел. Если сразу переключиться на проекты, замена
+/// чата в невидимом стеке всё равно сработает, а пользователь увидит проект.
+/// Открытые чаты в полосе уже лежат в `WorkspaceChatsCubit`: там их набор
+/// переживёт переключение разделов.
+void openWorkspace(BuildContext context, ClientWorkspace workspace) {
+  final chatId = workspace.activeChatId;
+  if (chatId != null && chatId.isNotEmpty) {
+    openChat(context, chatId);
+  }
+  switch (workspace.activeArea ?? ClientWorkspaceArea.chats) {
+    case ClientWorkspaceArea.chats:
+      if (chatId == null || chatId.isEmpty) openNewChat(context);
+    case ClientWorkspaceArea.inbox:
+      showWorkspaceTab(context, WorkspaceTab.inbox);
+    case ClientWorkspaceArea.projects:
+      final projectId = workspace.activeProjectId;
+      if (projectId != null && projectId.isNotEmpty) {
+        openProject(context, projectId);
+      } else {
+        showWorkspaceTab(context, WorkspaceTab.projects);
+      }
+    case ClientWorkspaceArea.hosts:
+      showWorkspaceTab(context, WorkspaceTab.hosts);
+    case ClientWorkspaceArea.settings:
+      showWorkspaceTab(context, WorkspaceTab.settings);
+  }
 }

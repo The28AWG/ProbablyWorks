@@ -67,6 +67,7 @@ void main() {
       'approvalActions': true,
       'readState': false,
       'handoff': false,
+      'workspace': false,
       'maxPayload': 4096,
     });
   });

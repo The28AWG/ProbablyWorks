@@ -2,6 +2,7 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:probably_works/app/router/app_router.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/presence_lifecycle.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
@@ -13,6 +14,10 @@ typedef _PresenceCall = ({
   bool clearActiveChat,
   ClientVisibility? visibility,
   bool? activeChatAtEnd,
+  List<String>? openChatIds,
+  ClientWorkspaceArea? activeArea,
+  String? activeProjectId,
+  bool clearActiveProject,
 });
 
 /// Поддельный API присутствия: запоминает вызовы и ничего не отправляет.
@@ -39,6 +44,10 @@ final class _RecordingSessionApi implements ClientSessionApi {
     bool clearActiveChat = false,
     ClientVisibility? visibility,
     bool? activeChatAtEnd,
+    List<String>? openChatIds,
+    ClientWorkspaceArea? activeArea,
+    String? activeProjectId,
+    bool clearActiveProject = false,
   }) {
     calls.add((
       focused: focused,
@@ -46,6 +55,10 @@ final class _RecordingSessionApi implements ClientSessionApi {
       clearActiveChat: clearActiveChat,
       visibility: visibility,
       activeChatAtEnd: activeChatAtEnd,
+      openChatIds: openChatIds,
+      activeArea: activeArea,
+      activeProjectId: activeProjectId,
+      clearActiveProject: clearActiveProject,
     ));
   }
 
@@ -218,5 +231,73 @@ void main() {
     expect(api.last.activeChatId, isNull);
     expect(api.last.clearActiveChat, isTrue);
     expect(api.last.focused, isFalse);
+  });
+
+  testWidgets('publishes open chats and the active section', (tester) async {
+    final tabs = _FakeTabs(_FakeStack());
+    final api = _RecordingSessionApi();
+    final chats = WorkspaceChatsCubit();
+    addTearDown(chats.close);
+
+    await tester.pumpWidget(
+      PresenceLifecycle(
+        tabs: tabs,
+        sessionApi: api,
+        workspaceChats: chats,
+        child: const SizedBox(),
+      ),
+    );
+    await tester.pump();
+
+    tabs.chatsStack.open(ChatRoute.name, chatId: 'c1');
+    await tester.pump();
+    tabs.chatsStack.open(ChatRoute.name, chatId: 'c2');
+    await tester.pump();
+    tabs.chatsStack.open(ChatRoute.name, chatId: 'c1');
+    await tester.pump();
+
+    // Набор открытых чатов не теряет ранее открытые: handoff перенесёт оба,
+    // а не только активный.
+    expect(api.last.openChatIds, ['c1', 'c2']);
+    expect(api.last.activeChatId, 'c1');
+    expect(api.last.activeArea, ClientWorkspaceArea.chats);
+
+    tabs.select(WorkspaceTab.projects);
+    await tester.pump();
+    expect(api.last.activeChatId, isNull);
+    expect(api.last.activeArea, ClientWorkspaceArea.projects);
+    expect(api.last.openChatIds, ['c1', 'c2']);
+
+    // Закрытие вкладки в полосе не меняет маршрут, но другой экран должен
+    // увидеть новый набор для handoff.
+    chats.closeChat('c1');
+    await tester.pump();
+    expect(api.last.openChatIds, ['c2']);
+  });
+
+  testWidgets('a navigation change sends presence once', (tester) async {
+    final tabs = _FakeTabs(_FakeStack());
+    final api = _RecordingSessionApi();
+    final chats = WorkspaceChatsCubit();
+    addTearDown(chats.close);
+
+    await tester.pumpWidget(
+      PresenceLifecycle(
+        tabs: tabs,
+        sessionApi: api,
+        workspaceChats: chats,
+        child: const SizedBox(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    api.calls.clear();
+
+    // Кубит обновляется из той же публикации: его событие не должно вызвать
+    // второй heartbeat с тем же состоянием.
+    tabs.chatsStack.open(ChatRoute.name, chatId: 'c1');
+    await tester.pump();
+
+    expect(api.calls, hasLength(1));
   });
 }

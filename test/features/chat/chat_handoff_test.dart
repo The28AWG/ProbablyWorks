@@ -208,6 +208,9 @@ final class _HandoffHub implements ChatReconnectApi, ClientHandoffApi {
   bool get supportsHandoff => true;
 
   @override
+  bool get supportsWorkspace => false;
+
+  @override
   Stream<ClientHandoffEvent> get handoffEvents =>
       const Stream<ClientHandoffEvent>.empty();
 
@@ -229,6 +232,7 @@ final class _HandoffHub implements ChatReconnectApi, ClientHandoffApi {
     required String targetSessionId,
     ClientHandoffMode mode = ClientHandoffMode.move,
     int? anchorSeq,
+    bool workspace = false,
   }) => throw UnimplementedError('not used in this test');
 
   @override

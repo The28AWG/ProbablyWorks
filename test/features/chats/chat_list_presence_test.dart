@@ -192,6 +192,10 @@ final class _FakePresence
     bool clearActiveChat = false,
     ClientVisibility? visibility,
     bool? activeChatAtEnd,
+    List<String>? openChatIds,
+    ClientWorkspaceArea? activeArea,
+    String? activeProjectId,
+    bool clearActiveProject = false,
   }) {
     presenceUpdates++;
   }
