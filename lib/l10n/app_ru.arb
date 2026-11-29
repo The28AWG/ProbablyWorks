@@ -2360,6 +2360,10 @@
   "@chatNewMessages": {
     "description": "Разделитель над первым непрочитанным сообщением в ленте."
   },
+  "chatNewMessagesNotice": "Есть новые сообщения",
+  "@chatNewMessagesNotice": {
+    "description": "Плашка над кнопкой «К последним», когда пользователь читает выше и в чат пришло новое."
+  },
   "chatJumpToLatest": "К последним",
   "@chatJumpToLatest": {
     "description": "Кнопка возврата ленты к концу."

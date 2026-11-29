@@ -7,6 +7,8 @@ class ChatState extends Equatable {
     this.chatId,
     this.chat,
     this.unreadFromSeq,
+    this.restoreAnchorSeq,
+    this.restoreAnchorRevision = 0,
     this.project,
     this.messages = const [],
     this.runs = const [],
@@ -65,6 +67,24 @@ class ChatState extends Equatable {
   /// прочитать чат раньше, но разделитель и позиция ленты этого окна не
   /// должны прыгать. Null — новых сообщений не было.
   final int? unreadFromSeq;
+
+  /// Позиция ленты, которую это устройство запомнило для чата.
+  ///
+  /// `seq` сообщения, которое было верхним в окне, когда пользователь ушёл.
+  /// Лента открывается на нём, только если новых сообщений нет: при
+  /// непрочитанном важнее показать первое новое. Null — якоря нет или
+  /// пользователь был у конца; тогда лента открывается внизу.
+  final int? restoreAnchorSeq;
+
+  /// Номер запроса перехода к [restoreAnchorSeq].
+  ///
+  /// Растёт, когда handoff просит уже открытую ленту перейти к переданному
+  /// месту. Лента сравнивает номер с прежним состоянием и выполняет переход,
+  /// даже если уже построена. Одинаковый `seq` после ручной прокрутки — новый
+  /// запрос, поэтому одного [restoreAnchorSeq] для сравнения мало. Обычное
+  /// открытие чата номер не меняет: начальную позицию лента берёт из
+  /// [restoreAnchorSeq] при создании.
+  final int restoreAnchorRevision;
 
   /// Первое непрочитанное сообщение ленты. По нему открывается чат и
   /// рисуется разделитель «Новые сообщения».
@@ -298,6 +318,9 @@ class ChatState extends Equatable {
     Chat? chat,
     int? unreadFromSeq,
     bool clearUnreadFromSeq = false,
+    int? restoreAnchorSeq,
+    bool clearRestoreAnchorSeq = false,
+    int? restoreAnchorRevision,
     Project? project,
     bool clearProject = false,
     List<ChatMessage>? messages,
@@ -359,6 +382,10 @@ class ChatState extends Equatable {
     unreadFromSeq: clearUnreadFromSeq
         ? null
         : (unreadFromSeq ?? this.unreadFromSeq),
+    restoreAnchorSeq: clearRestoreAnchorSeq
+        ? null
+        : (restoreAnchorSeq ?? this.restoreAnchorSeq),
+    restoreAnchorRevision: restoreAnchorRevision ?? this.restoreAnchorRevision,
     project: clearProject ? null : (project ?? this.project),
     messages: messages ?? this.messages,
     runs: runs ?? this.runs,
@@ -427,6 +454,8 @@ class ChatState extends Equatable {
     chatId,
     chat,
     unreadFromSeq,
+    restoreAnchorSeq,
+    restoreAnchorRevision,
     project,
     messages,
     runs,

@@ -14,15 +14,19 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 /// [hub] подменяет заглушку агента: например, тесту handoff нужен поток событий
 /// и снимок владения, а не `UnsupportedError`.
 class SeededChatBloc extends ChatBloc {
-  SeededChatBloc(ChatState seed, {ChatDraftStore? drafts, ChatApi? hub})
-    : super(
-        hub ?? _UnusedHub(),
-        _UnusedBus(),
-        drafts ?? ChatDraftStore(_DiscardingChats()),
-        // Начальное состояние задано сразу: хаб не нужен даже для пустого чата.
-        initialState: seed,
-        modelRuntime: const _EmptyRuntime(),
-      ) {
+  SeededChatBloc(
+    ChatState seed, {
+    ChatDraftStore? drafts,
+    ChatApi? hub,
+    super.settings,
+  }) : super(
+         hub ?? _UnusedHub(),
+         _UnusedBus(),
+         drafts ?? ChatDraftStore(_DiscardingChats()),
+         // Начальное состояние задано сразу: хаб не нужен даже для пустого чата.
+         initialState: seed,
+         modelRuntime: const _EmptyRuntime(),
+       ) {
     // ignore: invalid_use_of_visible_for_testing_member, seed state for widget tests
     emit(seed);
   }

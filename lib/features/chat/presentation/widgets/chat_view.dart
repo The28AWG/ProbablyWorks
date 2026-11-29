@@ -518,6 +518,7 @@ class _ChatBodyState extends State<ChatBody> {
                                 unreadMessageId: state.firstUnreadMessageId,
                                 onReadUpTo: (seq) =>
                                     bloc.add(ChatReadRequested(seq)),
+                                onAnchorChanged: bloc.rememberAnchor,
                                 terminalFor: bloc.terminalFor,
                                 editingMessageId: _editingId,
                                 editDraftTexts: _editDraftTexts(state.chatId),

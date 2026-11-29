@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
@@ -91,6 +92,23 @@ void main() {
     expect(await bloc.releaseHandoff(), isFalse);
     expect(bloc.state.handedOff, isTrue);
     expect(hub.refreshes, 0);
+  });
+
+  test('handoff carries the position saved on this device', () async {
+    final hub = _HandoffHub();
+    addTearDown(hub.dispose);
+    final settings = MemoryClientSettings({
+      '${ClientSettingsKeys.chatAnchorPrefix}c': '12',
+    });
+    final bloc = SeededChatBloc(_openChatState(), hub: hub, settings: settings);
+    addTearDown(bloc.close);
+
+    final problem = await bloc.handoffTo('target', ClientHandoffMode.move);
+
+    expect(problem, isNull);
+    // Целевой экран откроет чат там, где пользователь остановился, а не в
+    // конце: якорь уходит вместе с запросом.
+    expect(hub.requestedAnchor, 12);
   });
 
   test(
@@ -193,6 +211,9 @@ final class _HandoffHub implements ChatReconnectApi, ClientHandoffApi {
   final cancelled = <String>[];
   var refreshes = 0;
 
+  /// Позиция ленты из последнего запроса передачи.
+  int? requestedAnchor;
+
   /// Владельцы, которые вернёт следующий снимок.
   List<ClientHandoffOwnerView> active = const [];
 
@@ -233,7 +254,22 @@ final class _HandoffHub implements ChatReconnectApi, ClientHandoffApi {
     ClientHandoffMode mode = ClientHandoffMode.move,
     int? anchorSeq,
     bool workspace = false,
-  }) => throw UnimplementedError('not used in this test');
+  }) async {
+    requestedAnchor = anchorSeq;
+    final at = DateTime(2026);
+    return ClientHandoffRequestView(
+      id: 'h1',
+      chatId: chatId,
+      chatTitle: 'Chat',
+      fromSessionId: 'source',
+      fromDeviceName: 'Mac',
+      toSessionId: targetSessionId,
+      mode: mode,
+      anchorSeq: anchorSeq,
+      createdAt: at,
+      expiresAt: at.add(const Duration(minutes: 2)),
+    );
+  }
 
   @override
   Future<void> acceptHandoff(String handoffId) =>

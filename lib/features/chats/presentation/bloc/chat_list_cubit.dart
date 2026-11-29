@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:probably_works/core/settings/chat_anchor_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
@@ -294,6 +295,17 @@ class ChatListCubit extends Cubit<ChatListState> {
   /// Null в тестах и сценариях без платформенного хранилища. Ошибка чтения
   /// или записи не мешает переименованию на сервере.
   final ClientSettings? _settings;
+
+  /// Локальная позиция ленты по чатам на этом устройстве.
+  ///
+  /// Список экранов может начать handoff, когда чат открыт в неактивной
+  /// вкладке: якорь берётся из общего хранилища, а не только из `ChatBloc`,
+  /// которого на этом экране может не быть. Экземпляр общий с блоком чата
+  /// для тех же настроек. Null без платформенного хранилища — передача
+  /// работает как раньше.
+  late final ChatAnchorStore? _anchors = _settings == null
+      ? null
+      : ChatAnchorStore(_settings);
 
   /// API чата нужен только для продолжения хода из входящих. Может быть null
   /// в тестовой раскладке, где список чатов собирается без экрана чата.
@@ -697,10 +709,14 @@ class ChatListCubit extends Cubit<ChatListState> {
       return HandoffRequestProblem.draftConflict;
     }
     try {
+      // Позиция ленты переносится вместе с чатом: целевой экран откроет его
+      // там, где пользователь остановился. Null — чат был у конца.
+      final anchorSeq = await _anchors?.read(chatId);
       await api.requestHandoff(
         chatId,
         targetSessionId: targetSessionId,
         mode: mode,
+        anchorSeq: anchorSeq,
         workspace: workspace,
       );
       return null;
@@ -835,19 +851,44 @@ class ChatListCubit extends Cubit<ChatListState> {
   Future<bool> acceptHandoff(String handoffId) async {
     final api = _handoffApi;
     if (api == null) return false;
+    ClientHandoffRequestView? request;
+    for (final item in state.incomingHandoffs) {
+      if (item.id == handoffId) {
+        request = item;
+        break;
+      }
+    }
+    // Источник передал позицию ленты для своего чата. Пишем её до запроса:
+    // событие `handoffAccepted` приходит с сервера раньше ответа, и живой
+    // `ChatBloc` должен уже видеть новое место. Если подтверждение не пройдёт,
+    // вернём прежнюю позицию, чтобы отказ не сдвинул локальную ленту.
+    final anchors = _anchors;
+    final anchorSeq = request?.anchorSeq;
+    final anchorChatId = request?.chatId ?? '';
+    final restore =
+        anchors != null && anchorSeq != null && anchorChatId.isNotEmpty
+        ? (store: anchors, chatId: anchorChatId, seq: anchorSeq)
+        : null;
+    final previous = restore == null
+        ? null
+        : await restore.store.read(restore.chatId);
+    if (restore != null) await restore.store.write(restore.chatId, restore.seq);
     try {
       await api.acceptHandoff(handoffId);
-      if (!isClosed) {
-        final next = [
-          for (final request in state.incomingHandoffs)
-            if (request.id != handoffId) request,
-        ];
-        emit(state.copyWith(incomingHandoffs: next));
-      }
-      return true;
     } on Object {
+      if (restore != null) {
+        await restore.store.write(restore.chatId, previous);
+      }
       return false;
     }
+    if (!isClosed) {
+      final next = [
+        for (final item in state.incomingHandoffs)
+          if (item.id != handoffId) item,
+      ];
+      emit(state.copyWith(incomingHandoffs: next));
+    }
+    return true;
   }
 
   /// Отклоняет входящий запрос. Источник увидит отказ и останется владельцем.

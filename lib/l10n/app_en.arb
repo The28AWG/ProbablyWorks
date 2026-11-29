@@ -2360,6 +2360,10 @@
   "@chatNewMessages": {
     "description": "Divider above the first unread message in the timeline."
   },
+  "chatNewMessagesNotice": "New messages arrived",
+  "@chatNewMessagesNotice": {
+    "description": "Notice above the jump-to-latest button when the reader stays above and new messages arrive."
+  },
   "chatJumpToLatest": "To latest",
   "@chatJumpToLatest": {
     "description": "Button that scrolls the timeline back to the end."

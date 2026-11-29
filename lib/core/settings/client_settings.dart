@@ -44,6 +44,14 @@ abstract final class ClientSettingsKeys {
   /// Одноразовый перенос секретов GUI в keyring локального демона.
   static const daemonSecretsMigrated = 'daemonSecretsMigrated';
 
+  /// Префикс ключа локальной позиции ленты чата.
+  ///
+  /// Полный ключ — `chatAnchor.<chatId>`. Позиция принадлежит устройству, а
+  /// не серверу: телефон не должен перетягивать ленту десктопа. В
+  /// [interfacePreferences] префикс не входит — сброс внешнего вида не
+  /// обязан забывать, где пользователь остановился.
+  static const chatAnchorPrefix = 'chatAnchor.';
+
   /// Предпочтения интерфейса, которые возвращает к значениям по умолчанию
   /// сброс настроек. Подключения к агентам и их токены сюда не входят.
   static const interfacePreferences = <String>[

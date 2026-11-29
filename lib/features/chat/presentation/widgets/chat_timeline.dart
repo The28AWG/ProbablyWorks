@@ -32,6 +32,7 @@ class ChatTimeline extends StatefulWidget {
     this.jumpToMessageId,
     this.unreadMessageId,
     this.onReadUpTo,
+    this.onAnchorChanged,
     this.terminalFor,
     this.editingMessageId,
     this.messageEditor,
@@ -59,6 +60,13 @@ class ChatTimeline extends StatefulWidget {
 
   /// Лента дошла до конца. Вызывающий двигает общий курсор прочтения.
   final ValueChanged<int>? onReadUpTo;
+
+  /// Позиция ленты на этом устройстве: `seq` верхнего видимого сообщения.
+  ///
+  /// `null` — пользователь у нижней границы, якорь не нужен. Локальную
+  /// позицию запоминает вызывающий, а не сервер: у другого устройства своя
+  /// лента, и прочтение на телефоне не должно перетягивать десктоп.
+  final ValueChanged<int?>? onAnchorChanged;
 
   /// Терминал активного запуска по его id; `null`, если запуск не выполняется в PTY.
   final HostTerminal? Function(String runId)? terminalFor;
@@ -93,8 +101,33 @@ class _ChatTimelineState extends State<ChatTimeline>
   /// Доля высоты окна, которая остаётся пустой под последним сообщением.
   static const _bottomGapFraction = 1 / 3;
 
+  /// Пауза перед записью якоря: прокрутка сообщает позицию на каждом кадре,
+  /// а настройки — это диск или `localStorage`.
+  static const _anchorWriteDelay = Duration(milliseconds: 400);
+
+  /// Выравнивание восстановленного якоря: верхнее сообщение снова стоит у
+  /// верхнего края окна, как при уходе из чата.
+  static const _anchorAlignment = 0.0;
+
+  /// Допуск на границе окна: строка, чей низ почти касается верхнего края,
+  /// больше не считается видимой. Без него погрешность раскладки сдвигала бы
+  /// якорь на сообщение вверх при каждом переоткрытии.
+  static const _anchorTolerance = 1.0;
+
   late final ScrollController _scroll;
   var _follow = true;
+
+  /// Ключ окна прокрутки: по нему считаем, какое сообщение видно сверху.
+  final _scrollKey = GlobalKey();
+
+  /// `seq` сообщений, которые сейчас в ленте. Нужен для вычисления якоря по
+  /// построенным строкам.
+  final _seqById = <String, int>{};
+
+  /// Последняя вычисленная позиция верхнего сообщения. Null — пользователь
+  /// у конца ленты.
+  int? _anchorSeq;
+  Timer? _anchorTimer;
 
   /// Куда сообщить, находится ли лента у нижней границы. Присутствие
   /// использует это, чтобы не подавлять push, пока пользователь читает старые
@@ -107,6 +140,14 @@ class _ChatTimelineState extends State<ChatTimeline>
   /// Идёт программный переход к сообщению. В это время промежуточные
   /// положения прокрутки не должны включать слежение или отмечать прочтение.
   var _jumping = false;
+
+  /// Текущий переход восстанавливает якорь, а не ведёт к найденному
+  /// сообщению: верхнюю строку ставим ровно к верхнему краю.
+  var _restoringAnchor = false;
+
+  /// Пока пользователь читает историю, пришли новые сообщения. Показываем
+  /// подсказку, но ленту не двигаем: читаемое не должно уезжать из-под глаз.
+  var _newArrivals = false;
 
   /// Вкладка видима и её анимации включены. Скрытая вкладка не должна
   /// отмечать новые сообщения прочитанными: пользователь их не видит.
@@ -141,12 +182,11 @@ class _ChatTimelineState extends State<ChatTimeline>
     WidgetsBinding.instance.addObserver(this);
     _scroll = ScrollController()..addListener(_onScroll);
     _chatId = widget.state.chatId;
-    _pendingJumpId =
-        widget.jumpToMessageId ??
-        widget.unreadMessageId ??
-        _firstUnreadId(widget.state, widget.state.unreadFromSeq);
+    final target = _initialTarget(widget.state);
+    _pendingJumpId = target;
     _highlightPendingJump = widget.jumpToMessageId != null;
-    if (widget.state.unreadFromSeq != null || _pendingJumpId != null) {
+    _restoringAnchor = _isAnchorTarget(widget.state, target);
+    if (widget.state.unreadFromSeq != null || target != null) {
       // Открытие на непрочитанном не должно утаскивать ленту вниз: сначала
       // показываем первое новое сообщение.
       _follow = false;
@@ -167,6 +207,13 @@ class _ChatTimelineState extends State<ChatTimeline>
     final routeVisible = scope == null || scope.chatId == widget.state.chatId;
     if ((enabled && !_tickerEnabled) || (routeVisible && !_routeVisible)) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reportRead());
+    }
+    // Лента уходит с глаз (вкладка, маршрут, фон) — запоминаем место сразу,
+    // не полагаясь на отложенную запись прокрутки.
+    if ((!enabled && _tickerEnabled) || (!routeVisible && _routeVisible)) {
+      _anchorTimer?.cancel();
+      _anchorTimer = null;
+      _flushAnchor();
     }
     _tickerEnabled = enabled;
     _routeVisible = routeVisible;
@@ -190,6 +237,12 @@ class _ChatTimelineState extends State<ChatTimeline>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reportRead());
+    } else {
+      // Приложение уходит в фон: позиция могла измениться после последней
+      // отложенной записи, а окно могут убить без `dispose`.
+      _anchorTimer?.cancel();
+      _anchorTimer = null;
+      _flushAnchor();
     }
   }
 
@@ -206,11 +259,13 @@ class _ChatTimelineState extends State<ChatTimeline>
       _highlightId = null;
       _sentId = null;
       _seenIds.clear();
-      final target =
-          widget.jumpToMessageId ??
-          widget.unreadMessageId ??
-          _firstUnreadId(widget.state, widget.state.unreadFromSeq);
+      _anchorTimer?.cancel();
+      _anchorTimer = null;
+      _anchorSeq = null;
+      _newArrivals = false;
+      final target = _initialTarget(widget.state);
       _follow = widget.state.unreadFromSeq == null && target == null;
+      _restoringAnchor = _isAnchorTarget(widget.state, target);
       if (target != null) {
         _pendingJumpId = target;
         _highlightPendingJump = widget.jumpToMessageId != null;
@@ -225,6 +280,7 @@ class _ChatTimelineState extends State<ChatTimeline>
     if (target != null && target != oldWidget.jumpToMessageId) {
       _pendingJumpId = target;
       _highlightPendingJump = true;
+      _restoringAnchor = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
     }
     if (widget.state.unreadFromSeq != null &&
@@ -235,6 +291,28 @@ class _ChatTimelineState extends State<ChatTimeline>
       if (unread != null) {
         _pendingJumpId = unread;
         _highlightPendingJump = false;
+        _restoringAnchor = false;
+        _follow = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
+      }
+    }
+    // Новый запрос перехода к сохранённому месту. Сравниваем номер, а не
+    // только `seq`: handoff может вернуть ленту на то же место, с которого
+    // пользователь уже ушёл вперёд, и повторный переход всё равно нужен.
+    // Непрочитанное здесь не приоритет: handoff — явное действие пользователя,
+    // а не обычное открытие чата.
+    if (widget.state.restoreAnchorRevision !=
+            oldWidget.state.restoreAnchorRevision &&
+        widget.state.restoreAnchorSeq != null &&
+        widget.jumpToMessageId == null) {
+      final anchorId = _anchorMessageId(
+        widget.state,
+        widget.state.restoreAnchorSeq,
+      );
+      if (anchorId != null) {
+        _pendingJumpId = anchorId;
+        _highlightPendingJump = false;
+        _restoringAnchor = true;
         _follow = false;
         WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
       }
@@ -247,9 +325,19 @@ class _ChatTimelineState extends State<ChatTimeline>
       // Перестроение уже идёт: достаточно поменять поля, setState здесь не нужен.
       _sentId = messages.last.id;
       _follow = true;
+      _newArrivals = false;
+    } else if (!_follow) {
+      final before = oldWidget.state.messages.isEmpty
+          ? 0
+          : oldWidget.state.messages.last.seq;
+      final after = messages.isEmpty ? 0 : messages.last.seq;
+      // Лента стоит выше, а в чате появилось новое: показываем подсказку, но
+      // не прыгаем. Иначе чтение истории обрывалось бы на каждом шаге агента.
+      if (after > before) _newArrivals = true;
     }
     // Новое сообщение при видимом конце ленты тоже считается прочитанным.
     if (_follow) {
+      _newArrivals = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => _reportRead());
     }
   }
@@ -261,6 +349,39 @@ class _ChatTimelineState extends State<ChatTimeline>
       if (message.seq > from && message.role != MessageRole.tool) {
         return message.id;
       }
+    }
+    return null;
+  }
+
+  /// Сообщение, с которого открывается лента: явный переход, непрочитанное
+  /// или сохранённый на устройстве якорь.
+  ///
+  /// Непрочитанное важнее якоря: сначала пользователь видит новые сообщения,
+  /// а не место, где он остановился до них. Если сообщение из якоря уже
+  /// удалено, берём первое уцелевшее после него; если таких нет — лента
+  /// откроется внизу.
+  String? _initialTarget(ChatState state) {
+    final jump = widget.jumpToMessageId;
+    if (jump != null) return jump;
+    if (state.unreadFromSeq != null) {
+      return widget.unreadMessageId ??
+          _firstUnreadId(state, state.unreadFromSeq);
+    }
+    return _anchorMessageId(state, state.restoreAnchorSeq);
+  }
+
+  /// Текущий переход ведёт к сохранённому якорю, а не к новому сообщению.
+  bool _isAnchorTarget(ChatState state, String? target) =>
+      target != null &&
+      widget.jumpToMessageId == null &&
+      state.unreadFromSeq == null;
+
+  /// Первое сообщение после позиции якоря, включая само сообщение.
+  static String? _anchorMessageId(ChatState state, int? seq) {
+    if (seq == null) return null;
+    for (final message in state.messages) {
+      if (message.role == MessageRole.tool) continue;
+      if (message.seq >= seq) return message.id;
     }
     return null;
   }
@@ -282,6 +403,9 @@ class _ChatTimelineState extends State<ChatTimeline>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _highlightTimer?.cancel();
+    _anchorTimer?.cancel();
+    _anchorTimer = null;
+    _flushAnchor();
     _scroll
       ..removeListener(_onScroll)
       ..dispose();
@@ -299,22 +423,41 @@ class _ChatTimelineState extends State<ChatTimeline>
   /// Завершает программный переход: только теперь положение прокрутки
   /// считается намерением пользователя.
   void _endJump() {
+    final wasRestoring = _restoringAnchor;
     _jumping = false;
+    _restoringAnchor = false;
     if (!mounted || !_scroll.hasClients) return;
     final atEnd = _scroll.position.extentAfter <= _followThreshold;
     if (atEnd != _follow) setState(() => _follow = atEnd);
     // Прочтение не отмечается самим переходом: иначе открытие непрочитанного
     // у нижней границы сразу гасит разделитель, и пользователь не видит, что
     // именно было новым. Отметит следующая прокрутка или «К последним».
+    //
+    // Восстановленный якорь не пересчитываем по границе окна: соседняя строка
+    // может выглядывать на доли пикселя, и позиция уползала бы вверх при
+    // каждом переоткрытии. Пока пользователь не прокрутил сам, держим
+    // сохранённое значение. У конца якорь всё равно не нужен.
+    final saved = widget.state.restoreAnchorSeq;
+    if (wasRestoring && !atEnd && saved != null) {
+      _anchorSeq = saved;
+      widget.onAnchorChanged?.call(saved);
+      return;
+    }
+    // Якорь обновляем сразу: переход — это новая позиция ленты, и уход из
+    // чата до следующей прокрутки не должен вернуть прежнее место.
+    _flushAnchor();
   }
 
   /// Доезжает до найденной строки и только после этого снова разрешает
   /// обычную логику слежения и прочтения.
-  Future<void> _animateToContext(BuildContext context) async {
+  Future<void> _animateToContext(
+    BuildContext context, {
+    required double alignment,
+  }) async {
     try {
       await Scrollable.ensureVisible(
         context,
-        alignment: 0.12,
+        alignment: alignment,
         duration: AppDurations.normal,
         curve: Curves.easeOutCubic,
       );
@@ -330,6 +473,7 @@ class _ChatTimelineState extends State<ChatTimeline>
     final context = _messageKeys[id]?.currentContext;
     if (context != null) {
       final highlight = _highlightPendingJump;
+      final restoring = _restoringAnchor;
       _pendingJumpId = null;
       _highlightPendingJump = false;
       if (highlight) {
@@ -339,7 +483,12 @@ class _ChatTimelineState extends State<ChatTimeline>
           if (mounted) setState(() => _highlightId = null);
         });
       }
-      unawaited(_animateToContext(context));
+      unawaited(
+        _animateToContext(
+          context,
+          alignment: restoring ? _anchorAlignment : 0.12,
+        ),
+      );
       return;
     }
     if (attempt >= 5 || !_scroll.hasClients) {
@@ -377,14 +526,101 @@ class _ChatTimelineState extends State<ChatTimeline>
     // Внизу — когда конец ответа виден. Нижний отступ входит в прокрутку, поэтому конец — это maxScrollExtent.
     final atEnd = _scroll.position.extentAfter <= _followThreshold;
     if (atEnd == _follow) {
-      if (atEnd) _reportRead();
+      _refreshAnchor();
+      if (atEnd) {
+        _reportRead();
+      } else {
+        _scheduleAnchor();
+      }
       return;
     }
     setState(() {
       _follow = atEnd;
+      if (atEnd) _newArrivals = false;
     });
     _publishAtEnd();
-    if (atEnd) _reportRead();
+    // Позицию держим актуальной на каждом событии, а на диск пишем с
+    // задержкой: уход из чата может случиться раньше таймера, а в `dispose`
+    // измерить ленту уже нельзя.
+    _refreshAnchor();
+    if (atEnd) {
+      _reportRead();
+      _flushAnchor();
+    } else {
+      _scheduleAnchor();
+    }
+  }
+
+  /// Обновляет запомненную позицию по текущей раскладке.
+  ///
+  /// У нижней границы якорь не нужен. Если строки ещё не разложены, оставляем
+  /// прежнее значение, а не стираем его случайно.
+  void _refreshAnchor() {
+    if (!_scroll.hasClients || widget.onAnchorChanged == null) return;
+    _anchorSeq = _follow ? null : (_visibleAnchorSeq() ?? _anchorSeq);
+  }
+
+  /// Откладывает запись якоря: прокрутка сообщает позицию десятки раз в
+  /// секунду, а хранилищу нужно одно актуальное значение.
+  void _scheduleAnchor() {
+    _anchorTimer ??= Timer(_anchorWriteDelay, () {
+      _anchorTimer = null;
+      _flushAnchor();
+    });
+  }
+
+  /// Сообщает вызывающему позицию верхнего видимого сообщения.
+  ///
+  /// У нижней границы якорь очищается: при следующем открытии конец и так
+  /// виден. В обычном кадре позицию измеряем заново: раскладка могла
+  /// сдвинуться после последнего события прокрутки. В `dispose` поддерево уже
+  /// снято, и остаётся последнее значение из [_refreshAnchor].
+  void _flushAnchor() {
+    if (!mounted || !_routeVisible) return;
+    final callback = widget.onAnchorChanged;
+    if (callback == null) return;
+    final int? seq;
+    if (_follow) {
+      seq = null;
+    } else {
+      seq = _visibleAnchorSeq() ?? _anchorSeq;
+      if (seq == null) return;
+    }
+    _anchorSeq = seq;
+    callback(seq);
+  }
+
+  /// `seq` верхнего сообщения, которое видно в окне.
+  ///
+  /// Считаем по построенным строкам, а не по индексу в списке: ключи есть
+  /// только у тех сообщений, которые уже были в ленте, а их положение в окне
+  /// знает рендер. Верхним считается строка, чей низ ниже верхнего края, —
+  /// частично прокрученное сообщение тоже якорь, иначе позиция «уезжала» бы
+  /// на одно сообщение вверх. После размонтирования рендер уже отвязан:
+  /// измерять нечего, и вызывающий берёт последнее вычисленное значение.
+  int? _visibleAnchorSeq() {
+    final scrollBox = _scrollKey.currentContext?.findRenderObject();
+    if (scrollBox is! RenderBox || !scrollBox.hasSize || !scrollBox.attached) {
+      return null;
+    }
+    final viewportTop = scrollBox.localToGlobal(Offset.zero).dy;
+    final viewportBottom = viewportTop + scrollBox.size.height;
+    int? result;
+    for (final entry in _messageKeys.entries) {
+      final context = entry.value.currentContext;
+      final seq = _seqById[entry.key];
+      if (context == null || seq == null) continue;
+      final box = context.findRenderObject();
+      if (box is! RenderBox || !box.hasSize || !box.attached) continue;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final bottom = top + box.size.height;
+      if (bottom <= viewportTop + _anchorTolerance ||
+          top >= viewportBottom - _anchorTolerance) {
+        continue;
+      }
+      if (result == null || seq < result) result = seq;
+    }
+    return result;
   }
 
   /// Плавно возвращает к концу ленты и отмечает её прочитанной.
@@ -392,7 +628,11 @@ class _ChatTimelineState extends State<ChatTimeline>
     if (!mounted) return;
     _pendingJumpId = null;
     _jumping = false;
-    setState(() => _follow = true);
+    _restoringAnchor = false;
+    setState(() {
+      _follow = true;
+      _newArrivals = false;
+    });
     _publishAtEnd();
     unawaited(_animateToLatest());
   }
@@ -411,6 +651,7 @@ class _ChatTimelineState extends State<ChatTimeline>
     if (!_follow) setState(() => _follow = true);
     _publishAtEnd();
     _reportRead();
+    _flushAnchor();
   }
 
   /// Элемент новый, если его ещё не было в ленте. Первую отрисовку не анимируем: чат открывается сразу.
@@ -455,6 +696,11 @@ class _ChatTimelineState extends State<ChatTimeline>
     // Строки собираем от старого к новому: лента сверху вниз.
     // Шаги (рассуждения и команды) подряд, без видимого текста между ними, образуют одну группу.
     _liveIds.clear();
+    _seqById
+      ..clear()
+      ..addEntries([
+        for (final message in visible) MapEntry(message.id, message.seq),
+      ]);
     final unreadFrom = widget.state.unreadFromSeq;
     final dividerIndex = unreadFrom == null
         ? -1
@@ -641,6 +887,9 @@ class _ChatTimelineState extends State<ChatTimeline>
           )
         : null;
 
+    // Ключи нужны только строкам текущей ленты: якорь считается по ним на
+    // каждом событии прокрутки, и удалённые сообщения не должны копить мусор.
+    _messageKeys.removeWhere((id, _) => !_liveIds.contains(id));
     _seenIds.addAll(_liveIds);
     _built = true;
 
@@ -690,6 +939,7 @@ class _ChatTimelineState extends State<ChatTimeline>
       child: Stack(
         children: [
           CustomScrollView(
+            key: _scrollKey,
             controller: _scroll,
             slivers: [
               AnchoredSliverList(
@@ -705,10 +955,20 @@ class _ChatTimelineState extends State<ChatTimeline>
             Positioned(
               right: AppSpacing.lg,
               bottom: AppSpacing.md,
-              child: FilledButton.tonalIcon(
-                onPressed: _jumpToLatest,
-                icon: const Icon(Icons.arrow_downward, size: 18),
-                label: Text(AppLocalizations.of(context).chatJumpToLatest),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_newArrivals) ...[
+                    const _NewArrivalsNotice(),
+                    const SizedBox(height: AppSpacing.sm),
+                  ],
+                  FilledButton.tonalIcon(
+                    onPressed: _jumpToLatest,
+                    icon: const Icon(Icons.arrow_downward, size: 18),
+                    label: Text(AppLocalizations.of(context).chatJumpToLatest),
+                  ),
+                ],
               ),
             ),
         ],
@@ -796,6 +1056,39 @@ class _ChatTimelineState extends State<ChatTimeline>
     if (until <= 0) return -1;
     final index = visible.indexWhere((m) => m.seq > until);
     return index > 0 ? index : -1;
+  }
+}
+
+/// Подсказка «есть новые сообщения», пока лента стоит выше.
+///
+/// Плашка не двигает прокрутку и не заменяет разделитель «Новые сообщения»:
+/// это сигнал, что внизу появилось новое, и кнопка «К последним» рядом.
+class _NewArrivalsNotice extends StatelessWidget {
+  const _NewArrivalsNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: AppRadius.smAll,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm,
+          vertical: AppSpacing.xs,
+        ),
+        child: Text(
+          AppLocalizations.of(context).chatNewMessagesNotice,
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: scheme.onSecondaryContainer,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
   }
 }
 

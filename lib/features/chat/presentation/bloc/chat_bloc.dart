@@ -4,6 +4,7 @@ import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
+import 'package:probably_works/core/settings/chat_anchor_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_list_updates.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -78,7 +79,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatDraftConflictAcceptRemote>(_onConflictAcceptRemote);
     on<_ConflictChanged>(_onConflictChanged);
     on<_SessionsChanged>(_onSessionsChanged);
-    on<_HandoffChanged>(_onHandoffChanged);
+    on<_HandoffChanged>(_onHandoffChanged, transformer: _sequential());
     on<_HandoffOwnerChanged>(
       (event, emit) => _applyHandoffOwner(event.owner, emit),
     );
@@ -163,6 +164,14 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// Null в тестах и сценариях без платформенного хранилища. Ошибка чтения
   /// или записи не мешает переименованию на сервере.
   final ClientSettings? _settings;
+
+  /// Локальная позиция ленты по чатам. Null без платформенного хранилища.
+  ///
+  /// Экземпляр общий со списком чатов для тех же настроек: иначе запись из
+  /// списка (принятый handoff) не была бы видна открытому блоку.
+  late final ChatAnchorStore? _anchors = _settings == null
+      ? null
+      : ChatAnchorStore(_settings);
 
   /// Подмена runtime для виджет-тестов, где за `ChatApi` стоит пустышка.
   final ModelRuntimeSource? _runtimeOverride;
@@ -603,10 +612,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     );
     final readSeq = snapshot.chat?.lastReadSeq ?? 0;
     final hasUnread = (snapshot.chat?.unreadCount ?? 0) > 0;
+    // Якорь читается после снимка чата: позиция за концом истории (сообщения
+    // удалили или переписали) не должна уводить ленту в пустоту.
+    final anchorSeq = await _readAnchor(
+      event.chatId,
+      snapshot.chat?.lastMessageSeq ?? 0,
+    );
     // Один emit на открытие: каждый промежуточный emit перестраивает весь экран чата на UI-потоке.
     final loaded = state.copyWith(
       unreadFromSeq: hasUnread ? readSeq : null,
       clearUnreadFromSeq: !hasUnread,
+      restoreAnchorSeq: anchorSeq,
+      clearRestoreAnchorSeq: anchorSeq == null,
       hosts: shared.hosts,
       limits: shared.limits,
       catalog: _hub.models.state,
@@ -653,6 +670,43 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       ?state.effectiveModelId,
       ...state.pinnedModels,
     ]);
+  }
+
+  /// Читает сохранённую позицию ленты, если она ещё в пределах истории.
+  ///
+  /// Запрос без хранилища и отсутствующий якорь дают `null`: лента откроется
+  /// внизу, как раньше. Позиция за последним сообщением тоже не нужна —
+  /// сообщение, на котором остановился пользователь, могли удалить.
+  Future<int?> _readAnchor(String chatId, int lastSeq) async {
+    final seq = await _anchors?.read(chatId);
+    if (seq == null || seq <= 0 || seq > lastSeq) return null;
+    return seq;
+  }
+
+  /// Запоминает позицию ленты открытого чата на этом устройстве.
+  ///
+  /// Вызывается лентой при прокрутке и уходе из чата. `null` — пользователь у
+  /// нижней границы: якорь очищается, и следующее открытие покажет конец.
+  /// Позиция не уходит на сервер: у другого устройства своя лента. Удалённый
+  /// чат якорь не получает: его уже стёрли из настроек.
+  void rememberAnchor(int? seq) {
+    final chatId = state.chatId;
+    if (chatId == null || state.unsaved || state.chatDeleted) return;
+    final anchors = _anchors;
+    if (anchors == null) return;
+    unawaited(anchors.write(chatId, seq));
+  }
+
+  /// Последний `seq`, известный загруженному состоянию.
+  ///
+  /// Верхняя граница для якоря: позиция за концом истории не должна уводить
+  /// ленту в пустоту, если сообщения уже удалили. Снимок чата мог не успеть
+  /// обновиться, поэтому берём максимум из него и загруженной ленты.
+  static int _lastKnownSeq(ChatState state) {
+    final last = state.chat?.lastMessageSeq ?? 0;
+    if (state.messages.isEmpty) return last;
+    final message = state.messages.last.seq;
+    return message > last ? message : last;
   }
 
   /// Общие для всех чатов настройки из БД: хосты, лимиты, закреплённые модели, журнал шагов и модель
@@ -2231,11 +2285,16 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     if (_drafts.conflictFor(chatId) != null) {
       return HandoffRequestProblem.draftConflict;
     }
+    // Локальный якорь ленты переносим вместе с чатом: целевой экран откроет
+    // ленту там, где пользователь остановился, а не в конце. Null — источник
+    // был у нижней границы, и целевой экран сам решит, где открыть.
+    final anchorSeq = await _anchors?.read(chatId);
     try {
       await api.requestHandoff(
         chatId,
         targetSessionId: targetSessionId,
         mode: mode,
+        anchorSeq: anchorSeq,
         workspace: workspace,
       );
       return null;
@@ -2327,11 +2386,28 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  void _onHandoffChanged(_HandoffChanged event, Emitter<ChatState> emit) {
+  Future<void> _onHandoffChanged(
+    _HandoffChanged event,
+    Emitter<ChatState> emit,
+  ) async {
     final change = event.event;
     switch (change) {
       case ClientHandoffAccepted():
-        if (change.mode == ClientHandoffMode.mirror) return;
+        // Точка продолжения записана в настройки до подтверждения (см.
+        // ChatListCubit.acceptHandoff). Читаем её до обновления владения:
+        // лента уже открытого чата должна перейти туда же, а не остаться на
+        // прежнем месте. Пиксельную позицию протокол не переносит.
+        final restore = change.byCurrentSession && state.chatId == change.chatId
+            ? await _readAnchor(change.chatId, _lastKnownSeq(state))
+            : null;
+        if (isClosed) return;
+        if (change.mode == ClientHandoffMode.mirror) {
+          // Зеркало не забирает управление, но позицию принимает так же.
+          if (restore != null && state.chatId == change.chatId) {
+            _emitRestoreAnchor(emit, restore);
+          }
+          return;
+        }
         final releaseId = change.canRelease ? change.handoffId : null;
         if (change.byCurrentSession) {
           _handoffOwners.remove(change.chatId);
@@ -2342,13 +2418,19 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           );
         }
         if (state.chatId != change.chatId) return;
+        final next = change.byCurrentSession
+            ? state.copyWith(clearHandedOffTo: true)
+            : state.copyWith(
+                handedOffTo: change.toDeviceName,
+                handedOffHandoffId: releaseId,
+                clearHandedOffHandoffId: releaseId == null,
+              );
         emit(
-          change.byCurrentSession
-              ? state.copyWith(clearHandedOffTo: true)
-              : state.copyWith(
-                  handedOffTo: change.toDeviceName,
-                  handedOffHandoffId: releaseId,
-                  clearHandedOffHandoffId: releaseId == null,
+          restore == null
+              ? next
+              : next.copyWith(
+                  restoreAnchorSeq: restore,
+                  restoreAnchorRevision: state.restoreAnchorRevision + 1,
                 ),
         );
       case ClientHandoffEnded():
@@ -2362,6 +2444,20 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         // исходящего запроса источника. Экран чата это не меняет.
         break;
     }
+  }
+
+  /// Просит ленту открытого чата перейти к сохранённой позиции.
+  ///
+  /// Отдельный номер запроса нужен, чтобы переход сработал и тогда, когда
+  /// якорь совпадает с уже сохранённым: пользователь мог уйти вперёд, а
+  /// handoff вернул его на переданное место.
+  void _emitRestoreAnchor(Emitter<ChatState> emit, int seq) {
+    emit(
+      state.copyWith(
+        restoreAnchorSeq: seq,
+        restoreAnchorRevision: state.restoreAnchorRevision + 1,
+      ),
+    );
   }
 
   /// Применяет владельца чата к состоянию экрана.
@@ -2521,6 +2617,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Future<void> _markDeleted(Emitter<ChatState> emit, String chatId) async {
     if (isClosed || state.chatId != chatId || state.chatDeleted) return;
     _drafts.discard(chatId);
+    final anchors = _anchors;
+    if (anchors != null) unawaited(anchors.forget(chatId));
     await _detach();
     if (isClosed || state.chatId != chatId) return;
     emit(
