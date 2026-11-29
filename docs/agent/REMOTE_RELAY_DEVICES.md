@@ -317,7 +317,7 @@ NotificationDelivery {
 |---|---|---|---|
 | C1. Handoff (реализовано локально) | Wake target, если offline | `Handoff`, generation, TTL | Принять/отклонить, открыть |
 | Рабочая область (реализовано локально) | Транспорт указателей | `openChatIds`, `activeArea`, `activeProjectId` | Восстановить вкладки |
-| C3. Черновики карточек | Транспорт ревизий | `answerDraft`, `expectedRevision` | Показ «отвечает на iPhone» |
+| Черновики карточек (реализовано локально) | Транспорт ревизий | `answerDraft`, `expectedRevision` | Показ «отвечает на iPhone» |
 | C4. Позиция чтения | Транспорт | Общий `readSeq` | Локальный anchor |
 | C5. Offline-outbox | Может рвать соединение | Идемпотентные действия | Локальная очередь, retry |
 | C6. Side chat | Транспорт | `kind: side`, origin | Навигация |

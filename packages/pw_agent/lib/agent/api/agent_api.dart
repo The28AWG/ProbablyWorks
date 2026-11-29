@@ -47,6 +47,10 @@ final class AgentApiException implements Exception {
 abstract interface class InteractionEventsApi {
   /// Закрытые подтверждения, вопросы и выбор откатов.
   Stream<InteractionResolution> get resolutions;
+
+  /// Черновики ответов на карточки. Нужны открытому экрану, чтобы поле
+  /// ответа следовало за другим устройством без отдельного запроса.
+  Stream<InteractionDraftChange> get interactionDrafts;
 }
 
 /// Доступ к ожидающей карточке по id для проверки её риска.

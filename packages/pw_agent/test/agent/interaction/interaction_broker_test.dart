@@ -140,6 +140,78 @@ void main() {
     expect(broker.pendingApproval('closed'), isNull);
   });
 
+  test('saves an answer draft with revision and author', () async {
+    final changes = <InteractionDraftChange>[];
+    final sub = broker.draftChanges.listen(changes.add);
+    addTearDown(sub.cancel);
+
+    broker.askUser('chat', 'q1', 'continue?');
+    final result = broker.saveQuestionDraft(
+      'q1',
+      'yes, but first',
+      author: const InteractionDraftAuthor(
+        sessionId: 's1',
+        clientId: 'install-1',
+        deviceName: 'iPhone',
+      ),
+    );
+
+    expect(result, isA<InteractionDraftSaved>());
+    final draft = (result as InteractionDraftSaved).draft;
+    expect(draft.text, 'yes, but first');
+    expect(draft.revision, 1);
+    expect(draft.authorDeviceName, 'iPhone');
+    expect(
+      broker.pendingQuestion('q1')?.answerDraft.authorClientId,
+      'install-1',
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(changes, hasLength(1));
+    expect(changes.single.kind, InteractionDraftKind.question);
+    expect(changes.single.cardId, 'q1');
+    expect(changes.single.draft.text, 'yes, but first');
+  });
+
+  test('a stale answer draft revision is rejected', () {
+    broker
+      ..askUser('chat', 'q1', 'continue?')
+      ..saveQuestionDraft('q1', 'first');
+
+    final stale = broker.saveQuestionDraft('q1', 'second', expectedRevision: 0);
+    expect(stale, isA<InteractionDraftStale>());
+    expect((stale as InteractionDraftStale).current.text, 'first');
+    expect(broker.pendingQuestion('q1')?.answerDraft.text, 'first');
+  });
+
+  test('a draft for a closed card is missing, not an error', () {
+    expect(
+      broker.saveQuestionDraft('closed', 'text'),
+      isA<InteractionDraftMissing>(),
+    );
+    expect(
+      broker.saveApprovalDraft('closed', 'reason'),
+      isA<InteractionDraftMissing>(),
+    );
+  });
+
+  test('reopening a card keeps its answer draft', () {
+    broker
+      ..askUser('chat', 'q1', 'continue?')
+      ..saveQuestionDraft('q1', 'in progress')
+      ..askUser('chat', 'q1', 'continue?');
+
+    expect(broker.pendingQuestion('q1')?.answerDraft.text, 'in progress');
+  });
+
+  test('saves an approval deny-reason draft', () {
+    broker.requestApproval(approval('a1'));
+    final result = broker.saveApprovalDraft('a1', 'not now');
+
+    expect(result, isA<InteractionDraftSaved>());
+    expect(broker.pendingApproval('a1')?.answerDraft.text, 'not now');
+    expect((result as InteractionDraftSaved).draft.revision, 1);
+  });
+
   test('pending card stores a destructive risk and reads the old format', () {
     const card = PendingCard(
       summary: 'rm -rf build',

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/ui/ui.dart';
@@ -303,12 +305,17 @@ class _DockBody extends StatelessWidget {
             request: approval,
             capabilities: state.capabilities,
             readOnly: readOnly,
+            conflict: state.interactionDraftConflicts[approval.id],
           ),
         ),
       for (final question in state.questions)
         _DockItem(
           'question:${question.id}',
-          _QuestionCard(question: question, readOnly: readOnly),
+          _QuestionCard(
+            question: question,
+            readOnly: readOnly,
+            conflict: state.interactionDraftConflicts[question.id],
+          ),
         ),
       for (final request in state.editFileChanges)
         _DockItem(
@@ -655,6 +662,7 @@ class _ApprovalCard extends StatelessWidget {
     required this.request,
     required this.capabilities,
     required this.readOnly,
+    this.conflict,
   });
 
   final ApprovalRequest request;
@@ -666,6 +674,9 @@ class _ApprovalCard extends StatelessWidget {
   /// Чат передан другому экрану: подтверждение отправляет владелец. Отказ
   /// остаётся доступен — остановить опасное действие можно с любого экрана.
   final bool readOnly;
+
+  /// Причина отказа разошлась с серверной: выбор показывается в диалоге.
+  final InteractionDraftConflict? conflict;
 
   @override
   Widget build(BuildContext context) {
@@ -739,7 +750,20 @@ class _ApprovalCard extends StatelessWidget {
             ),
           ),
         Text(request.reason, style: Theme.of(context).textTheme.bodyMedium),
+        if (request.answerDraft.authorDeviceName.isNotEmpty &&
+            !request.answerDraft.own &&
+            !request.answerDraft.isEmpty)
+          Text(
+            l10n.interactionDraftAuthor(request.answerDraft.authorDeviceName),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          ),
         CodeBlock(text: request.summary, maxHeight: 160),
+        if (conflict case final conflict?)
+          _InteractionDraftConflictBanner(
+            conflict: conflict,
+            readOnly: readOnly,
+          ),
         if (!canDecide)
           Text(
             blockedByTrust
@@ -763,15 +787,14 @@ class _ApprovalCard extends StatelessWidget {
     ChatBloc bloc,
     ApprovalRequest request,
   ) async {
-    final l10n = AppLocalizations.of(context);
-    final reason = await ConfirmDialog.prompt(
-      context,
-      title: l10n.approvalDenyReasonTitle,
-      cancelLabel: l10n.commonCancel,
-      confirmLabel: l10n.approvalDeny,
-      hint: l10n.approvalDenyReasonHint,
-      minLines: 2,
-      maxLines: 4,
+    final reason = await showDialog<String>(
+      context: context,
+      // Диалог открывается в overlay навигатора, то есть выше провайдера
+      // страницы. Провайдер передаётся явно, иначе диалог не видел бы блок.
+      builder: (_) => BlocProvider<ChatBloc>.value(
+        value: bloc,
+        child: _DenyReasonDialog(request: request),
+      ),
     );
     if (reason == null) return;
     final text = reason.trim();
@@ -780,6 +803,119 @@ class _ApprovalCard extends StatelessWidget {
         request.id,
         ApprovalDecision.deny(reason: text.isEmpty ? null : text),
       ),
+    );
+  }
+}
+
+/// Диалог причины отказа с синхронизированным черновиком.
+///
+/// Обычный [ConfirmDialog.prompt] не подходит: он возвращает текст только по
+/// подтверждению, а черновик должен уходить на сервер, пока пользователь
+/// печатает. Поэтому диалог сам слушает состояние блока и обновляет поле,
+/// когда причина изменилась на другом устройстве.
+class _DenyReasonDialog extends StatefulWidget {
+  const _DenyReasonDialog({required this.request});
+
+  final ApprovalRequest request;
+
+  @override
+  State<_DenyReasonDialog> createState() => _DenyReasonDialogState();
+}
+
+class _DenyReasonDialogState extends State<_DenyReasonDialog> {
+  late final TextEditingController _reason = TextEditingController(
+    text: widget.request.answerDraft.text,
+  );
+  StreamSubscription<ChatState>? _sub;
+  InteractionDraftConflict? _conflict;
+
+  /// Чат передан другому экрану: выбор версии черновика здесь не отправить.
+  ///
+  /// Сам отказ разрешён с любого экрана, поэтому поле остаётся доступным —
+  /// запрещены только действия, которые пишут черновик на сервер.
+  var _readOnly = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = context.read<ChatBloc>().stream.listen(_onState);
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _reason.dispose();
+    super.dispose();
+  }
+
+  void _onState(ChatState state) {
+    if (!mounted) return;
+    ApprovalRequest? request;
+    for (final item in state.approvals) {
+      if (item.id == widget.request.id) {
+        request = item;
+        break;
+      }
+    }
+    if (request == null) return;
+    final conflict = state.interactionDraftConflicts[widget.request.id];
+    final draft = request.answerDraft;
+    setState(() {
+      _conflict = conflict;
+      _readOnly = state.handedOff;
+    });
+    // Пока пользователь сам печатает, его текст не перезаписывается. Если
+    // конфликта нет, значит последняя правка пришла с сервера и её нужно
+    // показать.
+    if (conflict == null && draft.text != _reason.text) {
+      _reason.value = TextEditingValue(
+        text: draft.text,
+        selection: TextSelection.collapsed(offset: draft.text.length),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final bloc = context.read<ChatBloc>();
+    return AlertDialog(
+      title: Text(l10n.approvalDenyReasonTitle),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_conflict case final conflict?)
+            _InteractionDraftConflictBanner(
+              conflict: conflict,
+              readOnly: _readOnly,
+            ),
+          AppTextField(
+            controller: _reason,
+            hint: l10n.approvalDenyReasonHint,
+            autofocus: true,
+            minLines: 2,
+            maxLines: 4,
+            onChanged: (text) => bloc.add(
+              ChatInteractionDraftEdited(
+                InteractionDraftKind.approval,
+                widget.request.id,
+                text,
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(l10n.commonCancel),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _reason.text),
+          child: Text(l10n.approvalDeny),
+        ),
+      ],
     );
   }
 }
@@ -897,8 +1033,65 @@ class _EditFileChangesCard extends StatelessWidget {
   }
 }
 
+/// Баннер конфликта черновика ответа.
+///
+/// Своё и чужое не сливаются: пользователь выбирает один вариант, как и у
+/// черновика композера. Текст карточки до выбора не меняется.
+class _InteractionDraftConflictBanner extends StatelessWidget {
+  const _InteractionDraftConflictBanner({
+    required this.conflict,
+    required this.readOnly,
+  });
+
+  final InteractionDraftConflict conflict;
+  final bool readOnly;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final bloc = context.read<ChatBloc>();
+    return AppBanner(
+      title: l10n.interactionDraftConflictTitle,
+      message: l10n.interactionDraftConflictBody,
+      icon: Icons.sync_problem,
+      tone: AppTone.warning,
+      action: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextButton(
+            onPressed: readOnly
+                ? null
+                : () => bloc.add(
+                    ChatInteractionDraftAcceptRemote(
+                      conflict.kind,
+                      conflict.cardId,
+                    ),
+                  ),
+            child: Text(l10n.chatConflictAccept),
+          ),
+          FilledButton(
+            onPressed: readOnly
+                ? null
+                : () => bloc.add(
+                    ChatInteractionDraftKeepLocal(
+                      conflict.kind,
+                      conflict.cardId,
+                    ),
+                  ),
+            child: Text(l10n.chatConflictKeep),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _QuestionCard extends StatefulWidget {
-  const _QuestionCard({required this.question, required this.readOnly});
+  const _QuestionCard({
+    required this.question,
+    required this.readOnly,
+    this.conflict,
+  });
 
   final UserQuestion question;
 
@@ -906,12 +1099,32 @@ class _QuestionCard extends StatefulWidget {
   /// поле и кнопка недоступны.
   final bool readOnly;
 
+  /// Локальный и серверный текст разошлись: пользователь выбирает вариант.
+  final InteractionDraftConflict? conflict;
+
   @override
   State<_QuestionCard> createState() => _QuestionCardState();
 }
 
 class _QuestionCardState extends State<_QuestionCard> {
-  final _answer = TextEditingController();
+  late final _answer = TextEditingController(
+    text: widget.question.answerDraft.text,
+  );
+
+  @override
+  void didUpdateWidget(covariant _QuestionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final draft = widget.question.answerDraft;
+    final previous = oldWidget.question.answerDraft;
+    // Поле переписывается только когда текст пришёл извне: собственная
+    // правка уже есть в контроллере, а её сброс увёл бы курсор в конец.
+    if (draft.text != _answer.text && draft.text != previous.text) {
+      _answer.value = TextEditingValue(
+        text: draft.text,
+        selection: TextSelection.collapsed(offset: draft.text.length),
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -923,6 +1136,7 @@ class _QuestionCardState extends State<_QuestionCard> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final readOnly = widget.readOnly;
+    final draft = widget.question.answerDraft;
     return ActionCard(
       title: l10n.questionTitle,
       icon: Icons.help_outline,
@@ -938,13 +1152,33 @@ class _QuestionCardState extends State<_QuestionCard> {
           widget.question.text,
           style: Theme.of(context).textTheme.bodyMedium,
         ),
+        if (draft.authorDeviceName.isNotEmpty && !draft.own && !draft.isEmpty)
+          Text(
+            l10n.interactionDraftAuthor(draft.authorDeviceName),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: toneColors(context, AppTone.info).foreground),
+          ),
         AppTextField(
           controller: _answer,
           hint: l10n.questionAnswerHint,
-          autofocus: !readOnly,
+          autofocus: !readOnly && draft.isEmpty,
           enabled: !readOnly,
+          onChanged: readOnly
+              ? null
+              : (text) => context.read<ChatBloc>().add(
+                  ChatInteractionDraftEdited(
+                    InteractionDraftKind.question,
+                    widget.question.id,
+                    text,
+                  ),
+                ),
           onSubmitted: (_) => _submit(),
         ),
+        if (widget.conflict case final conflict?)
+          _InteractionDraftConflictBanner(
+            conflict: conflict,
+            readOnly: readOnly,
+          ),
       ],
     );
   }

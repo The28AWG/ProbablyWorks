@@ -118,6 +118,7 @@ class ApprovalRequest {
     this.grantable = true,
     this.risk = ApprovalRisk.write,
     this.requiresTrustedDevice = false,
+    this.answerDraft = InteractionDraft.empty,
   });
 
   final String id;
@@ -151,6 +152,194 @@ class ApprovalRequest {
   /// представления. Старый сервер его не присылает, и тогда остаётся прежнее
   /// поведение: кнопки показывает манифест возможностей.
   final bool requiresTrustedDevice;
+
+  /// Черновик причины отказа, общий для всех устройств.
+  ///
+  /// Причина необязательна, но пользователь может начать формулировать её на
+  /// телефоне и закончить на десктопе. Пустой черновик означает, что отказ
+  /// ещё не начинали писать.
+  final InteractionDraft answerDraft;
+
+  ApprovalRequest copyWith({
+    String? id,
+    String? chatId,
+    String? toolName,
+    String? summary,
+    String? reason,
+    String? diff,
+    String? turnId,
+    String? permissionKey,
+    bool? grantable,
+    ApprovalRisk? risk,
+    bool? requiresTrustedDevice,
+    InteractionDraft? answerDraft,
+  }) => ApprovalRequest(
+    id: id ?? this.id,
+    chatId: chatId ?? this.chatId,
+    toolName: toolName ?? this.toolName,
+    summary: summary ?? this.summary,
+    reason: reason ?? this.reason,
+    diff: diff ?? this.diff,
+    turnId: turnId ?? this.turnId,
+    permissionKey: permissionKey ?? this.permissionKey,
+    grantable: grantable ?? this.grantable,
+    risk: risk ?? this.risk,
+    requiresTrustedDevice: requiresTrustedDevice ?? this.requiresTrustedDevice,
+    answerDraft: answerDraft ?? this.answerDraft,
+  );
+}
+
+/// Вид карточки, у которой есть синхронизируемый черновик ответа.
+///
+/// Черновик принадлежит самой карточке, а не чату: вопрос и подтверждение
+/// живут независимо и могут быть открыты на разных экранах.
+enum InteractionDraftKind { question, approval }
+
+/// Кто последним изменил черновик карточки.
+///
+/// Поля нужны серверу, чтобы подписать черновик именем устройства и отличить
+/// собственное изменение от чужого. [sessionId] не уходит клиентам: это
+/// внутренний ключ представления, а не данные для интерфейса.
+final class InteractionDraftAuthor {
+  const InteractionDraftAuthor({
+    this.sessionId = '',
+    this.clientId = '',
+    this.deviceName = '',
+  });
+
+  /// Черновик изменён без сессии: локальный режим или старый клиент.
+  static const none = InteractionDraftAuthor();
+
+  final String sessionId;
+  final String clientId;
+  final String deviceName;
+}
+
+/// Черновик ответа на карточку взаимодействия.
+///
+/// Пользователь может начать печатать на одном устройстве и закончить на
+/// другом. Текст живёт рядом с карточкой, а [revision] защищает от затирания
+/// чужой правки: запись с устаревшей ревизией отклоняется, как у черновика
+/// композера.
+final class InteractionDraft {
+  const InteractionDraft({
+    this.text = '',
+    this.revision = 0,
+    this.authorDeviceName = '',
+    this.authorClientId = '',
+    this.authorSessionId = '',
+    this.own = false,
+    this.updatedAt,
+  });
+
+  /// Пустой черновик: карточка ещё не редактировалась.
+  static const empty = InteractionDraft();
+
+  final String text;
+
+  /// Версия черновика. Растёт при каждом сохранении.
+  final int revision;
+
+  /// Имя устройства, с которого пришла последняя правка.
+  final String authorDeviceName;
+
+  /// Стабильный id установки автора. Может быть пустым у старого клиента.
+  final String authorClientId;
+
+  /// Сессия автора. Заполняется на сервере и не сериализуется клиентам.
+  final String authorSessionId;
+
+  /// Черновик изменён текущим представлением.
+  ///
+  /// Признак вычисляет сервер для каждого SSE-соединения: одно и то же
+  /// событие приходит всем окнам, а подпись «печатает …» нужна только там,
+  /// где печатает кто-то другой.
+  final bool own;
+
+  /// Когда черновик изменился. `null` у пустого черновика.
+  final DateTime? updatedAt;
+
+  bool get isEmpty => text.isEmpty;
+
+  InteractionDraft copyWith({
+    String? text,
+    int? revision,
+    String? authorDeviceName,
+    String? authorClientId,
+    String? authorSessionId,
+    bool? own,
+    DateTime? updatedAt,
+  }) => InteractionDraft(
+    text: text ?? this.text,
+    revision: revision ?? this.revision,
+    authorDeviceName: authorDeviceName ?? this.authorDeviceName,
+    authorClientId: authorClientId ?? this.authorClientId,
+    authorSessionId: authorSessionId ?? this.authorSessionId,
+    own: own ?? this.own,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+}
+
+/// Черновик карточки изменился. Событие уходит всем открытым экранам чата,
+/// чтобы поле ответа обновилось без отдельного запроса.
+final class InteractionDraftChange {
+  const InteractionDraftChange({
+    required this.kind,
+    required this.cardId,
+    required this.chatId,
+    required this.draft,
+  });
+
+  final InteractionDraftKind kind;
+  final String cardId;
+  final String chatId;
+  final InteractionDraft draft;
+}
+
+/// Конфликт черновика ответа: локальный текст не совпадает с последней
+/// серверной версией.
+///
+/// Хранится в состоянии экрана, а не в домене: пользователь сам решает,
+/// оставить своё или взять чужое.
+final class InteractionDraftConflict {
+  const InteractionDraftConflict({
+    required this.kind,
+    required this.cardId,
+    required this.local,
+    required this.remote,
+  });
+
+  final InteractionDraftKind kind;
+  final String cardId;
+  final InteractionDraft local;
+
+  /// Последняя версия, которую принял сервер.
+  final InteractionDraft remote;
+}
+
+/// Результат сохранения черновика карточки.
+sealed class InteractionDraftSaveResult {
+  const InteractionDraftSaveResult();
+}
+
+/// Черновик сохранён; [draft] содержит новую ревизию и автора.
+final class InteractionDraftSaved extends InteractionDraftSaveResult {
+  const InteractionDraftSaved(this.draft);
+
+  final InteractionDraft draft;
+}
+
+/// Карточку уже закрыли: сохранять нечего.
+final class InteractionDraftMissing extends InteractionDraftSaveResult {
+  const InteractionDraftMissing();
+}
+
+/// Ревизия устарела: другой экран успел изменить черновик.
+final class InteractionDraftStale extends InteractionDraftSaveResult {
+  const InteractionDraftStale(this.current);
+
+  /// Актуальная версия на сервере.
+  final InteractionDraft current;
 }
 
 /// Вопрос агента пользователю (ask_user).
@@ -159,11 +348,27 @@ class UserQuestion {
     required this.id,
     required this.chatId,
     required this.text,
+    this.answerDraft = InteractionDraft.empty,
   });
 
   final String id;
   final String chatId;
   final String text;
+
+  /// Черновик ответа, общий для всех устройств.
+  final InteractionDraft answerDraft;
+
+  UserQuestion copyWith({
+    String? id,
+    String? chatId,
+    String? text,
+    InteractionDraft? answerDraft,
+  }) => UserQuestion(
+    id: id ?? this.id,
+    chatId: chatId ?? this.chatId,
+    text: text ?? this.text,
+    answerDraft: answerDraft ?? this.answerDraft,
+  );
 }
 
 /// Текст карточки подтверждения, который нужно показать снова после перезапуска.
@@ -256,6 +461,7 @@ class InteractionBroker {
   final _editFileChangesRequests =
       StreamController<EditFileChangesRequest>.broadcast();
   final _resolutions = StreamController<InteractionResolution>.broadcast();
+  final _draftChanges = StreamController<InteractionDraftChange>.broadcast();
   final Map<String, Completer<ApprovalDecision>> _approvals = {};
   final Map<String, Completer<String?>> _answers = {};
   final Map<String, Completer<EditFileChangesChoice>> _editFileChanges = {};
@@ -290,6 +496,9 @@ class InteractionBroker {
 
   /// Закрытые карточки: подтверждения, вопросы и выбор откатов файлов.
   Stream<InteractionResolution> get resolutions => _resolutions.stream;
+
+  /// Черновики ответов на карточки: текст изменился на одном из устройств.
+  Stream<InteractionDraftChange> get draftChanges => _draftChanges.stream;
 
   /// Чаты, в которых есть хотя бы одна неотвеченная карточка.
   Set<String> get waitingChatIds => {
@@ -347,10 +556,90 @@ class InteractionBroker {
   Future<ApprovalDecision> requestApproval(ApprovalRequest request) {
     final completer = Completer<ApprovalDecision>();
     _approvals[request.id] = completer;
-    _pendingApprovals[request.id] = request;
-    _approvalRequests.add(request);
+    // Карточку могли показать снова после перезапуска: черновик причины
+    // отказа принадлежит карточке, и повторная регистрация не должна его
+    // стирать.
+    final previous = _pendingApprovals[request.id];
+    _pendingApprovals[request.id] = previous == null
+        ? request
+        : request.copyWith(answerDraft: previous.answerDraft);
+    _approvalRequests.add(_pendingApprovals[request.id]!);
     return completer.future;
   }
+
+  /// Сохраняет черновик ответа на вопрос.
+  ///
+  /// [expectedRevision] — версия, на которой основан текст. Устаревшая
+  /// ревизия возвращает [InteractionDraftStale], чтобы экран показал
+  /// конфликт, а не затёр чужую правку. Закрытая карточка — не ошибка
+  /// синхронизации: пользователь мог ответить в другом окне, пока это
+  /// печатало.
+  InteractionDraftSaveResult saveQuestionDraft(
+    String questionId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) {
+    final question = _pendingQuestions[questionId];
+    if (question == null) return const InteractionDraftMissing();
+    if (expectedRevision != null &&
+        expectedRevision != question.answerDraft.revision) {
+      return InteractionDraftStale(question.answerDraft);
+    }
+    final draft = _nextDraft(question.answerDraft, text, author);
+    _pendingQuestions[questionId] = question.copyWith(answerDraft: draft);
+    _draftChanges.add(
+      InteractionDraftChange(
+        kind: InteractionDraftKind.question,
+        cardId: questionId,
+        chatId: question.chatId,
+        draft: draft,
+      ),
+    );
+    return InteractionDraftSaved(draft);
+  }
+
+  /// Сохраняет черновик причины отказа. Правила те же, что у вопроса.
+  InteractionDraftSaveResult saveApprovalDraft(
+    String requestId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) {
+    final request = _pendingApprovals[requestId];
+    if (request == null) return const InteractionDraftMissing();
+    if (expectedRevision != null &&
+        expectedRevision != request.answerDraft.revision) {
+      return InteractionDraftStale(request.answerDraft);
+    }
+    final draft = _nextDraft(request.answerDraft, text, author);
+    _pendingApprovals[requestId] = request.copyWith(answerDraft: draft);
+    _draftChanges.add(
+      InteractionDraftChange(
+        kind: InteractionDraftKind.approval,
+        cardId: requestId,
+        chatId: request.chatId,
+        draft: draft,
+      ),
+    );
+    return InteractionDraftSaved(draft);
+  }
+
+  /// Следующая версия черновика. Автор меняется вместе с текстом, ревизия
+  /// растёт всегда — даже при повторном сохранении того же текста с другого
+  /// устройства, иначе порядок событий на клиентах разошёлся бы.
+  InteractionDraft _nextDraft(
+    InteractionDraft current,
+    String text,
+    InteractionDraftAuthor author,
+  ) => InteractionDraft(
+    text: text,
+    revision: current.revision + 1,
+    authorDeviceName: author.deviceName,
+    authorClientId: author.clientId,
+    authorSessionId: author.sessionId,
+    updatedAt: DateTime.now().toUtc(),
+  );
 
   /// Записывает решение и, если разрешение выдано на ход или чат, запоминает
   /// точный ключ. Широких разрешений нет: изменившаяся команда спросит снова.
@@ -401,7 +690,15 @@ class InteractionBroker {
     // блокировать новый ответ.
     _answeredActions.remove(id);
     final completer = Completer<String?>();
-    final question = UserQuestion(id: id, chatId: chatId, text: text);
+    // Повторное открытие карточки не должно стирать уже набранный ответ:
+    // черновик принадлежит карточке, а не конкретному показу.
+    final previous = _pendingQuestions[id];
+    final question = UserQuestion(
+      id: id,
+      chatId: chatId,
+      text: text,
+      answerDraft: previous?.answerDraft ?? InteractionDraft.empty,
+    );
     _answers[id] = completer;
     _pendingQuestions[id] = question;
     _questions.add(question);

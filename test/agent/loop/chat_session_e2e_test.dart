@@ -1780,6 +1780,39 @@ void main() {
     },
   );
 
+  test('a card snapshot keeps the answer draft typed on this screen', () async {
+    final chatId = await createChat();
+    final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);
+    addTearDown(bloc.close);
+    final opened = bloc.stream.firstWhere((s) => !s.loading && s.chat != null);
+    bloc.add(ChatOpened(chatId));
+    await opened;
+
+    broker.askUser(chatId, 'q1', 'continue?');
+    await bloc.stream.firstWhere((s) => s.questions.isNotEmpty);
+
+    // Вторая карточка перечитывает снимок из брокера, а он знает только
+    // последнюю сохранённую версию. Пауза записи ещё не вышла, поэтому без
+    // переноса текста из состояния поле откатилось бы прямо во время набора.
+    bloc.add(
+      const ChatInteractionDraftEdited(
+        InteractionDraftKind.question,
+        'q1',
+        'because the test covers it',
+      ),
+    );
+    broker.askUser(chatId, 'q2', 'and then?');
+    await bloc.stream.firstWhere((s) => s.questions.length == 2);
+
+    expect(
+      bloc.state.questions
+          .firstWhere((question) => question.id == 'q1')
+          .answerDraft
+          .text,
+      'because the test covers it',
+    );
+  });
+
   test(
     'read watermark follows a cursor rolled back by a history rewrite',
     () async {

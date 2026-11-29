@@ -89,6 +89,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatForkRequested>(_onFork);
     on<ChatApprovalAnswered>(_onApproval);
     on<ChatQuestionAnswered>(_onQuestion);
+    on<ChatInteractionDraftEdited>(_onInteractionDraftEdited);
+    on<ChatInteractionDraftKeepLocal>(_onInteractionDraftKeepLocal);
+    on<ChatInteractionDraftAcceptRemote>(_onInteractionDraftAcceptRemote);
+    on<_InteractionDraftChanged>(_onInteractionDraftChanged);
+    on<_InteractionDraftSaved>(_onInteractionDraftSaved);
+    on<_InteractionDraftConflictFound>(_onInteractionDraftConflictFound);
     on<ChatMessageEdited>(_onEdited);
     on<ChatDeletedAfter>(_onDeletedAfter);
     on<ChatModelChanged>(_onModelChanged);
@@ -175,6 +181,31 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// сдвиг диапазона: контроллер в UI — источник истины для текущего кадра.
   List<MentionRef> _composerMentions = const [];
 
+  /// Отложенные записи черновиков ответов на карточки, по id карточки.
+  ///
+  /// Текст отправляется не на каждый символ: поле обновляется сразу, а
+  /// сервер получает последнюю версию через короткую паузу. Карточка может
+  /// исчезнуть или чат — переключиться, поэтому в записи хранится снимок
+  /// chatId и ревизии, а не ссылка на текущее состояние.
+  final _interactionDraftTimers = <String, Timer>{};
+  final _pendingInteractionDrafts = <String, _PendingInteractionDraft>{};
+
+  /// Карточки, запись которых уже ушла на сервер. Пока ответа нет, локальный
+  /// текст считается несохранённым: чужое событие не должно его молча
+  /// затереть.
+  final _savingInteractionDrafts = <String>{};
+  final _interactionDraftRetries = <String, int>{};
+
+  /// Последняя ревизия, известная по ответу сервера или его событию.
+  ///
+  /// Нужна записи, которая стартовала до того, как блок обработал ответ
+  /// предыдущей: ожидаемая ревизия берётся отсюда, а не только из снимка
+  /// состояния. Иначе собственное продолжение получало бы `409` и
+  /// выглядело конфликтом с самим собой.
+  final _interactionDraftRevisions = <String, int>{};
+
+  static const _interactionDraftDelay = Duration(milliseconds: 500);
+
   /// Подписки на сессию выбранного чата; меняются при смене чата.
   ChatSessionApi? _session;
   StreamSubscription<AgentEvent>? _sessionSub;
@@ -183,6 +214,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   StreamSubscription<UserQuestion>? _questionSub;
   StreamSubscription<EditFileChangesRequest>? _editFileChangesSub;
   StreamSubscription<InteractionResolution>? _resolutionSub;
+  StreamSubscription<InteractionDraftChange>? _interactionDraftSub;
   StreamSubscription<DraftConflict>? _conflictSub;
   StreamSubscription<List<ClientSessionView>>? _sessionsSub;
   StreamSubscription<ClientHandoffEvent>? _handoffSub;
@@ -346,6 +378,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   @override
   Future<void> close() async {
     _liveTimer?.cancel();
+    for (final timer in _interactionDraftTimers.values) {
+      timer.cancel();
+    }
+    _interactionDraftTimers.clear();
+    // Последняя правка не должна исчезнуть при закрытии экрана. Ответ не
+    // нужен: карточка могла уже закрыться, а сеть — пропасть.
+    await _flushInteractionDrafts();
     for (final sub in _stepsSubs) {
       await sub.cancel();
     }
@@ -359,6 +398,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _questionSub?.cancel();
     await _editFileChangesSub?.cancel();
     await _resolutionSub?.cancel();
+    await _interactionDraftSub?.cancel();
     await _conflictSub?.cancel();
     await _sessionsSub?.cancel();
     await _handoffSub?.cancel();
@@ -460,12 +500,19 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _approvalSub?.cancel();
     await _questionSub?.cancel();
     await _editFileChangesSub?.cancel();
+    // Закрытие и уход из чата лежат на одном потоке: подписку, которую не
+    // сняли здесь, уже не отменит `close()`, а её слушатель продолжит звать
+    // `add` на закрытом блоке.
+    await _resolutionSub?.cancel();
+    await _interactionDraftSub?.cancel();
+    await _conflictSub?.cancel();
     _sessionSub = null;
     _liveSub = null;
     _approvalSub = null;
     _questionSub = null;
     _editFileChangesSub = null;
     _resolutionSub = null;
+    _interactionDraftSub = null;
     _conflictSub = null;
     await _sessionsSub?.cancel();
     _sessionsSub = null;
@@ -495,6 +542,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _resolutionSub = _hub.broker.resolutions
         .where((resolution) => resolution.chatId == chatId)
         .listen((_) => add(const _Refresh()));
+    _interactionDraftSub = _hub.broker.interactionDrafts
+        .where((change) => change.chatId == chatId)
+        .listen((change) => add(_InteractionDraftChanged(change)));
     _conflictSub = _drafts.conflicts
         .where((conflict) => conflict.chatId == chatId)
         .listen((conflict) => add(_ConflictChanged(conflict)));
@@ -900,6 +950,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     ChatApprovalAnswered event,
     Emitter<ChatState> emit,
   ) async {
+    _interactionDraftTimers.remove(event.requestId)?.cancel();
+    _pendingInteractionDrafts.remove(event.requestId);
+    _interactionDraftRetries.remove(event.requestId);
     final chatId = state.chatId;
     try {
       await _hub.broker.resolveApproval(event.requestId, event.decision);
@@ -925,10 +978,571 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   void _onQuestion(ChatQuestionAnswered event, Emitter<ChatState> emit) {
+    _interactionDraftTimers.remove(event.questionId)?.cancel();
+    _pendingInteractionDrafts.remove(event.questionId);
+    _interactionDraftRetries.remove(event.questionId);
     _hub.broker.answer(event.questionId, event.text);
     emit(
       state.copyWith(questions: _hub.broker.pendingQuestions(state.chatId!)),
     );
+  }
+
+  /// Текст поля ответа изменился на этом экране.
+  ///
+  /// Состояние обновляется сразу: док может перестроиться, а текст должен
+  /// остаться. На сервер уходит отложенная запись, чтобы набор не превращался
+  /// в поток запросов.
+  void _onInteractionDraftEdited(
+    ChatInteractionDraftEdited event,
+    Emitter<ChatState> emit,
+  ) {
+    final chatId = state.chatId;
+    if (chatId == null || state.handedOff) return;
+    final current = _interactionDraftOf(state, event.kind, event.cardId);
+    if (current == null) return;
+    // Пользователь продолжил печатать поверх конфликта: его текст и есть
+    // выбор «оставить моё», но ревизию берём серверную, иначе следующая
+    // запись снова получит 409.
+    final conflict = state.interactionDraftConflicts[event.cardId];
+    final revision = conflict?.remote.revision ?? current.revision;
+    _interactionDraftRevisions[event.cardId] = revision;
+    final draft = current.copyWith(
+      text: event.text,
+      revision: revision,
+      own: true,
+      updatedAt: DateTime.now().toUtc(),
+    );
+    emit(
+      _withInteractionDraft(state, event.kind, event.cardId, draft).copyWith(
+        interactionDraftConflicts: _withoutInteractionDraftConflict(
+          state.interactionDraftConflicts,
+          event.cardId,
+        ),
+      ),
+    );
+    _scheduleInteractionDraftSave(
+      _PendingInteractionDraft(
+        kind: event.kind,
+        cardId: event.cardId,
+        chatId: chatId,
+        text: event.text,
+        revision: revision,
+      ),
+    );
+  }
+
+  /// Пользователь оставил свой текст после конфликта.
+  void _onInteractionDraftKeepLocal(
+    ChatInteractionDraftKeepLocal event,
+    Emitter<ChatState> emit,
+  ) {
+    final chatId = state.chatId;
+    final conflict = state.interactionDraftConflicts[event.cardId];
+    final current = _interactionDraftOf(state, event.kind, event.cardId);
+    // Переданный чат принимает решения только другой экран: запись черновика
+    // сервер отклонит, и повторять её бессмысленно.
+    if (chatId == null || state.handedOff) return;
+    if (conflict == null || current == null) return;
+    // Текст берём из состояния, а не из снимка конфликта: пока пользователь
+    // читал баннер, он мог продолжить печатать.
+    final text = current.text;
+    final draft = current.copyWith(
+      revision: conflict.remote.revision,
+      own: true,
+      updatedAt: DateTime.now().toUtc(),
+    );
+    _interactionDraftRevisions[event.cardId] = conflict.remote.revision;
+    emit(
+      _withInteractionDraft(state, event.kind, event.cardId, draft).copyWith(
+        interactionDraftConflicts: _withoutInteractionDraftConflict(
+          state.interactionDraftConflicts,
+          event.cardId,
+        ),
+      ),
+    );
+    _scheduleInteractionDraftSave(
+      _PendingInteractionDraft(
+        kind: event.kind,
+        cardId: event.cardId,
+        chatId: chatId,
+        text: text,
+        revision: conflict.remote.revision,
+      ),
+    );
+  }
+
+  /// Пользователь принял текст с другого устройства.
+  void _onInteractionDraftAcceptRemote(
+    ChatInteractionDraftAcceptRemote event,
+    Emitter<ChatState> emit,
+  ) {
+    final conflict = state.interactionDraftConflicts[event.cardId];
+    if (conflict == null) return;
+    _interactionDraftTimers.remove(event.cardId)?.cancel();
+    _pendingInteractionDrafts.remove(event.cardId);
+    _interactionDraftRetries.remove(event.cardId);
+    _interactionDraftRevisions[event.cardId] = conflict.remote.revision;
+    emit(
+      _withInteractionDraft(
+        state,
+        event.kind,
+        event.cardId,
+        conflict.remote,
+      ).copyWith(
+        interactionDraftConflicts: _withoutInteractionDraftConflict(
+          state.interactionDraftConflicts,
+          event.cardId,
+        ),
+      ),
+    );
+  }
+
+  /// Черновик карточки изменился на другом экране.
+  void _onInteractionDraftChanged(
+    _InteractionDraftChanged event,
+    Emitter<ChatState> emit,
+  ) {
+    final change = event.change;
+    if (state.chatId != change.chatId) return;
+    final current = _interactionDraftOf(state, change.kind, change.cardId);
+    if (current == null) return;
+    if (change.draft.revision <= current.revision) return;
+    final conflict = state.interactionDraftConflicts[change.cardId];
+    if (conflict != null) {
+      // Пока пользователь выбирает, серверная версия может обновиться ещё
+      // раз. Баннер должен показывать последнюю, иначе «взять другое» вернёт
+      // устаревший текст.
+      if (change.draft.revision <= conflict.remote.revision) return;
+      _interactionDraftRevisions[change.cardId] = change.draft.revision;
+      emit(
+        state.copyWith(
+          interactionDraftConflicts: {
+            ...state.interactionDraftConflicts,
+            change.cardId: InteractionDraftConflict(
+              kind: change.kind,
+              cardId: change.cardId,
+              local: conflict.local,
+              remote: change.draft,
+            ),
+          },
+        ),
+      );
+      return;
+    }
+    // Локальный текст ещё не подтверждён сервером. Чужое событие в этот
+    // момент — конфликт, а не повод затереть набранное. Своё эхо лишь
+    // двигает ревизию.
+    final dirty =
+        _pendingInteractionDrafts.containsKey(change.cardId) ||
+        _savingInteractionDrafts.contains(change.cardId);
+    if (dirty) {
+      // Своё эхо приходит и тогда, когда отдельного признака автора нет:
+      // в локальном режиме все окна делят один процесс. Совпавший текст —
+      // не повод показывать конфликт, даже если его прислал другой экран.
+      if (change.draft.own || change.draft.text == current.text) {
+        final rebased = current.copyWith(revision: change.draft.revision);
+        _interactionDraftRevisions[change.cardId] = change.draft.revision;
+        _rebasePendingInteractionDraft(change.cardId, change.draft.revision);
+        emit(_withInteractionDraft(state, change.kind, change.cardId, rebased));
+        return;
+      }
+      _interactionDraftTimers.remove(change.cardId)?.cancel();
+      _pendingInteractionDrafts.remove(change.cardId);
+      _interactionDraftRetries.remove(change.cardId);
+      _interactionDraftRevisions[change.cardId] = change.draft.revision;
+      emit(
+        state.copyWith(
+          interactionDraftConflicts: {
+            ...state.interactionDraftConflicts,
+            change.cardId: InteractionDraftConflict(
+              kind: change.kind,
+              cardId: change.cardId,
+              local: current,
+              remote: change.draft,
+            ),
+          },
+        ),
+      );
+      return;
+    }
+    _interactionDraftRevisions[change.cardId] = change.draft.revision;
+    emit(
+      _withInteractionDraft(
+        state,
+        change.kind,
+        change.cardId,
+        change.draft,
+      ).copyWith(
+        interactionDraftConflicts: _withoutInteractionDraftConflict(
+          state.interactionDraftConflicts,
+          change.cardId,
+        ),
+      ),
+    );
+  }
+
+  /// Запись черновика принята сервером.
+  void _onInteractionDraftSaved(
+    _InteractionDraftSaved event,
+    Emitter<ChatState> emit,
+  ) {
+    if (state.chatId != event.chatId) return;
+    final current = _interactionDraftOf(
+      state,
+      event.pending.kind,
+      event.cardId,
+    );
+    if (current == null) return;
+    if (event.draft.revision <= current.revision) {
+      _interactionDraftRevisions[event.cardId] = current.revision;
+      _rebasePendingInteractionDraft(event.cardId, current.revision);
+      return;
+    }
+    // Пока запрос летел, пользователь мог напечатать больше. Текст не
+    // откатываем, но ревизию двигаем: следующая запись должна приниматься.
+    final merged = current.text == event.draft.text
+        ? event.draft
+        : current.copyWith(revision: event.draft.revision);
+    _interactionDraftRevisions[event.cardId] = merged.revision;
+    _rebasePendingInteractionDraft(event.cardId, merged.revision);
+    emit(
+      _withInteractionDraft(state, event.pending.kind, event.cardId, merged),
+    );
+  }
+
+  /// Поднимает ревизию ещё не отправленного черновика до принятой сервером.
+  ///
+  /// Пока запись летела, пользователь мог продолжить печатать. Следующая
+  /// запись должна опираться на свежую ревизию, иначе собственное
+  /// продолжение выглядело бы конфликтом с самим собой. Чужое изменение
+  /// сюда не попадает: оно сначала превращается в конфликт и отменяет
+  /// отложенную запись.
+  void _rebasePendingInteractionDraft(String cardId, int revision) {
+    final pending = _pendingInteractionDrafts[cardId];
+    if (pending == null || pending.revision >= revision) return;
+    _pendingInteractionDrafts[cardId] = pending.withRevision(revision);
+  }
+
+  /// Сервер отклонил запись по устаревшей ревизии.
+  void _onInteractionDraftConflictFound(
+    _InteractionDraftConflictFound event,
+    Emitter<ChatState> emit,
+  ) {
+    if (state.chatId != event.pending.chatId) return;
+    final current = _interactionDraftOf(
+      state,
+      event.pending.kind,
+      event.pending.cardId,
+    );
+    if (current == null) return;
+    _interactionDraftTimers.remove(event.pending.cardId)?.cancel();
+    _pendingInteractionDrafts.remove(event.pending.cardId);
+    _interactionDraftRetries.remove(event.pending.cardId);
+    _interactionDraftRevisions[event.pending.cardId] = event.remote.revision;
+    emit(
+      state.copyWith(
+        interactionDraftConflicts: {
+          ...state.interactionDraftConflicts,
+          event.pending.cardId: InteractionDraftConflict(
+            kind: event.pending.kind,
+            cardId: event.pending.cardId,
+            local: current,
+            remote: event.remote,
+          ),
+        },
+      ),
+    );
+  }
+
+  /// Планирует запись черновика после короткой паузы.
+  void _scheduleInteractionDraftSave(_PendingInteractionDraft pending) {
+    _interactionDraftTimers.remove(pending.cardId)?.cancel();
+    _pendingInteractionDrafts[pending.cardId] = pending;
+    _interactionDraftTimers[pending.cardId] = Timer(_interactionDraftDelay, () {
+      _interactionDraftTimers.remove(pending.cardId);
+      unawaited(_saveInteractionDraft(pending.cardId));
+    });
+  }
+
+  /// Отправляет последний текст карточки и разбирает результат.
+  Future<void> _saveInteractionDraft(String cardId) async {
+    var pending = _pendingInteractionDrafts.remove(cardId);
+    if (pending == null) return;
+    // Одна запись на карточку одновременно: иначе ответы могли бы прийти
+    // не по порядку и вернуть старую ревизию.
+    if (_savingInteractionDrafts.contains(cardId)) {
+      _pendingInteractionDrafts[cardId] = pending;
+      return;
+    }
+    final knownRevision = _interactionDraftRevisions[cardId] ?? 0;
+    if (pending.revision < knownRevision) {
+      pending = pending.withRevision(knownRevision);
+    }
+    _savingInteractionDrafts.add(cardId);
+    try {
+      final draft = await _writeInteractionDraft(pending);
+      if (isClosed) return;
+      _interactionDraftRetries.remove(cardId);
+      _interactionDraftRevisions[cardId] = draft.revision;
+      _rebasePendingInteractionDraft(cardId, draft.revision);
+      add(_InteractionDraftSaved(pending, draft));
+    } on AgentApiException catch (error) {
+      if (isClosed) return;
+      if (error.code == 'draft_conflict') {
+        await _resolveInteractionDraftConflict(pending);
+      } else if (error.code == 'chat_handed_off') {
+        // Чат передали другому экрану, пока запись летела: сервер отклонит её
+        // всегда, повторять бессмысленно. Текст остаётся в поле, а владельца
+        // перечитываем, чтобы карточка стала только для чтения.
+        _interactionDraftRetries.remove(cardId);
+        await _refreshHandoffState(chatId: pending.chatId);
+      } else if (error.status == 404) {
+        // Карточку закрыли, пока печатали: запись больше не нужна.
+        _interactionDraftRetries.remove(cardId);
+      } else if (error.status >= 500) {
+        // Отказ самого сервера или потерянная сессия: запись можно повторить.
+        _retryInteractionDraft(pending);
+      }
+      // Остальные 4xx (битый запрос, запрет) повтором не исправятся: текст
+      // остаётся у пользователя, но на сервер больше не отправляется.
+    } on Object {
+      if (!isClosed) _retryInteractionDraft(pending);
+    } finally {
+      _savingInteractionDrafts.remove(cardId);
+      if (!isClosed &&
+          _pendingInteractionDrafts.containsKey(cardId) &&
+          !_interactionDraftTimers.containsKey(cardId)) {
+        // Пока шла запись, появился новый текст: обычная задержка уже
+        // запланирована, но подстрахуемся, если таймер потерялся.
+        _scheduleInteractionDraftSave(_pendingInteractionDrafts[cardId]!);
+      }
+    }
+  }
+
+  /// Записывает черновик в backend, который может быть локальным или сетевым.
+  Future<InteractionDraft> _writeInteractionDraft(
+    _PendingInteractionDraft pending,
+  ) => switch (pending.kind) {
+    InteractionDraftKind.question => _hub.broker.saveQuestionDraft(
+      pending.cardId,
+      pending.text,
+      expectedRevision: pending.revision,
+    ),
+    InteractionDraftKind.approval => _hub.broker.saveApprovalDraft(
+      pending.cardId,
+      pending.text,
+      expectedRevision: pending.revision,
+    ),
+  };
+
+  /// Перечитывает карточку после конфликта.
+  ///
+  /// Если сервер уже содержит ровно этот текст, конфликта нет: ответ на
+  /// потерянную запись просто дошёл позже. Иначе пользователь увидит выбор.
+  Future<void> _resolveInteractionDraftConflict(
+    _PendingInteractionDraft pending,
+  ) async {
+    try {
+      final remote = await _readInteractionDraft(pending);
+      if (remote == null || isClosed) return;
+      final latest =
+          _pendingInteractionDrafts[pending.cardId]?.text ?? pending.text;
+      if (latest == remote.text) {
+        _interactionDraftRetries.remove(pending.cardId);
+        add(_InteractionDraftSaved(pending, remote));
+        return;
+      }
+      add(_InteractionDraftConflictFound(pending, remote));
+    } on Object {
+      if (!isClosed) _retryInteractionDraft(pending);
+    }
+  }
+
+  /// Последний черновик карточки с сервера.
+  Future<InteractionDraft?> _readInteractionDraft(
+    _PendingInteractionDraft pending,
+  ) async {
+    // Снимок перечитывается с сервера: событие могло ещё не дойти, а
+    // показывать в конфликте устаревшую версию нельзя.
+    await _hub.broker.refresh(pending.chatId);
+    if (pending.kind == InteractionDraftKind.question) {
+      final items = _hub.broker.pendingQuestions(pending.chatId);
+      for (final item in items) {
+        if (item.id == pending.cardId) return item.answerDraft;
+      }
+      return null;
+    }
+    final items = _hub.broker.pendingApprovals(pending.chatId);
+    for (final item in items) {
+      if (item.id == pending.cardId) return item.answerDraft;
+    }
+    return null;
+  }
+
+  /// Повтор после сетевого сбоя с растущей паузой.
+  void _retryInteractionDraft(_PendingInteractionDraft pending) {
+    if (_pendingInteractionDrafts.containsKey(pending.cardId)) return;
+    final attempt = (_interactionDraftRetries[pending.cardId] ?? 0) + 1;
+    _interactionDraftRetries[pending.cardId] = attempt;
+    final shift = attempt > 4 ? 4 : attempt - 1;
+    final delay = Duration(seconds: 2 << shift);
+    _pendingInteractionDrafts[pending.cardId] = pending;
+    _interactionDraftTimers[pending.cardId]?.cancel();
+    _interactionDraftTimers[pending.cardId] = Timer(delay, () {
+      _interactionDraftTimers.remove(pending.cardId);
+      unawaited(_saveInteractionDraft(pending.cardId));
+    });
+  }
+
+  /// Сохраняет всё, что не успело уйти, при закрытии экрана.
+  Future<void> _flushInteractionDrafts() async {
+    final pending = [..._pendingInteractionDrafts.values];
+    _pendingInteractionDrafts.clear();
+    _interactionDraftRetries.clear();
+    for (final item in pending) {
+      if (_savingInteractionDrafts.contains(item.cardId)) continue;
+      try {
+        await _writeInteractionDraft(item);
+      } on Object {
+        // Экран уже закрывается: показать ошибку некому.
+      }
+    }
+  }
+
+  InteractionDraft? _interactionDraftOf(
+    ChatState from,
+    InteractionDraftKind kind,
+    String cardId,
+  ) => switch (kind) {
+    InteractionDraftKind.question => _questionOf(from, cardId)?.answerDraft,
+    InteractionDraftKind.approval => _approvalOf(from, cardId)?.answerDraft,
+  };
+
+  UserQuestion? _questionOf(ChatState from, String id) {
+    for (final question in from.questions) {
+      if (question.id == id) return question;
+    }
+    return null;
+  }
+
+  ApprovalRequest? _approvalOf(ChatState from, String id) {
+    for (final approval in from.approvals) {
+      if (approval.id == id) return approval;
+    }
+    return null;
+  }
+
+  /// Копия состояния с новым черновиком одной карточки.
+  ChatState _withInteractionDraft(
+    ChatState from,
+    InteractionDraftKind kind,
+    String cardId,
+    InteractionDraft draft,
+  ) => switch (kind) {
+    InteractionDraftKind.question => from.copyWith(
+      questions: [
+        for (final question in from.questions)
+          question.id == cardId
+              ? question.copyWith(answerDraft: draft)
+              : question,
+      ],
+    ),
+    InteractionDraftKind.approval => from.copyWith(
+      approvals: [
+        for (final approval in from.approvals)
+          approval.id == cardId
+              ? approval.copyWith(answerDraft: draft)
+              : approval,
+      ],
+    ),
+  };
+
+  Map<String, InteractionDraftConflict> _withoutInteractionDraftConflict(
+    Map<String, InteractionDraftConflict> conflicts,
+    String cardId,
+  ) {
+    if (!conflicts.containsKey(cardId)) return conflicts;
+    return Map<String, InteractionDraftConflict>.of(conflicts)..remove(cardId);
+  }
+
+  /// Оставляет в перечитанном состоянии ещё не сохранённый текст карточек.
+  ///
+  /// Брокер знает только последнюю принятую сервером версию, а набранный текст
+  /// живёт в состоянии до ответа на запись. Снимок карточек приходит по любому
+  /// событию соседней карточки, и без этого переноса поле откатилось бы к
+  /// прошлой ревизии прямо во время набора. Карточки без записи в пути и без
+  /// конфликта берутся из снимка как есть: сервер для них источник истины.
+  ChatState _keepUnsavedInteractionDrafts(ChatState from, ChatState next) {
+    if (from.chatId != next.chatId) return next;
+    final kept = <String>{
+      ...from.interactionDraftConflicts.keys,
+      ..._pendingInteractionDrafts.keys,
+      ..._savingInteractionDrafts,
+    };
+    if (kept.isEmpty) return next;
+    final questions = {
+      for (final question in from.questions)
+        if (kept.contains(question.id)) question.id: question.answerDraft,
+    };
+    final approvals = {
+      for (final approval in from.approvals)
+        if (kept.contains(approval.id)) approval.id: approval.answerDraft,
+    };
+    if (questions.isEmpty && approvals.isEmpty) return next;
+    return next.copyWith(
+      questions: [
+        for (final question in next.questions)
+          question.copyWith(
+            answerDraft: questions[question.id] ?? question.answerDraft,
+          ),
+      ],
+      approvals: [
+        for (final approval in next.approvals)
+          approval.copyWith(
+            answerDraft: approvals[approval.id] ?? approval.answerDraft,
+          ),
+      ],
+    );
+  }
+
+  /// Отменяет несохранённые записи карточек, которые уже закрыли.
+  ///
+  /// Иначе запись ушла бы на сервер после ответа и вернула `404`. Чужие чаты
+  /// не трогаем: их карточки могут быть живы, пока этот экран смотрит другой.
+  void _pruneInteractionDraftPending(ChatState from, String chatId) {
+    final cardIds = {
+      for (final question in from.questions) question.id,
+      for (final approval in from.approvals) approval.id,
+    };
+    for (final entry in [..._pendingInteractionDrafts.entries]) {
+      if (entry.value.chatId != chatId || cardIds.contains(entry.key)) {
+        continue;
+      }
+      _pendingInteractionDrafts.remove(entry.key);
+      _interactionDraftTimers.remove(entry.key)?.cancel();
+      _interactionDraftRetries.remove(entry.key);
+      _interactionDraftRevisions.remove(entry.key);
+    }
+  }
+
+  /// Убирает конфликты карточек, которые уже закрыли.
+  Map<String, InteractionDraftConflict> _prunedInteractionDraftConflicts(
+    ChatState from,
+  ) {
+    if (from.interactionDraftConflicts.isEmpty) {
+      return from.interactionDraftConflicts;
+    }
+    final cardIds = {
+      for (final question in from.questions) question.id,
+      for (final approval in from.approvals) approval.id,
+    };
+    final next = {
+      for (final entry in from.interactionDraftConflicts.entries)
+        if (cardIds.contains(entry.key)) entry.key: entry.value,
+    };
+    return next.length == from.interactionDraftConflicts.length
+        ? from.interactionDraftConflicts
+        : next;
   }
 
   Future<void> _onEdited(
@@ -1867,11 +2481,18 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Future<void> _onRefresh(_Refresh event, Emitter<ChatState> emit) async {
     final chatId = state.chatId;
     if (chatId == null) return;
-    emit(
+    final next = _keepUnsavedInteractionDrafts(
+      state,
       state.copyWith(
         approvals: _hub.broker.pendingApprovals(chatId),
         questions: _hub.broker.pendingQuestions(chatId),
         editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
+      ),
+    );
+    _pruneInteractionDraftPending(next, chatId);
+    emit(
+      next.copyWith(
+        interactionDraftConflicts: _prunedInteractionDraftConflicts(next),
       ),
     );
   }
@@ -1948,28 +2569,30 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       state.catalog,
       state.defaultModelId,
     );
-    emit(
-      state.copyWith(
-        chat: snapshot.chat,
-        messages: snapshot.messages,
-        runs: snapshot.runs,
-        live: live,
-        approvals: _hub.broker.pendingApprovals(chatId),
-        questions: _hub.broker.pendingQuestions(chatId),
-        editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
-        isRunning: _session?.isRunning ?? false,
-        queue: _queueItems(),
-        contextLimit: limit,
-        clearContextLimit: limit == null,
-        contextWindowKnown: limit != null,
-        dailyCostUsd: usage.usage.costUsd,
-        dailyBudgetUsd: usage.budget,
-        clearDailyBudget: usage.budget == null,
-        compactionInfo: usage.compaction,
-        clearCompactionInfo: usage.compaction == null,
-        chatDeleted: false,
-      ),
+    final next = state.copyWith(
+      chat: snapshot.chat,
+      messages: snapshot.messages,
+      runs: snapshot.runs,
+      live: live,
+      approvals: _hub.broker.pendingApprovals(chatId),
+      questions: _hub.broker.pendingQuestions(chatId),
+      editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
+      isRunning: _session?.isRunning ?? false,
+      queue: _queueItems(),
+      contextLimit: limit,
+      clearContextLimit: limit == null,
+      contextWindowKnown: limit != null,
+      dailyCostUsd: usage.usage.costUsd,
+      dailyBudgetUsd: usage.budget,
+      clearDailyBudget: usage.budget == null,
+      compactionInfo: usage.compaction,
+      clearCompactionInfo: usage.compaction == null,
+      chatDeleted: false,
     );
+    // Перечитывание чата не должно стирать текст карточки, который ещё не
+    // дошёл до сервера: снимок перезапускается после хода, правки сообщения
+    // или переподключения и случается прямо во время набора.
+    emit(_keepUnsavedInteractionDrafts(state, next));
   }
 
   Future<
@@ -1988,6 +2611,67 @@ final class _ConflictChanged extends ChatEvent {
   const _ConflictChanged(this.conflict);
 
   final DraftConflict conflict;
+}
+
+/// Черновик ответа на карточку изменился на другом экране.
+final class _InteractionDraftChanged extends ChatEvent {
+  const _InteractionDraftChanged(this.change);
+
+  final InteractionDraftChange change;
+}
+
+/// Сервер принял запись черновика ответа.
+final class _InteractionDraftSaved extends ChatEvent {
+  const _InteractionDraftSaved(this.pending, this.draft);
+
+  final _PendingInteractionDraft pending;
+  final InteractionDraft draft;
+
+  String get chatId => pending.chatId;
+  String get cardId => pending.cardId;
+
+  @override
+  List<Object?> get props => [pending, draft];
+}
+
+/// Ревизия черновика устарела: нужен выбор пользователя.
+final class _InteractionDraftConflictFound extends ChatEvent {
+  const _InteractionDraftConflictFound(this.pending, this.remote);
+
+  final _PendingInteractionDraft pending;
+  final InteractionDraft remote;
+
+  @override
+  List<Object?> get props => [pending, remote];
+}
+
+/// Снимок ещё не сохранённого черновика карточки.
+///
+/// Хранит chatId и ревизию на момент правки: пока идёт запись, чат мог
+/// смениться, а сервер — принять чужую версию.
+final class _PendingInteractionDraft {
+  const _PendingInteractionDraft({
+    required this.kind,
+    required this.cardId,
+    required this.chatId,
+    required this.text,
+    required this.revision,
+  });
+
+  final InteractionDraftKind kind;
+  final String cardId;
+  final String chatId;
+  final String text;
+  final int revision;
+
+  _PendingInteractionDraft withRevision(int revision) =>
+      _PendingInteractionDraft(
+        kind: kind,
+        cardId: cardId,
+        chatId: chatId,
+        text: text,
+        revision: revision,
+      );
 }
 
 final class _Reconnect extends ChatEvent {

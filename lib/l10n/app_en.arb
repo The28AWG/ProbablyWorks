@@ -935,6 +935,24 @@
   "@questionSubmit": {
     "description": "Button that sends the answer to the agent."
   },
+  "interactionDraftAuthor": "Typing: {name}",
+  "@interactionDraftAuthor": {
+    "description": "Shown on a card when its answer draft was last changed on another device.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "interactionDraftConflictTitle": "Answer draft changed on another device",
+  "@interactionDraftConflictTitle": {
+    "description": "Title of the conflict banner for an answer draft on a card."
+  },
+  "interactionDraftConflictBody": "Your version was not saved. Keep it or accept the version from the other device.",
+  "@interactionDraftConflictBody": {
+    "description": "Body of the conflict banner for an answer draft on a card."
+  },
   "runStatusRunning": "Running",
   "@runStatusRunning": {
     "description": "Tool run status: the command is still running."

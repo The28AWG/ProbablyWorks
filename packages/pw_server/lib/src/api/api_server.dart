@@ -1107,11 +1107,17 @@ final class ApiServer {
             request.method == 'PUT') {
           return _approval(request, rest.first);
         }
+        if (rest.length == 2 && rest[1] == 'draft' && request.method == 'PUT') {
+          return _cardDraft(request, rest.first, _InteractionCard.approval);
+        }
       case 'questions':
         if (rest.length == 2 &&
             rest[1] == 'answer' &&
             request.method == 'PUT') {
           return _answer(request, rest.first);
+        }
+        if (rest.length == 2 && rest[1] == 'draft' && request.method == 'PUT') {
+          return _cardDraft(request, rest.first, _InteractionCard.question);
         }
       case 'edit-file-changes':
         if (rest.length == 2 &&
@@ -3336,6 +3342,7 @@ final class ApiServer {
           snapshot,
           capabilities: _requestCapabilities(request),
           trusted: _requestSession(request)?.trusted,
+          currentSessionId: _requestSession(request)?.id,
         ),
       );
     }
@@ -4194,7 +4201,8 @@ final class ApiServer {
     final questions = await _backend.pendingQuestions(id);
     final edits = await _backend.pendingEditFileChanges(id);
     final capabilities = _requestCapabilities(request);
-    final trusted = _requestSession(request)?.trusted;
+    final session = _requestSession(request);
+    final trusted = session?.trusted;
     _json(request.response, HttpStatus.ok, {
       'chat': _chatJson(
         chat,
@@ -4205,9 +4213,17 @@ final class ApiServer {
       'runs': [for (final run in runs) _runJson(run)],
       'approvals': [
         for (final approval in approvals)
-          _approvalJson(approval, capabilities: capabilities, trusted: trusted),
+          _approvalJson(
+            approval,
+            capabilities: capabilities,
+            trusted: trusted,
+            currentSessionId: session?.id,
+          ),
       ],
-      'questions': [for (final question in questions) _questionJson(question)],
+      'questions': [
+        for (final question in questions)
+          _questionJson(question, currentSessionId: session?.id),
+      ],
       'editFileChanges': [for (final edit in edits) _editJson(edit)],
     });
   }
@@ -5039,6 +5055,70 @@ final class ApiServer {
     _json(request.response, HttpStatus.noContent, {});
   }
 
+  /// Сохраняет черновик ответа на карточку.
+  ///
+  /// Карточка не принадлежит чату по id, поэтому владелец проверяется по
+  /// живой записи брокера. Черновик — часть изменения общего чата: экран,
+  /// которому чат передан, не должен писать в чужую карточку. Ответ на
+  /// закрытую карточку — `404`, а не молчаливый успех: вызывающий код должен
+  /// перестать повторять запрос.
+  Future<void> _cardDraft(
+    HttpRequest request,
+    String id,
+    _InteractionCard card,
+  ) async {
+    final body = await _body(request);
+    // Отсутствующий текст не считается очисткой черновика: иначе битый запрос
+    // молча разослал бы всем экранам пустую версию с новой ревизией.
+    final rawText = body['text'];
+    if (rawText is! String) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_draft',
+        'text must be a string',
+      );
+    }
+    final text = rawText;
+    final expectedRevision = _revisionOf(body);
+    _requireCardOwner(request, _cardChatId(id, card));
+    final chat = _chatApi;
+    if (chat == null) {
+      throw const AgentApiException(
+        HttpStatus.notImplemented,
+        'not_supported',
+        'interaction drafts are not available',
+      );
+    }
+    final session = _requestSession(request);
+    final author = InteractionDraftAuthor(
+      sessionId: session?.id ?? '',
+      clientId: session?.clientId ?? '',
+      deviceName: session == null ? '' : _deviceNameFor(session),
+    );
+    final draft = switch (card) {
+      _InteractionCard.question => await chat.broker.saveQuestionDraft(
+        id,
+        text,
+        expectedRevision: expectedRevision,
+        author: author,
+      ),
+      _InteractionCard.approval => await chat.broker.saveApprovalDraft(
+        id,
+        text,
+        expectedRevision: expectedRevision,
+        author: author,
+      ),
+      _InteractionCard.editFileChanges => throw const AgentApiException(
+        HttpStatus.notImplemented,
+        'not_supported',
+        'file changes have no answer draft',
+      ),
+    };
+    _json(request.response, HttpStatus.ok, {
+      'draft': _interactionDraftJson(draft, currentSessionId: session?.id),
+    });
+  }
+
   Future<void> _editFileChanges(HttpRequest request, String id) async {
     final body = await _body(request);
     final choice = switch (_string(body, 'choice')) {
@@ -5109,6 +5189,7 @@ final class ApiServer {
       final encoded = _event(
         event,
         currentSessionFingerprint: currentSessionFingerprint,
+        currentSessionId: sessionId,
         capabilities: _requestCapabilities(request),
         trusted: _requestSession(request)?.trusted,
       );
@@ -5285,8 +5366,10 @@ final class ApiServer {
       _backend.approvals.listen(controller.add),
       _backend.questions.listen(controller.add),
       _backend.editChanges.listen(controller.add),
-      if (backend is InteractionEventsApi)
+      if (backend is InteractionEventsApi) ...[
         backend.resolutions.listen(controller.add),
+        backend.interactionDrafts.listen(controller.add),
+      ],
       if (backend is AttentionApi)
         backend.attentionChanges.listen(controller.add),
       if (backend is AttentionSnoozeApi)
@@ -5696,6 +5779,7 @@ Map<String, Object?> _attentionJson(
   AttentionSnapshot snapshot, {
   DeviceCapabilities? capabilities,
   bool? trusted,
+  String? currentSessionId,
 }) => {
   'revision': snapshot.revision,
   // Готовое число для бейджа приложения. Считается по всем чатам, а не по
@@ -5716,10 +5800,12 @@ Map<String, Object?> _attentionJson(
               request,
               capabilities: capabilities,
               trusted: trusted,
+              currentSessionId: currentSessionId,
             ),
         ],
         'questions': [
-          for (final question in item.questions) _questionJson(question),
+          for (final question in item.questions)
+            _questionJson(question, currentSessionId: currentSessionId),
         ],
         'editFileChanges': [
           for (final request in item.editFileChanges) _editJson(request),
@@ -5911,10 +5997,64 @@ Map<String, Object?> _queueJson(QueuedPrompt item) => {
   'mentions': [for (final mention in item.mentions) mention.toJson()],
 };
 
+/// Черновик ответа на карточку для JSON.
+///
+/// [currentSessionId] нужен только для флага `own`: одно и то же событие
+/// получают все окна, а подпись «печатает …» показывают лишь те, где пишет
+/// кто-то другой. Идентификатор сессии автора наружу не отдаётся.
+Map<String, Object?> _interactionDraftJson(
+  InteractionDraft draft, {
+  String? currentSessionId,
+}) => {
+  'text': draft.text,
+  'revision': draft.revision,
+  'authorName': draft.authorDeviceName,
+  'authorClientId': draft.authorClientId,
+  'own':
+      currentSessionId != null &&
+      draft.authorSessionId.isNotEmpty &&
+      draft.authorSessionId == currentSessionId,
+  if (draft.updatedAt != null)
+    'updatedAt': draft.updatedAt!.toUtc().toIso8601String(),
+};
+
+/// Имя и тело SSE-события черновика карточки.
+///
+/// У вопроса ключ — `questionId`, у подтверждения — `requestId`: клиент уже
+/// знает эти имена по событиям карточек и не должен переводить одно в другое.
+(String, Map<String, Object?>) _interactionDraftEvent(
+  InteractionDraftChange value, {
+  String? currentSessionId,
+}) => switch (value.kind) {
+  InteractionDraftKind.question => (
+    'questionDraftChanged',
+    {
+      'chatId': value.chatId,
+      'questionId': value.cardId,
+      'draft': _interactionDraftJson(
+        value.draft,
+        currentSessionId: currentSessionId,
+      ),
+    },
+  ),
+  InteractionDraftKind.approval => (
+    'approvalDraftChanged',
+    {
+      'chatId': value.chatId,
+      'requestId': value.cardId,
+      'draft': _interactionDraftJson(
+        value.draft,
+        currentSessionId: currentSessionId,
+      ),
+    },
+  ),
+};
+
 Map<String, Object?> _approvalJson(
   ApprovalRequest request, {
   DeviceCapabilities? capabilities,
   bool? trusted,
+  String? currentSessionId,
 }) => {
   'id': request.id,
   'chatId': request.chatId,
@@ -5936,12 +6076,23 @@ Map<String, Object?> _approvalJson(
   // отклонит.
   'requiresTrustedDevice':
       request.risk == ApprovalRisk.destructive && trusted != true,
+  'answerDraft': _interactionDraftJson(
+    request.answerDraft,
+    currentSessionId: currentSessionId,
+  ),
 };
 
-Map<String, Object?> _questionJson(UserQuestion question) => {
+Map<String, Object?> _questionJson(
+  UserQuestion question, {
+  String? currentSessionId,
+}) => {
   'id': question.id,
   'chatId': question.chatId,
   'text': question.text,
+  'answerDraft': _interactionDraftJson(
+    question.answerDraft,
+    currentSessionId: currentSessionId,
+  ),
 };
 
 Map<String, Object?> _editJson(EditFileChangesRequest request) => {
@@ -5981,7 +6132,10 @@ bool _isHeavyChatEvent(Object event) =>
     event is AgentTurnSnapshot ||
     event is AgentRunChanged ||
     event is AgentUsageUpdated ||
-    event is AgentQueueChanged;
+    event is AgentQueueChanged ||
+    // Черновик нужен только экрану, где карточка видна. Остальные окна
+    // получат его в снимке чата при открытии, а не потоком на каждый символ.
+    event is InteractionDraftChange;
 
 String? _eventChatId(Object event) => switch (event) {
   AgentEvent value => value.chatId,
@@ -5989,6 +6143,7 @@ String? _eventChatId(Object event) => switch (event) {
   UserQuestion value => value.chatId,
   EditFileChangesRequest value => value.chatId,
   InteractionResolution value => value.chatId,
+  InteractionDraftChange value => value.chatId,
   _ChatChanged value => value.chatId,
   _ChatDeleted value => value.chatId,
   _ChatReadChanged value => value.chatId,
@@ -6049,6 +6204,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
 (String, Map<String, Object?>) _event(
   Object event, {
   String? currentSessionFingerprint,
+  String? currentSessionId,
   DeviceCapabilities? capabilities,
   bool? trusted,
 }) => switch (event) {
@@ -6115,10 +6271,22 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   AgentChatDeleted value => ('chatDeleted', {'chatId': value.chatId}),
   ApprovalRequest value => (
     'approval',
-    _approvalJson(value, capabilities: capabilities, trusted: trusted),
+    _approvalJson(
+      value,
+      capabilities: capabilities,
+      trusted: trusted,
+      currentSessionId: currentSessionId,
+    ),
   ),
-  UserQuestion value => ('question', _questionJson(value)),
+  UserQuestion value => (
+    'question',
+    _questionJson(value, currentSessionId: currentSessionId),
+  ),
   EditFileChangesRequest value => ('editFileChanges', _editJson(value)),
+  InteractionDraftChange value => _interactionDraftEvent(
+    value,
+    currentSessionId: currentSessionId,
+  ),
   ApprovalResolved value => (
     'approvalResolved',
     {'chatId': value.chatId, 'requestId': value.requestId},
@@ -6181,7 +6349,14 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   ),
   AttentionSnapshot value => (
     'chatStatusChanged',
-    _attentionJson(value, capabilities: capabilities, trusted: trusted),
+    // `own` считается для соединения: без него подпись «печатает …» в снимке
+    // показывала бы пользователю собственное изменение.
+    _attentionJson(
+      value,
+      capabilities: capabilities,
+      trusted: trusted,
+      currentSessionId: currentSessionId,
+    ),
   ),
   _AttentionDue value => ('attentionDue', _attentionDueJson(value.chatId)),
   _NotificationDigestDue value => (

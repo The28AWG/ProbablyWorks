@@ -137,6 +137,43 @@ final class ChatQuestionAnswered extends ChatEvent {
   List<Object?> get props => [questionId, text];
 }
 
+/// Черновик ответа на карточку изменился в поле на этом экране.
+///
+/// Событие приходит на каждый символ. Блок обновляет карточку сразу, чтобы
+/// текст пережил перестройку дока, а на сервер отправляет его с задержкой.
+final class ChatInteractionDraftEdited extends ChatEvent {
+  const ChatInteractionDraftEdited(this.kind, this.cardId, this.text);
+
+  final InteractionDraftKind kind;
+  final String cardId;
+  final String text;
+
+  @override
+  List<Object?> get props => [kind, cardId, text];
+}
+
+/// Оставить локальный вариант черновика ответа при конфликте.
+final class ChatInteractionDraftKeepLocal extends ChatEvent {
+  const ChatInteractionDraftKeepLocal(this.kind, this.cardId);
+
+  final InteractionDraftKind kind;
+  final String cardId;
+
+  @override
+  List<Object?> get props => [kind, cardId];
+}
+
+/// Принять серверный вариант черновика ответа при конфликте.
+final class ChatInteractionDraftAcceptRemote extends ChatEvent {
+  const ChatInteractionDraftAcceptRemote(this.kind, this.cardId);
+
+  final InteractionDraftKind kind;
+  final String cardId;
+
+  @override
+  List<Object?> get props => [kind, cardId];
+}
+
 final class ChatMessageEdited extends ChatEvent {
   const ChatMessageEdited(
     this.messageId,

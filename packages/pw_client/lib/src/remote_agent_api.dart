@@ -383,6 +383,8 @@ class RemoteAgentApi
   final _questions = StreamController<UserQuestion>.broadcast();
   final _editChanges = StreamController<EditFileChangesRequest>.broadcast();
   final _resolutions = StreamController<InteractionResolution>.broadcast();
+  final _interactionDraftChanges =
+      StreamController<InteractionDraftChange>.broadcast();
   final _clientSessionChanges =
       StreamController<List<ClientSessionView>>.broadcast();
   final _clientDeviceChanges =
@@ -779,6 +781,10 @@ class RemoteAgentApi
 
   @override
   Stream<UserQuestion> get questions => _questions.stream;
+
+  @override
+  Stream<InteractionDraftChange> get interactionDrafts =>
+      _interactionDraftChanges.stream;
 
   @override
   Stream<EditFileChangesRequest> get editChanges => _editChanges.stream;
@@ -1687,6 +1693,7 @@ class RemoteAgentApi
     await _questions.close();
     await _editChanges.close();
     await _resolutions.close();
+    await _interactionDraftChanges.close();
     await _clientSessionChanges.close();
     await _clientDeviceChanges.close();
     await _trustChanges.close();
@@ -2137,6 +2144,47 @@ class RemoteAgentApi
     if (chatId != null && !_hasPending(chatId)) _waiting.remove(chatId);
   }
 
+  /// Сохраняет черновик ответа на вопрос по сети.
+  ///
+  /// Ошибки `409 draft_conflict` и `404 question_not_found` приходят как
+  /// [AgentApiException] с сервера и не превращаются в пустой успех.
+  Future<InteractionDraft> saveQuestionDraft(
+    String id,
+    String text, {
+    int? expectedRevision,
+  }) async {
+    final json = await _send(
+      'PUT',
+      '/questions/$id/draft',
+      body: {'text': text, 'expectedRevision': ?expectedRevision},
+    );
+    final draft = _interactionDraft(json is Map ? json['draft'] : null);
+    final current = _questionsById[id];
+    if (current != null && draft.revision >= current.answerDraft.revision) {
+      _questionsById[id] = current.copyWith(answerDraft: draft);
+    }
+    return draft;
+  }
+
+  /// Сохраняет черновик причины отказа. Правила те же, что у вопроса.
+  Future<InteractionDraft> saveApprovalDraft(
+    String id,
+    String text, {
+    int? expectedRevision,
+  }) async {
+    final json = await _send(
+      'PUT',
+      '/approvals/$id/draft',
+      body: {'text': text, 'expectedRevision': ?expectedRevision},
+    );
+    final draft = _interactionDraft(json is Map ? json['draft'] : null);
+    final current = _approvalsById[id];
+    if (current != null && draft.revision >= current.answerDraft.revision) {
+      _approvalsById[id] = current.copyWith(answerDraft: draft);
+    }
+    return draft;
+  }
+
   @override
   Future<void> resolveEditFileChanges(
     String id,
@@ -2190,6 +2238,54 @@ class RemoteAgentApi
   Future<void> _syncCardsFromServer(String chatId) async {
     final json = await _get('/chats/$chatId');
     _syncCards(chatId, json);
+  }
+
+  /// Применяет черновик вопроса из SSE или ответа на сохранение.
+  ///
+  /// Ревизия монотонна: запоздавшее событие не должно вернуть старый текст.
+  /// Карточки может уже не быть — тогда событие лишь сообщает экрану, что
+  /// текст изменился, а живая карточка появится в следующем снимке.
+  void _applyQuestionDraft(Map<String, dynamic> json) {
+    final id = _string(json, 'questionId');
+    final chatId = _string(json, 'chatId');
+    final draft = _interactionDraft(json['draft']);
+    final current = _questionsById[id];
+    if (current != null) {
+      if (draft.revision < current.answerDraft.revision) return;
+      _questionsById[id] = current.copyWith(answerDraft: draft);
+    }
+    if (!_interactionDraftChanges.isClosed) {
+      _interactionDraftChanges.add(
+        InteractionDraftChange(
+          kind: InteractionDraftKind.question,
+          cardId: id,
+          chatId: chatId,
+          draft: draft,
+        ),
+      );
+    }
+  }
+
+  /// Применяет черновик причины отказа. Правила те же, что у вопроса.
+  void _applyApprovalDraft(Map<String, dynamic> json) {
+    final id = _string(json, 'requestId');
+    final chatId = _string(json, 'chatId');
+    final draft = _interactionDraft(json['draft']);
+    final current = _approvalsById[id];
+    if (current != null) {
+      if (draft.revision < current.answerDraft.revision) return;
+      _approvalsById[id] = current.copyWith(answerDraft: draft);
+    }
+    if (!_interactionDraftChanges.isClosed) {
+      _interactionDraftChanges.add(
+        InteractionDraftChange(
+          kind: InteractionDraftKind.approval,
+          cardId: id,
+          chatId: chatId,
+          draft: draft,
+        ),
+      );
+    }
   }
 
   void _syncCards(String chatId, Map<String, dynamic> json) {
@@ -3399,6 +3495,10 @@ class RemoteAgentApi
         _editsById[request.id] = request;
         _waiting.add(request.chatId);
         _editChanges.add(request);
+      case 'questionDraftChanged':
+        _applyQuestionDraft(json);
+      case 'approvalDraftChanged':
+        _applyApprovalDraft(json);
       case 'approvalResolved':
         final chatId = _string(json, 'chatId');
         final id = _string(json, 'requestId');
@@ -4391,13 +4491,34 @@ ApprovalRequest _approval(Map<String, dynamic> json) => ApprovalRequest(
   grantable: json['grantable'] != false,
   risk: ApprovalRisk.parse(json['risk']),
   requiresTrustedDevice: json['requiresTrustedDevice'] == true,
+  answerDraft: _interactionDraft(json['answerDraft']),
 );
 
 UserQuestion _question(Map<String, dynamic> json) => UserQuestion(
   id: _string(json, 'id'),
   chatId: _string(json, 'chatId'),
   text: _string(json, 'text'),
+  answerDraft: _interactionDraft(json['answerDraft']),
 );
+
+/// Черновик из JSON карточки или SSE. Старый сервер поля не присылает:
+/// карточка остаётся рабочей, просто без общего текста.
+InteractionDraft _interactionDraft(Object? value) {
+  if (value is! Map) return InteractionDraft.empty;
+  final json = Map<String, dynamic>.from(value);
+  return InteractionDraft(
+    text: json['text'] is String ? json['text'] as String : '',
+    revision: json['revision'] is num ? (json['revision'] as num).toInt() : 0,
+    authorDeviceName: json['authorName'] is String
+        ? json['authorName'] as String
+        : '',
+    authorClientId: json['authorClientId'] is String
+        ? json['authorClientId'] as String
+        : '',
+    own: json['own'] == true,
+    updatedAt: _date(json['updatedAt']),
+  );
+}
 
 EditFileChangesRequest _editChangesRequest(Map<String, dynamic> json) =>
     EditFileChangesRequest(
@@ -5016,6 +5137,34 @@ final class _RemoteInteractions implements InteractionsStore {
   Stream<InteractionResolution> get resolutions => _api.resolutions;
 
   @override
+  Stream<InteractionDraftChange> get interactionDrafts =>
+      _api.interactionDrafts;
+
+  @override
+  Future<InteractionDraft> saveQuestionDraft(
+    String questionId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) => _api.saveQuestionDraft(
+    questionId,
+    text,
+    expectedRevision: expectedRevision,
+  );
+
+  @override
+  Future<InteractionDraft> saveApprovalDraft(
+    String requestId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) => _api.saveApprovalDraft(
+    requestId,
+    text,
+    expectedRevision: expectedRevision,
+  );
+
+  @override
   List<ApprovalRequest> pendingApprovals(String chatId) =>
       _api.pendingApprovalsSync(chatId);
 
@@ -5026,6 +5175,9 @@ final class _RemoteInteractions implements InteractionsStore {
   @override
   List<EditFileChangesRequest> pendingEditFileChanges(String chatId) =>
       _api.pendingEditFileChangesSync(chatId);
+
+  @override
+  Future<void> refresh(String chatId) => _api._syncCardsFromServer(chatId);
 
   @override
   Future<void> resolveApproval(String requestId, ApprovalDecision decision) =>

@@ -513,6 +513,73 @@ void main() {
     expect(find.text(l10n.approvalDenyReasonTitle), findsNothing);
   });
 
+  testWidgets('a question draft from another device is shown in the card', (
+    tester,
+  ) async {
+    final state = _state().copyWith(
+      questions: const [
+        UserQuestion(
+          id: 'q1',
+          chatId: 'c',
+          text: 'Which file should I open?',
+          answerDraft: InteractionDraft(
+            text: 'the second one',
+            revision: 2,
+            authorDeviceName: 'iPhone',
+          ),
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(ChatAttentionDock(state: state), bloc: bloc),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.interactionDraftAuthor('iPhone')), findsOneWidget);
+    expect(find.text('the second one'), findsOneWidget);
+  });
+
+  testWidgets('a conflicting answer draft asks which version to keep', (
+    tester,
+  ) async {
+    final state = _state().copyWith(
+      questions: const [
+        UserQuestion(id: 'q1', chatId: 'c', text: 'Which file should I open?'),
+      ],
+      interactionDraftConflicts: const {
+        'q1': InteractionDraftConflict(
+          kind: InteractionDraftKind.question,
+          cardId: 'q1',
+          local: InteractionDraft(text: 'local'),
+          remote: InteractionDraft(
+            text: 'remote',
+            revision: 2,
+            authorDeviceName: 'iPhone',
+          ),
+        ),
+      },
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(ChatAttentionDock(state: state), bloc: bloc),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.interactionDraftConflictTitle), findsOneWidget);
+    expect(find.text(l10n.interactionDraftConflictBody), findsOneWidget);
+    expect(find.text(l10n.chatConflictKeep), findsOneWidget);
+    expect(find.text(l10n.chatConflictAccept), findsOneWidget);
+  });
+
   testWidgets('a phone manifest hides diff but keeps approval actions', (
     tester,
   ) async {

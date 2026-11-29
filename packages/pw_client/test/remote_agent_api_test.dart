@@ -817,6 +817,60 @@ void main() {
     expect(approvals.single.requiresTrustedDevice, isTrue);
   });
 
+  test('streams answer draft changes for an open card', () async {
+    final drafts = <InteractionDraftChange>[];
+    final draftsSub = remote.interactionDrafts.listen(drafts.add);
+    // Подписка на чат нужна и для тяжёлых событий: черновик карточки идёт
+    // только открытому экрану.
+    final chatEvents = <AgentEvent>[];
+    final chatSub = remote.session('c1').events.listen(chatEvents.add);
+    addTearDown(draftsSub.cancel);
+    addTearDown(chatSub.cancel);
+
+    await remote.startEvents();
+    await remote.eventsReady.timeout(const Duration(seconds: 3));
+    await remote.syncChatSubscriptions();
+    backend.emit(
+      const UserQuestion(
+        id: 'q1',
+        chatId: 'c1',
+        text: 'continue?',
+        answerDraft: InteractionDraft(
+          text: 'started here',
+          revision: 1,
+          authorDeviceName: 'Mac',
+          own: true,
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(
+      remote.pendingQuestionsSync('c1').single.answerDraft.text,
+      'started here',
+    );
+
+    backend.emit(
+      const InteractionDraftChange(
+        kind: InteractionDraftKind.question,
+        cardId: 'q1',
+        chatId: 'c1',
+        draft: InteractionDraft(
+          text: 'finished on the phone',
+          revision: 2,
+          authorDeviceName: 'iPhone',
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    expect(drafts, hasLength(1));
+    expect(drafts.single.cardId, 'q1');
+    expect(drafts.single.draft.text, 'finished on the phone');
+    expect(drafts.single.draft.authorDeviceName, 'iPhone');
+    // Снимок карточки обновлён событием: следующий GET не нужен.
+    expect(remote.pendingQuestionsSync('c1').single.answerDraft.revision, 2);
+  });
+
   test('chat event stream supports several listeners', () async {
     final session = remote.session('c1');
     final stream = session.events;
@@ -2970,6 +3024,7 @@ final class _FakeData implements DataApi {
 final class _FakeAgent
     implements
         AgentApi,
+        InteractionEventsApi,
         ApprovalLookupApi,
         AttentionApi,
         AttentionDigestApi,
@@ -2990,6 +3045,9 @@ final class _FakeAgent
   final _approvals = StreamController<ApprovalRequest>.broadcast();
   final _questions = StreamController<UserQuestion>.broadcast();
   final _editChanges = StreamController<EditFileChangesRequest>.broadcast();
+  final _resolutions = StreamController<InteractionResolution>.broadcast();
+  final _interactionDrafts =
+      StreamController<InteractionDraftChange>.broadcast();
 
   final sent = <(String, String, bool)>[];
   final clientMessageIds = <String?>[];
@@ -3055,6 +3113,10 @@ final class _FakeAgent
         _questions.add(value);
       case EditFileChangesRequest value:
         _editChanges.add(value);
+      case InteractionResolution value:
+        _resolutions.add(value);
+      case InteractionDraftChange value:
+        _interactionDrafts.add(value);
     }
   }
 
@@ -3063,6 +3125,8 @@ final class _FakeAgent
     await _approvals.close();
     await _questions.close();
     await _editChanges.close();
+    await _resolutions.close();
+    await _interactionDrafts.close();
     await _attention.close();
     await _attentionDue.close();
     await _pauseDigest.close();
@@ -3155,6 +3219,13 @@ final class _FakeAgent
 
   @override
   Stream<EditFileChangesRequest> get editChanges => _editChanges.stream;
+
+  @override
+  Stream<InteractionResolution> get resolutions => _resolutions.stream;
+
+  @override
+  Stream<InteractionDraftChange> get interactionDrafts =>
+      _interactionDrafts.stream;
 
   @override
   Future<List<Host>> hosts() async => [

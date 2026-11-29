@@ -935,6 +935,24 @@
   "@questionSubmit": {
     "description": "Кнопка отправки ответа агенту."
   },
+  "interactionDraftAuthor": "Печатает: {name}",
+  "@interactionDraftAuthor": {
+    "description": "Показывается на карточке, если её черновик ответа последним изменили на другом устройстве.",
+    "placeholders": {
+      "name": {
+        "type": "String",
+        "example": "iPhone"
+      }
+    }
+  },
+  "interactionDraftConflictTitle": "Черновик ответа изменён на другом устройстве",
+  "@interactionDraftConflictTitle": {
+    "description": "Заголовок баннера конфликта черновика ответа на карточке."
+  },
+  "interactionDraftConflictBody": "Ваш вариант не сохранён. Оставьте его или примите версию с другого устройства.",
+  "@interactionDraftConflictBody": {
+    "description": "Текст баннера конфликта черновика ответа на карточке."
+  },
   "runStatusRunning": "Выполняется",
   "@runStatusRunning": {
     "description": "Статус запуска: команда ещё выполняется."

@@ -15,6 +15,7 @@ class ChatState extends Equatable {
     this.questions = const [],
     this.editFileChanges = const [],
     this.draftConflict,
+    this.interactionDraftConflicts = const {},
     this.clientSessions = const [],
     this.otherSessions = const [],
     this.hosts = const [],
@@ -124,6 +125,12 @@ class ChatState extends Equatable {
 
   /// Конфликт черновика или правок, который ждёт решения пользователя.
   final DraftConflict? draftConflict;
+
+  /// Конфликты черновиков ответов на карточки, по id карточки.
+  ///
+  /// Композер и ответ на вопрос — разные черновики: конфликт одного не должен
+  /// блокировать другой, а пользователь решает их независимо.
+  final Map<String, InteractionDraftConflict> interactionDraftConflicts;
 
   /// Все клиентские сессии, включая текущую.
   ///
@@ -301,6 +308,7 @@ class ChatState extends Equatable {
     List<EditFileChangesRequest>? editFileChanges,
     DraftConflict? draftConflict,
     bool clearDraftConflict = false,
+    Map<String, InteractionDraftConflict>? interactionDraftConflicts,
     List<ClientSessionView>? clientSessions,
     List<ClientSessionView>? otherSessions,
     List<Host>? hosts,
@@ -361,6 +369,8 @@ class ChatState extends Equatable {
     draftConflict: clearDraftConflict
         ? null
         : (draftConflict ?? this.draftConflict),
+    interactionDraftConflicts:
+        interactionDraftConflicts ?? this.interactionDraftConflicts,
     clientSessions: clientSessions ?? this.clientSessions,
     otherSessions: otherSessions ?? this.otherSessions,
     hosts: hosts ?? this.hosts,
@@ -430,6 +440,7 @@ class ChatState extends Equatable {
     editFileChanges,
     capabilities,
     draftConflict,
+    interactionDraftConflicts,
     clientSessions,
     otherSessions,
     hosts,

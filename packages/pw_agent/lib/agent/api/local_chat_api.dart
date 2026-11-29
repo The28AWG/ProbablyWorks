@@ -118,6 +118,11 @@ class LocalChatApi
 
   Stream<ApprovalRequest> get approvals => _hub.broker.approvalRequests;
 
+  /// Черновики ответов на карточки: локальные экраны синхронизируются через
+  /// тот же поток, что и удалённые.
+  Stream<InteractionDraftChange> get interactionDrafts =>
+      _hub.broker.draftChanges;
+
   Stream<UserQuestion> get questions => _hub.broker.questions;
 
   Stream<EditFileChangesRequest> get editChanges =>
@@ -807,6 +812,63 @@ final class _LocalInteractions implements InteractionsStore {
   Stream<InteractionResolution> get resolutions => _broker.resolutions;
 
   @override
+  Stream<InteractionDraftChange> get interactionDrafts => _broker.draftChanges;
+
+  @override
+  Future<InteractionDraft> saveQuestionDraft(
+    String questionId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) async => _savedDraft(
+    _broker.saveQuestionDraft(
+      questionId,
+      text,
+      expectedRevision: expectedRevision,
+      author: author,
+    ),
+    missingCode: 'question_not_found',
+    missingMessage: 'question $questionId is already answered',
+  );
+
+  @override
+  Future<InteractionDraft> saveApprovalDraft(
+    String requestId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) async => _savedDraft(
+    _broker.saveApprovalDraft(
+      requestId,
+      text,
+      expectedRevision: expectedRevision,
+      author: author,
+    ),
+    missingCode: 'approval_not_found',
+    missingMessage: 'approval $requestId is already resolved',
+  );
+
+  /// Переводит доменный результат в тот же тип ошибки, что и удалённый
+  /// клиент, чтобы экран не разбирал два разных протокола.
+  InteractionDraft _savedDraft(
+    InteractionDraftSaveResult result, {
+    required String missingCode,
+    required String missingMessage,
+  }) => switch (result) {
+    InteractionDraftSaved(:final draft) => draft,
+    InteractionDraftStale() => throw const AgentApiException(
+      409,
+      'draft_conflict',
+      'draft revision changed',
+    ),
+    InteractionDraftMissing() => throw AgentApiException(
+      404,
+      missingCode,
+      missingMessage,
+    ),
+  };
+
+  @override
   List<ApprovalRequest> pendingApprovals(String chatId) =>
       _broker.pendingApprovals(chatId);
 
@@ -817,6 +879,10 @@ final class _LocalInteractions implements InteractionsStore {
   @override
   List<EditFileChangesRequest> pendingEditFileChanges(String chatId) =>
       _broker.pendingEditFileChanges(chatId);
+
+  @override
+  // Брокер — источник истины в этом процессе: перечитывать нечего.
+  Future<void> refresh(String chatId) => Future<void>.value();
 
   @override
   Future<void> resolveApproval(String requestId, ApprovalDecision decision) {

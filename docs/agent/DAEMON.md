@@ -126,7 +126,9 @@ GET    /api/v1/chats/{id}/events     Server-Sent Events по чату
 тот же идентификатор в разных чатах обозначает разные действия.
 
 PUT    /api/v1/approvals/{id}/decision         {"action": "allowOnce|allowTurn|allowChat|deny"}
+PUT    /api/v1/approvals/{id}/draft            {"text": "...", "expectedRevision": 1}
 PUT    /api/v1/questions/{id}/answer           {"answer": "..."}
+PUT    /api/v1/questions/{id}/draft            {"text": "...", "expectedRevision": 1}
 PUT    /api/v1/edit-file-changes/{id}/decision {"choice": "rollbackAndContinue|continueWithoutRollback|cancel"}
 
 GET    /api/v1/push
@@ -405,6 +407,7 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   получают `409 chat_handed_off`. Это и маршруты `/chats/**` (сообщения,
   черновик, правки, очередь, метаданные, ход), и решения по карточкам
   (`PUT /approvals/{id}/decision`, `/questions/{id}/answer`,
+  `/approvals/{id}/draft`, `/questions/{id}/draft`,
   `/edit-file-changes/{id}/decision`): чат берётся из живой карточки, а не из
   тела запроса. Исключение — отказ подтверждения: остановить опасное действие
   можно с любого экрана. Чтение, `PUT /chats/{id}/read` и присутствие остаются
@@ -499,7 +502,17 @@ llama.cpp принимаются только тем же `SecretStore`, что 
 `internal_error`, детали остаются в журнале приложения.
 
 `GET /chats/{id}` отдаёт чат, сообщения, запуски инструментов и текущие
-карточки (`approvals`, `questions`, `editFileChanges`). `PUT /chats/{id}/presence`
+карточки (`approvals`, `questions`, `editFileChanges`). У вопроса и
+подтверждения есть `answerDraft` (`text`, `revision`, `authorName`,
+`authorClientId`, `own`, `updatedAt`): это общий черновик ответа или причины
+отказа. `PUT /questions/{id}/draft` и `PUT /approvals/{id}/draft` принимают
+`text` и необязательный `expectedRevision`; `text` обязателен и должен быть
+строкой, иначе ответ — `400 bad_draft`, а не молчаливая очистка общего
+черновика. Устаревшая ревизия получает `409 draft_conflict`, закрытая
+карточка — `404 question_not_found` или `approval_not_found`. Ответ содержит
+новую версию в `draft`. `own` вычисляется для каждого соединения: подпись
+«печатает …» показывается только там, где текст пришёл с другого устройства.
+`PUT /chats/{id}/presence`
 идемпотентно регистрирует карточки после перезапуска — как открытие чата в GUI.
 `DELETE /chats/{id}/turn` останавливает текущий ход; повторный вызов безопасен.
 
@@ -583,8 +596,9 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `reasoningDelta`, `turnSnapshot`, `runChanged`, `queueChanged`, `failure`,
 `trustNeeded`, `usage`, `stateChanged`, `chatChanged`, `chatDeleted`,
 `chatReadChanged`, `stateAreaChanged`, `draftChanged`, `approval`,
-`approvalResolved`, `question`,
-`questionResolved`, `editFileChanges`, `editFileChangesResolved`,
+`approvalResolved`, `approvalDraftChanged`, `question`,
+`questionResolved`, `questionDraftChanged`, `editFileChanges`,
+`editFileChangesResolved`,
 `chatStatusChanged`, `clientSessionsChanged`, `handoffRequested`,
 `handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
 `attentionDue`, `notificationDigestDue`, `modelRuntime`. `modelRuntime` —
@@ -646,7 +660,12 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `approvalResolved`, `questionResolved` и `editFileChangesResolved` убирают
 закрытые карточки у остальных клиентов. `draftChanged` сообщает, что черновик
 чата изменил другой клиент; поле ввода обновляется по `draftRevision`, а
-правки сообщений — по `messageEditsRevision`.
+правки сообщений — по `messageEditsRevision`. `questionDraftChanged` и
+`approvalDraftChanged` несут `chatId`, id карточки и новый `draft`; они
+приходят подписчикам открытого чата, как тяжёлые события. Запоздавшее
+событие отбрасывается по `draft.revision`. Если пользователь в этот момент
+печатает, текст не затирается: клиент показывает выбор между своей и
+серверной версией.
 
 `PATCH /chats/{id}` принимает `expectedRevision`. При несовпадении сервер
 возвращает `409 chat_conflict`; клиент перечитывает чат и повторяет только

@@ -719,6 +719,52 @@ void main() {
     expect(pause['revision'], 3);
   });
 
+  test('streams an answer draft change over SSE', () async {
+    final request = await client.getUrl(
+      Uri.parse('$base/api/v1/events?chatId=c1'),
+    );
+    request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+    final response = await request.close();
+    final lines = StreamIterator(
+      response
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .timeout(const Duration(seconds: 3)),
+    );
+    expect(await lines.moveNext(), isTrue);
+    expect(lines.current, ': connected');
+
+    backend.emitInteractionDraft(
+      const InteractionDraftChange(
+        kind: InteractionDraftKind.question,
+        cardId: 'q1',
+        chatId: 'c1',
+        draft: InteractionDraft(
+          text: 'draft from the phone',
+          revision: 2,
+          authorDeviceName: 'iPhone',
+        ),
+      ),
+    );
+
+    String? event;
+    String? data;
+    while (await lines.moveNext()) {
+      if (lines.current.startsWith('event:')) event = lines.current;
+      if (lines.current.startsWith('data:')) data = lines.current;
+      if (event != null && data != null) break;
+    }
+    await lines.cancel();
+    expect(event, 'event: questionDraftChanged');
+    final json = jsonDecode(data!.replaceFirst('data: ', '')) as Map;
+    expect(json['chatId'], 'c1');
+    expect(json['questionId'], 'q1');
+    final draft = json['draft'] as Map;
+    expect(draft['text'], 'draft from the phone');
+    expect(draft['revision'], 2);
+    expect(draft['authorName'], 'iPhone');
+  });
+
   test('streams the pause digest over SSE', () async {
     final request = await client.getUrl(Uri.parse('$base/api/v1/events'));
     request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
@@ -2727,6 +2773,105 @@ void main() {
       expect(conflict, HttpStatus.conflict);
     });
 
+    test('saves an answer draft for an open card', () async {
+      final interactions = _BrokerInteractions(InteractionBroker());
+      interactions.broker.askUser('c1', 'q1', 'continue?');
+      final cardServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        requireSession: false,
+        chat: _InteractionChatApi(interactions),
+      );
+      final port = await cardServer.start();
+      addTearDown(cardServer.stop);
+      final base = 'http://127.0.0.1:$port';
+
+      final (status, body) = await _request(
+        client,
+        base,
+        'PUT',
+        '/api/v1/questions/q1/draft',
+        token: _token,
+        body: {'text': 'first', 'expectedRevision': 0},
+      );
+      expect(status, HttpStatus.ok);
+      final draft = (jsonDecode(body) as Map)['draft'] as Map;
+      expect(draft['text'], 'first');
+      expect(draft['revision'], 1);
+
+      final (conflict, _) = await _request(
+        client,
+        base,
+        'PUT',
+        '/api/v1/questions/q1/draft',
+        token: _token,
+        body: {'text': 'stale', 'expectedRevision': 0},
+      );
+      expect(conflict, HttpStatus.conflict);
+
+      // Тело без строкового текста не должно очищать общий черновик.
+      final (bad, _) = await _request(
+        client,
+        base,
+        'PUT',
+        '/api/v1/questions/q1/draft',
+        token: _token,
+        body: {'expectedRevision': 1},
+      );
+      expect(bad, HttpStatus.badRequest);
+      expect(
+        interactions.broker.pendingQuestion('q1')?.answerDraft.text,
+        'first',
+      );
+
+      final (missing, _) = await _request(
+        client,
+        base,
+        'PUT',
+        '/api/v1/questions/closed/draft',
+        token: _token,
+        body: {'text': 'too late'},
+      );
+      expect(missing, HttpStatus.notFound);
+    });
+
+    test('saves a deny reason for an approval card', () async {
+      final interactions = _BrokerInteractions(InteractionBroker());
+      interactions.broker.requestApproval(
+        const ApprovalRequest(
+          id: 'a1',
+          chatId: 'c1',
+          toolName: 'run_command',
+          summary: 'ls',
+          reason: 'ask',
+        ),
+      );
+      final cardServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        requireSession: false,
+        chat: _InteractionChatApi(interactions),
+      );
+      final port = await cardServer.start();
+      addTearDown(cardServer.stop);
+      final base = 'http://127.0.0.1:$port';
+
+      final (status, body) = await _request(
+        client,
+        base,
+        'PUT',
+        '/api/v1/approvals/a1/draft',
+        token: _token,
+        body: {'text': 'not now'},
+      );
+      expect(status, HttpStatus.ok);
+      final draft = (jsonDecode(body) as Map)['draft'] as Map;
+      expect(draft['text'], 'not now');
+      expect(draft['revision'], 1);
+    });
+
     test('saves message edits', () async {
       final (status, body) = await _request(
         client,
@@ -3376,6 +3521,84 @@ void main() {
       expect(approval!.containsKey('diff'), isFalse);
       expect(approval['summary'], 'sse.txt');
     });
+
+    test(
+      'an attention snapshot marks the own draft for this session',
+      () async {
+        final request = await client.getUrl(
+          Uri.parse('$sessionBase/api/v1/events'),
+        );
+        request.headers
+          ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+          ..set('x-client-session', sessionId);
+        final response = await request.close();
+        final lines = StreamIterator(
+          response
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .timeout(const Duration(seconds: 3)),
+        );
+        expect(await lines.moveNext(), isTrue);
+
+        backend.emitAttention(
+          AttentionSnapshot(
+            revision: 5,
+            items: [
+              ChatAttention(
+                chatId: 'c1',
+                hostId: 'local',
+                title: 'Test chat',
+                reasons: const {ChatAttentionReason.question},
+                approvals: const [],
+                questions: [
+                  UserQuestion(
+                    id: 'q-own',
+                    chatId: 'c1',
+                    text: 'continue?',
+                    answerDraft: InteractionDraft(
+                      text: 'started here',
+                      revision: 1,
+                      authorDeviceName: 'Desktop',
+                      authorSessionId: sessionId,
+                    ),
+                  ),
+                ],
+                editFileChanges: const [],
+                unreadCount: 0,
+                lastReadSeq: 0,
+                lastMessageSeq: 0,
+                running: false,
+                updatedAt: DateTime.utc(2026, 11, 24, 12),
+              ),
+            ],
+          ),
+        );
+
+        String? event;
+        Map<String, dynamic>? draft;
+        while (await lines.moveNext()) {
+          if (lines.current.startsWith('event:')) {
+            event = lines.current;
+            continue;
+          }
+          if (!lines.current.startsWith('data:')) continue;
+          final data =
+              jsonDecode(lines.current.replaceFirst('data:', '').trim()) as Map;
+          if (event != 'event: chatStatusChanged') continue;
+          final question =
+              (((data['items'] as List).single as Map)['questions'] as List)
+                      .single
+                  as Map;
+          draft = Map<String, dynamic>.from(question['answerDraft'] as Map);
+          break;
+        }
+        await lines.cancel();
+        expect(draft, isNotNull);
+        expect(draft!['own'], isTrue);
+        // Внутренний ключ представления наружу не отдаётся.
+        expect(draft, isNot(contains('authorSessionId')));
+      },
+    );
 
     test('device snapshot uses the freshest session manifest', () async {
       final (firstStatus, _) = await _request(
@@ -6341,6 +6564,8 @@ final class _FakeBackend
   final _questions = StreamController<UserQuestion>.broadcast();
   final _editChanges = StreamController<EditFileChangesRequest>.broadcast();
   final _resolutions = StreamController<InteractionResolution>.broadcast();
+  final _interactionDrafts =
+      StreamController<InteractionDraftChange>.broadcast();
   final _attention = StreamController<AttentionSnapshot>.broadcast();
   final _attentionDue = StreamController<String>.broadcast();
   final _pauseDigest = StreamController<AttentionDigest>.broadcast();
@@ -6422,6 +6647,7 @@ final class _FakeBackend
     await _questions.close();
     await _editChanges.close();
     await _resolutions.close();
+    await _interactionDrafts.close();
     await _attention.close();
     await _attentionDue.close();
     await _pauseDigest.close();
@@ -6475,6 +6701,9 @@ final class _FakeBackend
   Stream<AttentionDigest> get pauseDigestDue => _pauseDigest.stream;
 
   void emitPauseDigest(AttentionDigest digest) => _pauseDigest.add(digest);
+
+  void emitInteractionDraft(InteractionDraftChange change) =>
+      _interactionDrafts.add(change);
 
   /// Публикует снимок входящих так же, как это делает живой сервис.
   void emitAttention(AttentionSnapshot snapshot) {
@@ -6777,6 +7006,10 @@ final class _FakeBackend
 
   @override
   Stream<InteractionResolution> get resolutions => _resolutions.stream;
+
+  @override
+  Stream<InteractionDraftChange> get interactionDrafts =>
+      _interactionDrafts.stream;
 }
 
 final class _FakeSecurityAudit implements SecurityAuditApi {
@@ -6904,6 +7137,79 @@ final class _FakePush implements PushApi {
     }
     tested = true;
   }
+}
+
+/// ChatApi с живым брокером: маршруты черновиков карточек не требуют
+/// остальных возможностей чата.
+final class _InteractionChatApi implements ChatApi {
+  _InteractionChatApi(this.broker);
+
+  @override
+  final InteractionsStore broker;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('ChatApi is used only for card draft routes');
+}
+
+/// Минимальный адаптер брокера для HTTP-теста.
+final class _BrokerInteractions implements InteractionsStore {
+  _BrokerInteractions(this.broker);
+
+  final InteractionBroker broker;
+
+  @override
+  Future<InteractionDraft> saveQuestionDraft(
+    String questionId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) async => _saved(
+    broker.saveQuestionDraft(
+      questionId,
+      text,
+      expectedRevision: expectedRevision,
+      author: author,
+    ),
+    missingCode: 'question_not_found',
+  );
+
+  @override
+  Future<InteractionDraft> saveApprovalDraft(
+    String requestId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  }) async => _saved(
+    broker.saveApprovalDraft(
+      requestId,
+      text,
+      expectedRevision: expectedRevision,
+      author: author,
+    ),
+    missingCode: 'approval_not_found',
+  );
+
+  InteractionDraft _saved(
+    InteractionDraftSaveResult result, {
+    required String missingCode,
+  }) => switch (result) {
+    InteractionDraftSaved(:final draft) => draft,
+    InteractionDraftStale() => throw const AgentApiException(
+      409,
+      'draft_conflict',
+      'draft revision changed',
+    ),
+    InteractionDraftMissing() => throw AgentApiException(
+      404,
+      missingCode,
+      'card is already closed',
+    ),
+  };
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('only card draft methods are used');
 }
 
 final class _FakeDraftChatApi implements ChatApi {

@@ -192,9 +192,41 @@ abstract interface class InteractionsStore {
   Stream<UserQuestion> get questions;
   Stream<EditFileChangesRequest> get editFileChangesRequests;
   Stream<InteractionResolution> get resolutions;
+
+  /// Черновики ответов на карточки: текст изменился на другом устройстве.
+  Stream<InteractionDraftChange> get interactionDrafts;
+
   List<ApprovalRequest> pendingApprovals(String chatId);
   List<UserQuestion> pendingQuestions(String chatId);
   List<EditFileChangesRequest> pendingEditFileChanges(String chatId);
+
+  /// Перечитывает карточки чата с сервера.
+  ///
+  /// Нужно после конфликта черновика: снимок по SSE мог ещё не дойти, а
+  /// пользователю надо показать актуальную версию. Локальный backend уже
+  /// держит истину в памяти и ничего не делает.
+  Future<void> refresh(String chatId);
+
+  /// Сохраняет черновик ответа на вопрос.
+  ///
+  /// Возвращает новую версию либо бросает `AgentApiException` с кодом
+  /// `draft_conflict` при устаревшей ревизии и `question_not_found`, если
+  /// карточку уже закрыли. Ошибки не глотаются: экран должен показать
+  /// конфликт, а не делать вид, что текст сохранён.
+  Future<InteractionDraft> saveQuestionDraft(
+    String questionId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  });
+
+  /// Сохраняет черновик причины отказа. Правила те же, что у вопроса.
+  Future<InteractionDraft> saveApprovalDraft(
+    String requestId,
+    String text, {
+    int? expectedRevision,
+    InteractionDraftAuthor author = InteractionDraftAuthor.none,
+  });
 
   /// Записывает решение по карточке.
   ///
