@@ -446,6 +446,60 @@
   "@composerAttach": {
     "description": "Tooltip of the button that attaches a file to the message."
   },
+  "composerCompanion": "Add from phone",
+  "@composerCompanion": {
+    "description": "Menu item that opens a QR code for uploading a photo, file or dictation from a phone."
+  },
+  "companionTitle": "Add from phone",
+  "@companionTitle": {
+    "description": "Title of the dialog with a QR code for phone upload."
+  },
+  "companionHint": "Scan the code with your phone. Photos, files and dictated text will appear in this draft.",
+  "@companionHint": {
+    "description": "Instructions in the phone upload dialog."
+  },
+  "companionCode": "Code",
+  "@companionCode": {
+    "description": "Label of the short code that the phone shows for visual comparison."
+  },
+  "companionCodeHint": "The phone shows the same code. If it differs, do not upload anything.",
+  "@companionCodeHint": {
+    "description": "Security hint about comparing the short code on two screens."
+  },
+  "companionExpires": "Link expires in {time}",
+  "@companionExpires": {
+    "description": "Countdown of the phone upload link.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "companionUnsupported": "This agent cannot be reached from a phone.",
+  "@companionUnsupported": {
+    "description": "Shown when the connected backend has no phone upload route, for example the embedded agent."
+  },
+  "companionFailed": "Could not open the phone upload link.",
+  "@companionFailed": {
+    "description": "Shown when creating the phone upload grant fails."
+  },
+  "companionReachability": "The phone must reach this address: {url}",
+  "@companionReachability": {
+    "description": "Hint with the base address that the phone will open.",
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "companionLoopbackWarning": "This address works only on this computer. To use a phone, start the agent on a reachable address or set --companion-url.",
+  "@companionLoopbackWarning": {
+    "description": "Warning shown when the phone upload link points to this computer only."
+  },
+  "companionClose": "Done",
+  "@companionClose": {
+    "description": "Button that closes the phone upload dialog."
+  },
   "mentionEmpty": "No files found",
   "@mentionEmpty": {
     "description": "Empty state of the @-mention file list."

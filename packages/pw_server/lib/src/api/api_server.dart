@@ -23,6 +23,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -55,7 +56,9 @@ import 'package:pw_server/src/api/api_rate_limiter.dart';
 import 'package:pw_server/src/api/api_token.dart';
 import 'package:pw_server/src/api/client_handoff.dart';
 import 'package:pw_server/src/api/client_session.dart';
+import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/api/device_pairing.dart';
+import 'package:pw_server/src/web/companion_page.dart';
 import 'package:pw_server/src/web/static_web.dart';
 
 /// Локальный HTTP API поверх агента.
@@ -87,6 +90,9 @@ final class ApiServer {
     ApiRateLimiter? rateLimiter,
     ClientSessionRegistry? clientSessions,
     ClientHandoffRegistry? handoffs,
+    CompanionUploadRegistry? companionUploads,
+    CompanionUploadStore? companionUploadStore,
+    this.companionBaseUrl,
     this.clientDevices,
     this.devicePush,
     this.devicePushApi,
@@ -100,6 +106,8 @@ final class ApiServer {
        _rateLimiter = rateLimiter ?? ApiRateLimiter(),
        _clientSessions = clientSessions ?? ClientSessionRegistry(),
        _handoffs = handoffs ?? ClientHandoffRegistry(),
+       _companionUploads = companionUploads ?? CompanionUploadRegistry(),
+       _companionStore = companionUploadStore ?? MemoryCompanionUploadStore(),
        _pairing = pairing ?? DevicePairingService(),
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
        assert(maxConcurrentRequests > 0),
@@ -132,6 +140,23 @@ final class ApiServer {
         );
       }
     };
+    // Истёкшее или вытесненное окно загрузки больше не примет файл. Рабочий
+    // экран убирает диалог с QR, чтобы пользователь не фотографировал в
+    // мёртвую ссылку.
+    _companionUploads.onExpired = (expired) {
+      for (final window in expired) {
+        _emitCompanionEvent(
+          name: 'companionGrantClosed',
+          chatId: window.chatId,
+          targetSessionId: window.createdBySessionId,
+          data: {
+            'grantId': window.id,
+            'chatId': window.chatId,
+            'reason': 'expired',
+          },
+        );
+      }
+    };
     // Сессия исчезает раньше следующего снимка: сохраняем её последнюю
     // активность в реестре устройств, иначе офлайн-устройство показывало бы
     // время рукопожатия вместо последнего запроса.
@@ -152,6 +177,20 @@ final class ApiServer {
       // подтверждения от закрытого экрана.
       final cleanup = _handoffs.cleanupSession(session.id);
       _emitHandoffCleanup(cleanup, reason: 'session_gone');
+      // Окно загрузки принадлежит рабочему экрану: после его закрытия QR не
+      // должен продолжать писать в черновик.
+      for (final window in _companionUploads.cleanupSession(session.id)) {
+        _emitCompanionEvent(
+          name: 'companionGrantClosed',
+          chatId: window.chatId,
+          targetSessionId: window.createdBySessionId,
+          data: {
+            'grantId': window.id,
+            'chatId': window.chatId,
+            'reason': 'session_gone',
+          },
+        );
+      }
     };
     // Одна подписка на весь сервер: иначе каждая SSE-подписка добавляла бы
     // своё событие в общий _stateEvents и N клиентов получали бы N^2 копий.
@@ -214,6 +253,12 @@ final class ApiServer {
   /// Ограничение не даёт одному запросу прочитать сотни чатов и раздуть
   /// событие. Десятка хватает для реального контекста работы.
   static const _maxWorkspaceChats = 12;
+
+  /// Сколько символов надиктованного текста принимает одно окно.
+  ///
+  /// Ограничение защищает черновик и контекст модели от случайно включённой
+  /// длинной диктовки. Двадцать тысяч символов — это несколько страниц.
+  static const _companionMaxTextChars = 20000;
 
   /// Версия протокола клиентских сессий. Одна на рукопожатие и проверку
   /// демона, чтобы клиент и сервер не разошлись в допущении.
@@ -315,6 +360,19 @@ final class ApiServer {
 
   /// Реестр handoff-записей. Живёт в памяти вместе с сессиями.
   final ClientHandoffRegistry _handoffs;
+
+  /// Короткоживущие окна «Добавить с телефона».
+  final CompanionUploadRegistry _companionUploads;
+
+  /// Содержимое, загруженное с телефона. На него ссылаются черновики.
+  final CompanionUploadStore _companionStore;
+
+  /// Внешний адрес сервера для QR.
+  ///
+  /// `null` — клиент строит ссылку из своего base URL. Явное значение нужно,
+  /// когда демон за SSH-туннелем или обратным прокси: локальный адрес
+  /// `127.0.0.1` телефону недоступен.
+  final String? companionBaseUrl;
   late final StreamSubscription<void> _sessionChangesSub;
   late final StreamSubscription<SharedResource>? _domainChangesSub;
   StreamSubscription<void>? _settingsChangesSub;
@@ -384,6 +442,8 @@ final class ApiServer {
     _pendingChatChanges.clear();
     _clientSessions.dispose();
     _handoffs.dispose();
+    _companionUploads.dispose();
+    _companionStore.dispose();
     await _stateEvents.close();
     await _server?.close(force: true);
     _server = null;
@@ -407,8 +467,12 @@ final class ApiServer {
       }
 
       // Статика публичная и не должна расходовать API rate limit или слоты
-      // одновременных запросов. API-пути остаются ниже, под токеном.
-      if (web case final staticWeb? when !_isApiPath(request.uri.path)) {
+      // одновременных запросов. API-пути остаются ниже, под токеном. Страница
+      // компаньона тоже публичная, но обслуживается ниже под rate limit:
+      // она принимает секрет окна, а не Bearer-токен.
+      if (web case final staticWeb?
+          when !_isApiPath(request.uri.path) &&
+              !_isCompanionPagePath(request.uri.path)) {
         audit = false;
         await staticWeb.serve(request, response);
         return;
@@ -439,6 +503,14 @@ final class ApiServer {
         return;
       }
 
+      // Лёгкая страница для телефона. Bearer-токен не нужен: ссылка несёт
+      // узкое одноразовое окно, а секрет лежит во фрагменте URL.
+      if (request.method == 'GET' && _isCompanionPagePath(request.uri.path)) {
+        audit = false;
+        _serveCompanionPage(request, response);
+        return;
+      }
+
       if (_activeRequests >= maxConcurrentRequests) {
         errorCode = 'server_busy';
         _error(
@@ -458,7 +530,8 @@ final class ApiServer {
         if (header != null && header.startsWith('Bearer ')) {
           token = ApiAccessLog.fingerprint(header.replaceFirst('Bearer ', ''));
         }
-        if (!_authorized(request)) {
+        final companionRequest = _isCompanionApiPath(request.uri.path);
+        if (!companionRequest && !_authorized(request)) {
           auth = header == null ? 'missing' : 'invalid';
           errorCode = 'unauthorized';
           response.headers.set(
@@ -474,8 +547,9 @@ final class ApiServer {
           );
           return;
         }
+        if (companionRequest) auth = 'companion';
         final sessionHeader = request.headers.value(_clientSessionHeader);
-        if (!_sessionExempt(request)) {
+        if (!companionRequest && !_sessionExempt(request)) {
           if (sessionHeader == null || sessionHeader.isEmpty) {
             if (requireSession) {
               errorCode = 'session_required';
@@ -640,6 +714,34 @@ final class ApiServer {
   /// случайно оказался в web-каталоге.
   static bool _isApiPath(String path) =>
       path == '/api' || path.startsWith('/api/');
+
+  /// Лёгкая страница «Добавить с телефона».
+  static bool _isCompanionPagePath(String path) =>
+      path == '/companion' || path == '/companion/';
+
+  /// Публичные маршруты страницы компаньона.
+  ///
+  /// Только они обходятся без Bearer-токена. Неизвестный путь под тем же
+  /// префиксом остаётся обычным API-маршрутом и требует токен.
+  static bool _isCompanionApiPath(String path) =>
+      path == '/api/v1/companion/claim' ||
+      path == '/api/v1/companion/upload' ||
+      path == '/api/v1/companion/text' ||
+      path == '/api/v1/companion/complete';
+
+  /// Отдаёт страницу компаньона без кеширования.
+  void _serveCompanionPage(HttpRequest request, HttpResponse response) {
+    final language = request.headers.value(HttpHeaders.acceptLanguageHeader);
+    final russian = language != null && language.toLowerCase().startsWith('ru');
+    response
+      ..statusCode = HttpStatus.ok
+      ..headers.contentType = ContentType.html
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+      ..headers.set('referrer-policy', 'no-referrer')
+      ..headers.set('x-content-type-options', 'nosniff')
+      ..headers.set('x-frame-options', 'DENY')
+      ..write(CompanionPage.render(russian: russian));
+  }
 
   static String? _clientHeader(HttpRequest request, String name) {
     final value = request.headers.value(name);
@@ -1095,6 +1197,8 @@ final class ApiServer {
         }
       case 'client':
         return _routeClient(request, rest);
+      case 'companion':
+        return _routeCompanion(request, rest);
       case 'search':
         if (rest.isEmpty && request.method == 'GET') return _search(request);
       case 'chats':
@@ -1268,6 +1372,18 @@ final class ApiServer {
         request.method == 'DELETE') {
       return _cancelHandoff(request, rest[1]);
     }
+    if (rest.length == 2 &&
+        rest.first == 'companion' &&
+        rest[1] == 'grants' &&
+        request.method == 'POST') {
+      return _startCompanionGrant(request);
+    }
+    if (rest.length == 3 &&
+        rest.first == 'companion' &&
+        rest[1] == 'grants' &&
+        request.method == 'DELETE') {
+      return _revokeCompanionGrant(request, rest[2]);
+    }
     throw const AgentApiException(
       HttpStatus.notFound,
       'not_found',
@@ -1405,6 +1521,8 @@ final class ApiServer {
       'supportsHandoff': true,
       // Новый сервер умеет переносить рабочую область, а не один чат.
       'supportsWorkspace': true,
+      // Новый сервер умеет открыть окно «Добавить с телефона».
+      'supportsCompanionUpload': true,
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
       'supportsSideChats': _supportsSideChats,
@@ -1617,6 +1735,7 @@ final class ApiServer {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsCompanionUpload': true,
       'supportsSideChats': _supportsSideChats,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
@@ -1652,6 +1771,7 @@ final class ApiServer {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsCompanionUpload': true,
       'supportsSideChats': _supportsSideChats,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
@@ -2011,6 +2131,542 @@ final class ApiServer {
       'trustRevision': _trustRevision,
       'recoveryKeySet': _recoveryKeySet,
     });
+  }
+
+  /// Открывает окно «Добавить с телефона» для черновика чата.
+  ///
+  /// Секрет и короткий код возвращаются один раз: в реестре лежит только хеш.
+  /// Телефон получает узкое разрешение дополнить один черновик, а не доступ к
+  /// API. Поэтому окно не заменяет ни Bearer-токен, ни сопряжение устройства.
+  Future<void> _startCompanionGrant(HttpRequest request) async {
+    final session = _requireHandoffSession(request);
+    final body = await _body(request);
+    final chatId = _string(body, 'chatId');
+    _requireChatOwner(request, chatId);
+    final chat = await _backend.chat(chatId);
+    if (chat == null) {
+      throw AgentApiException(
+        HttpStatus.notFound,
+        'chat_not_found',
+        'chat $chatId not found',
+      );
+    }
+    final allowText = body['allowText'] != false;
+    final allowAttachments = body['allowAttachments'] != false;
+    if (!allowText && !allowAttachments) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'empty_companion_scope',
+        'the upload link must allow text or attachments',
+      );
+    }
+    final limits = await _chatApi?.limits() ?? AppLimits.defaults;
+    final started = _companionUploads.start(
+      chatId: chatId,
+      chatTitle: chat.title,
+      sessionId: session.id,
+      maxBytes: limits.attachmentMaxBytes,
+      maxAttachments: limits.attachmentsPerMessage,
+      allowText: allowText,
+      allowAttachments: allowAttachments,
+      initialAttachments: chat.draft.attachments.length,
+    );
+    final window = started.window;
+    // Старые загрузки не должны занимать диск вечно: окно — естественная
+    // точка, где о них вспомнили.
+    _companionStore.sweep();
+    _json(request.response, HttpStatus.ok, {
+      ..._companionJson(window),
+      'secret': started.secret,
+      'path': '/companion',
+      'baseUrl': companionBaseUrl,
+    });
+  }
+
+  /// Закрывает окно загрузки. Идемпотентно: уже истёкшее окно не ошибка.
+  Future<void> _revokeCompanionGrant(HttpRequest request, String id) {
+    final session = _requireHandoffSession(request);
+    final window = _companionUploads.revoke(id, session.id);
+    if (window != null) {
+      _emitCompanionEvent(
+        name: 'companionGrantClosed',
+        chatId: window.chatId,
+        targetSessionId: window.createdBySessionId,
+        data: {
+          'grantId': window.id,
+          'chatId': window.chatId,
+          'reason': 'revoked',
+        },
+      );
+    }
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Публичные маршруты страницы компаньона.
+  Future<void> _routeCompanion(HttpRequest request, List<String> rest) async {
+    if (rest.length != 1 || request.method != 'POST') {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'not_found',
+        'unknown companion endpoint',
+      );
+    }
+    switch (rest.first) {
+      case 'claim':
+        return _claimCompanionGrant(request);
+      case 'upload':
+        return _companionUpload(request);
+      case 'text':
+        return _companionText(request);
+      case 'complete':
+        return _companionComplete(request);
+    }
+    throw const AgentApiException(
+      HttpStatus.notFound,
+      'not_found',
+      'unknown companion endpoint',
+    );
+  }
+
+  /// Проверяет секрет из QR и отдаёт параметры окна странице телефона.
+  Future<void> _claimCompanionGrant(HttpRequest request) async {
+    final body = await _body(request);
+    final secret = body['secret'];
+    if (secret is! String || secret.trim().isEmpty) {
+      throw _invalidCompanionGrant();
+    }
+    final window = _companionUploads.find(secret);
+    if (window == null) throw _invalidCompanionGrant();
+    _json(request.response, HttpStatus.ok, _companionJson(window));
+  }
+
+  /// Принимает файл с телефона и дописывает его во вложения черновика.
+  Future<void> _companionUpload(HttpRequest request) async {
+    final window = _requireCompanionWindow(request);
+    if (!window.allowAttachments) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'companion_attachments_disabled',
+        'this link does not allow attachments',
+      );
+    }
+    final body = await _body(request);
+    final clientUploadId = _optionalString(body, 'clientUploadId') ?? '';
+    final previous = window.recentUploads[clientUploadId];
+    if (previous != null) {
+      final chat = await _requireChatApi().chatStore.chat(window.chatId);
+      _json(request.response, HttpStatus.ok, {
+        'ok': true,
+        'duplicate': true,
+        'attachmentId': previous,
+        'revision': chat?.draftRevision,
+        'attachmentsLeft': window.attachmentsLeft,
+      });
+      return;
+    }
+    if (window.attachmentsLeft <= 0) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'companion_limit_reached',
+        'no more attachments can be added to this draft',
+      );
+    }
+    final rawName = body['name'];
+    final name = rawName is String
+        ? _safeCompanionName(rawName)
+        : 'attachment-${window.attachmentsUsed + 1}';
+    final rawBytes = body['bytes'];
+    if (rawBytes is! String || rawBytes.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_attachment',
+        'bytes must be a non-empty base64 string',
+      );
+    }
+    Uint8List? decoded;
+    try {
+      decoded = Uint8List.fromList(base64Decode(rawBytes));
+    } on FormatException {
+      decoded = null;
+    }
+    if (decoded == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_attachment',
+        'bytes must be valid base64',
+      );
+    }
+    final bytes = decoded;
+    if (bytes.length > window.maxBytes) {
+      throw AgentApiException(
+        HttpStatus.requestEntityTooLarge,
+        'attachment_too_large',
+        'file must not be larger than ${window.maxBytes} bytes',
+      );
+    }
+    final classified = classifyAttachmentBytes(name, bytes);
+    final rawMime = body['mimeType'];
+    final mime = rawMime is String && rawMime.isNotEmpty ? rawMime : null;
+    final attachmentRef =
+        classified.ref ??
+        (mime != null && binaryMimeTypes.containsValue(mime)
+            ? AttachmentRef(
+                name: name,
+                mode: AttachmentMode.file,
+                mimeType: mime,
+                sizeBytes: bytes.length,
+              )
+            : null);
+    if (attachmentRef == null) {
+      throw const AgentApiException(
+        HttpStatus.unsupportedMediaType,
+        'attachment_unsupported',
+        'this file type is not supported',
+      );
+    }
+    final attachmentId = await _companionStore.put(bytes);
+    final attachment = AttachmentRef(
+      id: attachmentId,
+      name: attachmentRef.name,
+      mode: attachmentRef.mode,
+      mimeType: attachmentRef.mimeType,
+      sizeBytes: bytes.length,
+    );
+    try {
+      final mutation = await _appendDraftAttachment(
+        window,
+        attachment,
+        maxAttachments: window.maxAttachments,
+      );
+      window.attachmentsUsed++;
+      window.rememberUpload(clientUploadId, attachmentId);
+      _emitCompanionEvent(
+        name: 'companionUploadReceived',
+        chatId: window.chatId,
+        targetSessionId: window.createdBySessionId,
+        data: {
+          'grantId': window.id,
+          'chatId': window.chatId,
+          'kind': 'attachment',
+          'name': attachment.name,
+          'sizeBytes': attachment.sizeBytes,
+          'revision': mutation.revision,
+          'attachmentsLeft': window.attachmentsLeft,
+        },
+      );
+      _json(request.response, HttpStatus.ok, {
+        'ok': true,
+        'attachmentId': attachmentId,
+        'name': attachment.name,
+        'sizeBytes': attachment.sizeBytes,
+        'revision': mutation.revision,
+        'attachmentsLeft': window.attachmentsLeft,
+      });
+    } on Object {
+      // Черновик не принял вложение: файл не должен остаться сиротой.
+      await _companionStore.delete(attachmentId);
+      rethrow;
+    }
+  }
+
+  /// Принимает надиктованный или набранный текст и дописывает его в черновик.
+  Future<void> _companionText(HttpRequest request) async {
+    final window = _requireCompanionWindow(request);
+    if (!window.allowText) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'companion_text_disabled',
+        'this link does not allow text',
+      );
+    }
+    final body = await _body(request);
+    final clientUploadId = _optionalString(body, 'clientUploadId') ?? '';
+    if (window.recentUploads.containsKey(clientUploadId)) {
+      final chat = await _requireChatApi().chatStore.chat(window.chatId);
+      _json(request.response, HttpStatus.ok, {
+        'ok': true,
+        'duplicate': true,
+        'revision': chat?.draftRevision,
+      });
+      return;
+    }
+    final raw = body['text'];
+    if (raw is! String || raw.trim().isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'empty_text',
+        'text must be a non-empty string',
+      );
+    }
+    // Текст не маскируем: пользователь должен видеть в черновике то, что
+    // продиктовал. Секреты вырезает Redactor при сборке контекста модели.
+    final text = raw.trim();
+    if (text.length > _companionMaxTextChars) {
+      throw const AgentApiException(
+        HttpStatus.requestEntityTooLarge,
+        'companion_text_too_large',
+        'text is too long',
+      );
+    }
+    if (window.textChars + text.length > _companionMaxTextChars) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'companion_text_limit_reached',
+        'the link cannot accept more text',
+      );
+    }
+    final mutation = await _appendDraftText(window, text);
+    window
+      ..textChars += text.length
+      ..rememberUpload(clientUploadId, 'text');
+    _emitCompanionEvent(
+      name: 'companionUploadReceived',
+      chatId: window.chatId,
+      targetSessionId: window.createdBySessionId,
+      data: {
+        'grantId': window.id,
+        'chatId': window.chatId,
+        'kind': 'text',
+        'chars': text.length,
+        'revision': mutation.revision,
+      },
+    );
+    _json(request.response, HttpStatus.ok, {
+      'ok': true,
+      'revision': mutation.revision,
+      'textChars': window.textChars,
+    });
+  }
+
+  /// Закрывает окно со страницы телефона после добавления материала.
+  Future<void> _companionComplete(HttpRequest request) async {
+    final body = await _body(request);
+    final secret = body['secret'];
+    if (secret is! String || secret.trim().isEmpty) {
+      throw _invalidCompanionGrant();
+    }
+    final window = _companionUploads.complete(secret);
+    if (window == null) throw _invalidCompanionGrant();
+    _emitCompanionEvent(
+      name: 'companionGrantClosed',
+      chatId: window.chatId,
+      targetSessionId: window.createdBySessionId,
+      data: {
+        'grantId': window.id,
+        'chatId': window.chatId,
+        'reason': 'completed',
+      },
+    );
+    _json(request.response, HttpStatus.ok, const {'ok': true});
+  }
+
+  /// Окно, на которое указывает заголовок `X-Companion-Grant`.
+  CompanionUploadWindow _requireCompanionWindow(HttpRequest request) {
+    final secret = request.headers.value('x-companion-grant');
+    final window = secret == null ? null : _companionUploads.find(secret);
+    if (window == null) throw _invalidCompanionGrant();
+    return window;
+  }
+
+  /// Один и тот же ответ для неизвестного, истёкшего и закрытого окна.
+  AgentApiException _invalidCompanionGrant() => const AgentApiException(
+    HttpStatus.forbidden,
+    'companion_grant_invalid',
+    'the upload link is invalid or has expired',
+  );
+
+  /// Дописывает вложение в текущий черновик, повторяя чтение при конфликте.
+  Future<_CompanionDraftMutation> _appendDraftAttachment(
+    CompanionUploadWindow window,
+    AttachmentRef attachment, {
+    required int maxAttachments,
+  }) => _mutateCompanionDraft(window.chatId, (draft) {
+    if (draft.attachments.length >= maxAttachments) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'companion_limit_reached',
+        'no more attachments can be added to this draft',
+      );
+    }
+    return ChatDraft(
+      text: draft.text,
+      attachments: [...draft.attachments, attachment],
+      mentions: draft.mentions,
+    );
+  });
+
+  /// Дописывает текст в черновик, не затирая то, что уже набрано на десктопе.
+  Future<_CompanionDraftMutation> _appendDraftText(
+    CompanionUploadWindow window,
+    String text,
+  ) => _mutateCompanionDraft(window.chatId, (draft) {
+    final separator = draft.text.isEmpty || draft.text.endsWith('\n')
+        ? ''
+        : '\n';
+    return ChatDraft(
+      text: '${draft.text}$separator$text',
+      attachments: draft.attachments,
+      mentions: draft.mentions,
+    );
+  });
+
+  /// Изменяет черновик с ожидаемой ревизией.
+  ///
+  /// Несколько фото могут прийти подряд: второе чтение после конфликта
+  /// увидит первое. Ограничение попыток не даёт живому набору текста на
+  /// десктопе крутить бесконечный цикл — тогда телефон получает понятный
+  /// `draft_conflict`.
+  Future<_CompanionDraftMutation> _mutateCompanionDraft(
+    String chatId,
+    ChatDraft Function(ChatDraft draft) mutate,
+  ) async {
+    final store = _requireChatApi().chatStore;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final chat = await store.chat(chatId);
+      if (chat == null) {
+        throw AgentApiException(
+          HttpStatus.notFound,
+          'chat_not_found',
+          'chat $chatId not found',
+        );
+      }
+      final next = mutate(chat.draft);
+      try {
+        final revision = await store.saveDraft(
+          chatId,
+          next,
+          expectedRevision: chat.draftRevision,
+        );
+        _publishDraft(chatId, revision);
+        return _CompanionDraftMutation(
+          revision: revision,
+          attachments: next.attachments.length,
+        );
+      } on AgentApiException catch (error) {
+        if (error.code != 'draft_conflict' || attempt == 2) rethrow;
+      }
+    }
+    throw const AgentApiException(
+      HttpStatus.conflict,
+      'draft_conflict',
+      'the draft is changing on another screen',
+    );
+  }
+
+  /// Ограничивает имя файла и убирает управляющие символы.
+  static String _safeCompanionName(String raw) {
+    final cleaned = raw.replaceAll(RegExp(r'[\u0000-\u001f\u007f]'), '').trim();
+    final name = cleaned.isEmpty ? 'attachment' : cleaned;
+    return name.length <= 200
+        ? name
+        : String.fromCharCodes(name.codeUnits.take(200));
+  }
+
+  /// JSON окна. Секрет сюда не входит: его добавляет только создание.
+  Map<String, Object?> _companionJson(CompanionUploadWindow window) => {
+    'grantId': window.id,
+    'chatId': window.chatId,
+    'chatTitle': window.chatTitle,
+    'code': window.code,
+    'createdAt': window.createdAt.toUtc().toIso8601String(),
+    'expiresAt': window.expiresAt.toUtc().toIso8601String(),
+    // Остаток срока считает сервер: телефон может прийти с расхождением
+    // часов, а страница должна показать реальное окно.
+    'expiresInMs': max(
+      0,
+      window.expiresAt.difference(_companionUploads.now).inMilliseconds,
+    ),
+    'maxBytes': window.maxBytes,
+    'maxAttachments': window.maxAttachments,
+    'attachmentsLeft': window.attachmentsLeft,
+    'allowText': window.allowText,
+    'allowAttachments': window.allowAttachments,
+    'textChars': window.textChars,
+    'textCharsLeft': max(0, _companionMaxTextChars - window.textChars),
+  };
+
+  /// Сообщает рабочему экрану о событии окна загрузки.
+  void _emitCompanionEvent({
+    required String name,
+    required String chatId,
+    required String targetSessionId,
+    required Map<String, Object?> data,
+  }) {
+    if (_stateEvents.isClosed) return;
+    _stateEvents.add(
+      _CompanionEvent(
+        name: name,
+        chatId: chatId,
+        targetSessionId: targetSessionId,
+        data: data,
+      ),
+    );
+  }
+
+  /// Достаёт из хранилища байты вложений, загруженных с телефона.
+  ///
+  /// Десктоп получает в черновике только id и не скачивает байты через SSE.
+  /// При отправке сервер подставляет содержимое и отдаёт агенту обычное
+  /// вложение. Если файл уже истёк, ответ — ошибка, а не потерянный снимок.
+  Future<List<AttachmentRef>> _resolveCompanionAttachments(
+    List<AttachmentRef> attachments,
+  ) async {
+    final result = <AttachmentRef>[];
+    for (final attachment in attachments) {
+      final id = attachment.id;
+      if (id == null || id.isEmpty) {
+        result.add(attachment);
+        continue;
+      }
+      if (attachment.mode == AttachmentMode.file && attachment.bytes != null) {
+        result.add(attachment);
+        continue;
+      }
+      if (attachment.mode == AttachmentMode.attach &&
+          attachment.content != null) {
+        result.add(attachment);
+        continue;
+      }
+      final bytes = await _companionStore.read(id);
+      if (bytes == null) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'attachment_unavailable',
+          'the uploaded attachment has expired; attach the file again',
+        );
+      }
+      result.add(
+        AttachmentRef(
+          name: attachment.name,
+          mode: attachment.mode,
+          mimeType: attachment.mimeType,
+          sizeBytes: bytes.length,
+          content: attachment.mode == AttachmentMode.attach
+              ? _decodeCompanionText(bytes)
+              : null,
+          bytes: attachment.mode == AttachmentMode.file ? bytes : null,
+        ),
+      );
+    }
+    return result;
+  }
+
+  static String _decodeCompanionText(Uint8List bytes) {
+    String? text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      text = null;
+    }
+    if (text == null) {
+      throw const AgentApiException(
+        HttpStatus.unsupportedMediaType,
+        'attachment_unavailable',
+        'the uploaded text attachment is damaged',
+      );
+    }
+    return text;
   }
 
   /// Включает или выключает требование доверенного устройства.
@@ -3506,6 +4162,18 @@ final class ApiServer {
             _handoffs.cleanupChat(chatId),
             reason: 'chat_deleted',
           );
+          for (final window in _companionUploads.cleanupChat(chatId)) {
+            _emitCompanionEvent(
+              name: 'companionGrantClosed',
+              chatId: window.chatId,
+              targetSessionId: window.createdBySessionId,
+              data: {
+                'grantId': window.id,
+                'chatId': window.chatId,
+                'reason': 'chat_deleted',
+              },
+            );
+          }
           _emitChatDeleted(chatId);
         }
         return _json(request.response, HttpStatus.ok, {'chatIds': ids});
@@ -4366,6 +5034,18 @@ final class ApiServer {
     // отдельного события открытые экраны этих чатов остались бы в других окнах.
     for (final chatId in result.deletedChatIds) {
       _emitChatDeleted(chatId);
+      for (final window in _companionUploads.cleanupChat(chatId)) {
+        _emitCompanionEvent(
+          name: 'companionGrantClosed',
+          chatId: window.chatId,
+          targetSessionId: window.createdBySessionId,
+          data: {
+            'grantId': window.id,
+            'chatId': window.chatId,
+            'reason': 'chat_deleted',
+          },
+        );
+      }
     }
     _json(request.response, HttpStatus.ok, result.toJson());
   }
@@ -4942,7 +5622,9 @@ final class ApiServer {
         _string(body, 'text'),
         attachments: body['attachments'] == null
             ? null
-            : _attachments(body['attachments']),
+            : await _resolveCompanionAttachments(
+                _attachments(body['attachments']),
+              ),
         mentions: body['mentions'] == null ? null : _mentions(body['mentions']),
       );
       _json(request.response, HttpStatus.ok, {'accepted': accepted});
@@ -5035,7 +5717,9 @@ final class ApiServer {
   Future<void> _send(HttpRequest request, String chatId) async {
     final body = await _body(request);
     final text = body['text'] is String ? body['text'] as String : '';
-    final attachments = _attachments(body['attachments']);
+    final attachments = await _resolveCompanionAttachments(
+      _attachments(body['attachments']),
+    );
     final clientMessageId = body['clientMessageId'] is String
         ? body['clientMessageId'] as String
         : null;
@@ -5323,6 +6007,10 @@ final class ApiServer {
         // окна не должны видеть чужой баннер и не должны знать, куда
         // пользователь собирается продолжить работу.
         if (targetSessionId != null && targetSessionId != sessionId) return;
+      }
+      if (event case _CompanionEvent(:final targetSessionId)) {
+        // Прогресс загрузки с телефона видит только окно, открывшее QR.
+        if (targetSessionId != sessionId) return;
       }
       if (!_matchesChat(event, filterChatId)) return;
       final subscribed = subscriptions();
@@ -5770,6 +6458,7 @@ List<AttachmentRef> _attachments(Object? raw) {
         AttachmentRef(
           name: '${item['name'] ?? ''}',
           mode: AttachmentMode.values.byName('${item['mode'] ?? 'file'}'),
+          id: item['id'] is String ? item['id'] as String : null,
           content: item['content'] as String?,
           mimeType: item['mimeType'] as String?,
           sizeBytes: item['sizeBytes'] is num
@@ -5997,6 +6686,7 @@ Map<String, Object?> _draftJson(ChatDraft draft) => {
       {
         'name': attachment.name,
         'mode': attachment.mode.name,
+        'id': attachment.id,
         'mimeType': attachment.mimeType,
         'sizeBytes': attachment.sizeBytes,
       },
@@ -6021,6 +6711,7 @@ Map<String, Object?> _messageJson(ChatMessage message) => {
       {
         'name': attachment.name,
         'mode': attachment.mode.name,
+        'id': attachment.id,
         'mimeType': attachment.mimeType,
         'sizeBytes': attachment.sizeBytes,
       },
@@ -6067,6 +6758,7 @@ Map<String, Object?> _queueJson(QueuedPrompt item) => {
       {
         'name': attachment.name,
         'mode': attachment.mode.name,
+        'id': attachment.id,
         'mimeType': attachment.mimeType,
         'sizeBytes': attachment.sizeBytes,
       },
@@ -6227,6 +6919,7 @@ String? _eventChatId(Object event) => switch (event) {
   _DraftChanged value => value.chatId,
   _AttentionDue value => value.chatId,
   _HandoffEvent value => value.chatId,
+  _CompanionEvent value => value.chatId,
   _ => null,
 };
 
@@ -6398,6 +7091,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsCompanionUpload': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
@@ -6454,6 +7148,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'trustedAt': value.trustedAt.toUtc().toIso8601String(),
     },
   ),
+  _CompanionEvent value => (value.name, value.data),
   _HandoffEvent value => (
     value.name,
     value.name == 'handoffAccepted'
@@ -6563,6 +7258,35 @@ final class _DevicePaired {
   final String deviceId;
   final String deviceName;
   final DateTime trustedAt;
+}
+
+/// Событие окна загрузки с телефона.
+///
+/// Доставляется только представлению, которое открыло окно: остальные окна
+/// не должны показывать чужой QR или чужой прогресс.
+final class _CompanionEvent {
+  const _CompanionEvent({
+    required this.name,
+    required this.chatId,
+    required this.targetSessionId,
+    required this.data,
+  });
+
+  final String name;
+  final String chatId;
+  final String targetSessionId;
+  final Map<String, Object?> data;
+}
+
+/// Итог изменения черновика компаньоном.
+final class _CompanionDraftMutation {
+  const _CompanionDraftMutation({
+    required this.revision,
+    required this.attachments,
+  });
+
+  final int revision;
+  final int attachments;
 }
 
 /// Внутреннее событие handoff.

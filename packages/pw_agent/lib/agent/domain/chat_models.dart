@@ -46,6 +46,7 @@ class AttachmentRef {
   const AttachmentRef({
     required this.name,
     required this.mode,
+    this.id,
     this.content,
     this.mimeType,
     this.sizeBytes = 0,
@@ -58,6 +59,7 @@ class AttachmentRef {
     mode: json['mode'] == AttachmentMode.attach.name
         ? AttachmentMode.attach
         : AttachmentMode.file,
+    id: json['id'] as String?,
     content: json['content'] as String?,
     mimeType: json['mimeType'] as String?,
     sizeBytes: json['sizeBytes'] as int? ?? 0,
@@ -65,6 +67,15 @@ class AttachmentRef {
 
   final String name;
   final AttachmentMode mode;
+
+  /// Идентификатор содержимого на сервере.
+  ///
+  /// Обычные вложения приходят вместе с байтами и id не имеют. Файл,
+  /// загруженный с телефона, живёт в хранилище сервера: в черновике и
+  /// сообщении остаётся только этот id, а байты подставляются при отправке.
+  /// Черновик без id после перезапуска сервера указывает в никуда, поэтому
+  /// отправка такого вложения отвечает ошибкой, а не теряет файл молча.
+  final String? id;
 
   /// Текст файла (только для [AttachmentMode.attach]).
   final String? content;
@@ -77,14 +88,18 @@ class AttachmentRef {
   final Uint8List? bytes;
 
   /// Есть ли содержимое, которое можно отправить модели прямо сейчас.
+  ///
+  /// Ссылка на серверное содержимое считается достаточной: байты достанет
+  /// сервер при отправке сообщения.
   bool get hasContent => switch (mode) {
-    AttachmentMode.attach => content != null,
-    AttachmentMode.file => bytes != null,
+    AttachmentMode.attach => content != null || id != null,
+    AttachmentMode.file => bytes != null || id != null,
   };
 
   Map<String, dynamic> toJson() => {
     'name': name,
     'mode': mode.name,
+    'id': id,
     'content': content,
     'mimeType': mimeType,
     'sizeBytes': sizeBytes,
@@ -95,6 +110,7 @@ class AttachmentRef {
   AttachmentRef redacted() => AttachmentRef(
     name: name,
     mode: mode,
+    id: id,
     content: content == null ? null : Redactor.redact(content!),
     mimeType: mimeType,
     sizeBytes: sizeBytes,

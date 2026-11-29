@@ -136,6 +136,33 @@ void main() {
     expect(runs.single.resultError, isTrue);
   });
 
+  test('creates a phone upload link for the current chat', () async {
+    final grant = await remote.createCompanionGrant('c1');
+    expect(remote.supportsCompanionUpload, isTrue);
+    expect(grant.url, contains('/companion#s='));
+    final uri = Uri.parse(grant.url);
+    expect(uri.fragment, contains('c=${grant.code}'));
+    expect(grant.code, isNotEmpty);
+    expect(grant.maxAttachments, greaterThan(0));
+    expect(grant.allowText, isTrue);
+    await remote.revokeCompanionGrant(grant.id);
+  });
+
+  test('reports a closed phone upload window', () async {
+    await remote.startEvents();
+    await remote.eventsReady.timeout(const Duration(seconds: 3));
+
+    final grant = await remote.createCompanionGrant('c1');
+    final closed = remote.closedGrants.firstWhere(
+      (event) => event.grantId == grant.id,
+    );
+    await remote.revokeCompanionGrant(grant.id);
+
+    final event = await closed.timeout(const Duration(seconds: 3));
+    expect(event.chatId, 'c1');
+    expect(event.reason, 'revoked');
+  });
+
   test('load() warms the synchronous settings cache', () async {
     expect(remote.settings.cached(SettingsRepository.keyDefaultModel), isNull);
 
@@ -3615,6 +3642,9 @@ final class _FakeDraftChatApi implements ChatApi {
 
   @override
   ChatStore get chatStore => store;
+
+  @override
+  Future<AppLimits> limits() async => AppLimits.defaults;
 
   @override
   ChatSessionApi session(String chatId) =>

@@ -12,6 +12,7 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
@@ -79,6 +80,7 @@ class RemoteAgentApi
         ClientSessionApi,
         ClientDevicesApi,
         ClientHandoffApi,
+        CompanionUploadApi,
         DeviceTrustApi,
         DevicePushApi,
         AttentionApi,
@@ -442,6 +444,12 @@ class RemoteAgentApi
   /// в шапке и у сообщений скрыто.
   var _supportsSideChats = false;
 
+  /// Поддерживает ли сервер окно «Добавить с телефона».
+  ///
+  /// Признак — `supportsCompanionUpload` в рукопожатии или снимке присутствия.
+  /// Старый демон не умеет маршрут, поэтому кнопка в композере скрыта.
+  var _supportsCompanionUpload = false;
+
   /// Последний принятый снимок handoff.
   ///
   /// События обновляют его инкрементально, а `refreshHandoffs` заменяет
@@ -449,6 +457,8 @@ class RemoteAgentApi
   ClientHandoffSnapshot _handoffSnapshot = const ClientHandoffSnapshot();
 
   final _handoffChanges = StreamController<ClientHandoffEvent>.broadcast();
+
+  final _closedGrants = StreamController<CompanionGrantClosed>.broadcast();
 
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
@@ -868,6 +878,9 @@ class RemoteAgentApi
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
+    if (json['supportsCompanionUpload'] == true) {
+      _supportsCompanionUpload = true;
+    }
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -940,7 +953,73 @@ class RemoteAgentApi
   bool get supportsSideChats => _supportsSideChats;
 
   @override
+  bool get supportsCompanionUpload => _supportsCompanionUpload;
+
+  /// Открывает окно «Добавить с телефона» для черновика [chatId].
+  ///
+  /// Сервер возвращает короткоживущий секрет и короткий код. Ссылка строится
+  /// на клиенте: так она указывает на тот адрес, по которому это устройство
+  /// уже подключено, и не зависит от `Host` в запросе. Если демон задал
+  /// публичный адрес (`baseUrl`), он важнее: за SSH-туннелем локальный
+  /// `127.0.0.1` телефону недоступен.
+  @override
+  Future<CompanionUploadGrant> createCompanionGrant(String chatId) async {
+    try {
+      final json = await _send(
+        'POST',
+        '/client/companion/grants',
+        body: {'chatId': chatId},
+      );
+      _supportsCompanionUpload = true;
+      final map = _asMap(json);
+      final secret = _string(map, 'secret');
+      final code = _string(map, 'code');
+      final path = _string(map, 'path');
+      final base = _string(map, 'baseUrl');
+      final expiresInMs = _int(map, 'expiresInMs');
+      final root = base.isEmpty ? baseUri : Uri.parse(base);
+      // Сохраняем префикс reverse proxy: `baseUrl` может быть
+      // `https://host/pw`, и страница живёт по `/pw/companion`.
+      final prefix = root.path.replaceAll(RegExp(r'/+$'), '');
+      final page = path.isEmpty ? '/companion' : path;
+      final link = root.replace(
+        path: '$prefix$page',
+        query: null,
+        fragment: 's=$secret&c=$code',
+      );
+      return CompanionUploadGrant(
+        id: _string(map, 'grantId'),
+        url: link.toString(),
+        code: code,
+        // Остаток срока вычисляет сервер: часы устройства могут расходиться
+        // с демоном, а QR должен жить ровно столько, сколько окно на сервере.
+        expiresAt: expiresInMs > 0
+            ? DateTime.now().toUtc().add(Duration(milliseconds: expiresInMs))
+            : _time(map, 'expiresAt'),
+        maxBytes: _int(map, 'maxBytes'),
+        maxAttachments: _int(map, 'maxAttachments'),
+        allowText: map['allowText'] == true,
+        allowAttachments: map['allowAttachments'] == true,
+      );
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsCompanionUpload = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> revokeCompanionGrant(String grantId) async {
+    await _send(
+      'DELETE',
+      '/client/companion/grants/${Uri.encodeComponent(grantId)}',
+    );
+  }
+
+  @override
   Stream<ClientHandoffEvent> get handoffEvents => _handoffChanges.stream;
+
+  @override
+  Stream<CompanionGrantClosed> get closedGrants => _closedGrants.stream;
 
   /// Читает снимок handoff.
   ///
@@ -1590,6 +1669,9 @@ class RemoteAgentApi
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
+    if (json['supportsCompanionUpload'] == true) {
+      _supportsCompanionUpload = true;
+    }
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -1712,6 +1794,7 @@ class RemoteAgentApi
     await _trustChanges.close();
     await _pairingEvents.close();
     await _handoffChanges.close();
+    await _closedGrants.close();
     await _attentionChanges.close();
     await _attentionDue.close();
     await _pauseDigestDue.close();
@@ -3095,6 +3178,9 @@ class RemoteAgentApi
     if (map['supportsHandoff'] == true) _supportsHandoff = true;
     if (map['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (map['supportsSideChats'] == true) _supportsSideChats = true;
+    if (map['supportsCompanionUpload'] == true) {
+      _supportsCompanionUpload = true;
+    }
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3162,6 +3248,7 @@ class RemoteAgentApi
     _supportsHandoff = false;
     _supportsWorkspace = false;
     _supportsSideChats = false;
+    _supportsCompanionUpload = false;
     _handoffSnapshot = const ClientHandoffSnapshot();
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
@@ -3804,6 +3891,16 @@ class RemoteAgentApi
         if (!_draftChanges.isClosed) {
           _draftChanges.add(_string(json, 'chatId'));
         }
+      case 'companionGrantClosed':
+        if (!_closedGrants.isClosed) {
+          _closedGrants.add(
+            CompanionGrantClosed(
+              grantId: _string(json, 'grantId'),
+              chatId: _string(json, 'chatId'),
+              reason: _string(json, 'reason'),
+            ),
+          );
+        }
     }
   }
 }
@@ -4120,6 +4217,7 @@ ChatMessage _message(Map<String, dynamic> json) => ChatMessage(
       AttachmentRef(
         name: '${(attachment as Map)['name'] ?? ''}',
         mode: AttachmentMode.values.byName('${attachment['mode'] ?? 'file'}'),
+        id: attachment['id'] as String?,
         mimeType: attachment['mimeType'] as String?,
         sizeBytes: _int(Map<String, dynamic>.from(attachment), 'sizeBytes'),
       ),
@@ -4361,6 +4459,7 @@ QueuedPrompt _queuedPrompt(Map<String, dynamic> json) {
 Map<String, Object?> _attachmentBody(AttachmentRef attachment) => {
   'name': attachment.name,
   'mode': attachment.mode.name,
+  'id': attachment.id,
   'content': attachment.content,
   'mimeType': attachment.mimeType,
   'sizeBytes': attachment.sizeBytes,
@@ -4605,6 +4704,7 @@ Map<String, Object?> _draftBody(ChatDraft draft) => {
       {
         'name': attachment.name,
         'mode': attachment.mode.name,
+        'id': attachment.id,
         'mimeType': attachment.mimeType,
         'sizeBytes': attachment.sizeBytes,
       },

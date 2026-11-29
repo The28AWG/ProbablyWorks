@@ -24,6 +24,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_density.d
 import 'package:probably_works/features/chat/presentation/widgets/chat_meta_bar.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_timeline.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_welcome.dart';
+import 'package:probably_works/features/chat/presentation/widgets/companion_upload_dialog.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/chats/presentation/fork_tasks_prompt.dart';
@@ -36,6 +37,7 @@ import 'package:probably_works/features/workspace/presentation/navigation/worksp
 import 'package:probably_works/features/workspace/presentation/widgets/client_presence.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -417,6 +419,13 @@ class _ChatBodyState extends State<ChatBody> {
                         onOpenContext: () => _openContext(bloc),
                       ),
                       onAttach: _pickFiles,
+                      // Новый чат ещё не существует на сервере: окно загрузки
+                      // к нему не открыть, поэтому пункт меню скрыт до первой
+                      // отправки, как и боковые ветки.
+                      onCompanion:
+                          bloc.supportsCompanionUpload && !state.unsaved
+                          ? () => _openCompanionUpload(bloc)
+                          : null,
                       onRemoveAttachment: (index) =>
                           bloc.add(ChatAttachmentRemoved(index)),
                       onSubmit: (sendNow) => _submit(bloc, sendNow: sendNow),
@@ -941,6 +950,38 @@ class _ChatBodyState extends State<ChatBody> {
   }
 
   Future<void> _pickFiles() => _pickInto(intoEdit: false);
+
+  /// Открывает QR-окно для фото, файла или диктовки с телефона.
+  ///
+  /// Ссылка строится на клиенте и указывает на тот же агент. Если телефон не
+  /// может открыть этот адрес (loopback без туннеля), диалог всё равно
+  /// показывает URL — это объясняет, что именно нужно сделать.
+  Future<void> _openCompanionUpload(ChatBloc bloc) async {
+    final l10n = AppLocalizations.of(context);
+    final CompanionUploadGrant? grant;
+    try {
+      grant = await bloc.createCompanionGrant();
+    } on Object {
+      if (!mounted) return;
+      AppSnackBar.show(context, l10n.companionFailed);
+      return;
+    }
+    if (!mounted) return;
+    if (grant == null) {
+      AppSnackBar.show(context, l10n.companionUnsupported);
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => CompanionUploadDialog(
+        grant: grant!,
+        closedGrants: bloc.closedCompanionGrants,
+      ),
+    );
+    // Окно короткое, но закрытие диалога должно освобождать его сразу:
+    // телефон, который ещё не открыл ссылку, не получит доступ после этого.
+    await bloc.revokeCompanionGrant(grant.id);
+  }
 
   Future<void> _pickEditFiles() => _pickInto(intoEdit: true);
 

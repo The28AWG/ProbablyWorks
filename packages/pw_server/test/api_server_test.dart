@@ -2923,6 +2923,209 @@ void main() {
     });
   });
 
+  group('companion upload api', () {
+    late _FakeDraftStore store;
+    late _FakeDraftChatApi chatApi;
+    late ApiServer companionServer;
+    late String companionBase;
+    late String sessionId;
+
+    setUp(() async {
+      store = _FakeDraftStore();
+      chatApi = _FakeDraftChatApi(store);
+      companionServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        requireSession: false,
+        chat: chatApi,
+        clientSessions: ClientSessionRegistry(
+          sweepInterval: const Duration(hours: 1),
+        ),
+      );
+      final port = await companionServer.start();
+      companionBase = 'http://127.0.0.1:$port';
+      final (status, body) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {'x-client-id': 'desktop-install'},
+        body: {'protocol': 1},
+      );
+      expect(status, HttpStatus.ok);
+      sessionId = (jsonDecode(body) as Map)['sessionId'] as String;
+    });
+
+    tearDown(() => companionServer.stop());
+
+    test('serves the phone page without a token', () async {
+      final (status, body) = await _request(
+        client,
+        companionBase,
+        'GET',
+        '/companion',
+        headers: {'accept-language': 'ru'},
+      );
+      expect(status, HttpStatus.ok);
+      expect(body, contains('Добавить в чат'));
+      // Маршрут API строится с префиксом страницы, а не жёстко от корня.
+      expect(body, contains('/api/v1/companion'));
+      expect(body, contains('COMPANION_API'));
+    });
+
+    test('upload link appends text and file to the draft', () async {
+      final (status, body) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/client/companion/grants',
+        token: _token,
+        session: sessionId,
+        body: {'chatId': 'c1'},
+      );
+      expect(status, HttpStatus.ok);
+      final grant = jsonDecode(body) as Map;
+      final secret = grant['secret'] as String;
+      expect(secret, isNotEmpty);
+      expect(grant['code'], isNotEmpty);
+      expect(grant['path'], '/companion');
+      expect(grant['maxBytes'], greaterThan(0));
+      // Остаток срока считает сервер, чтобы телефон не зависел от своих часов.
+      expect(grant['expiresInMs'], greaterThan(0));
+
+      // Страница телефона не присылает Bearer-токен и не имеет сессии.
+      final (claimStatus, claimBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/claim',
+        body: {'secret': secret},
+      );
+      expect(claimStatus, HttpStatus.ok);
+      final claimed = jsonDecode(claimBody) as Map;
+      expect(claimed['chatId'], 'c1');
+      expect(claimed['chatTitle'], 'Test chat');
+      expect(claimed['allowText'], isTrue);
+
+      final (textStatus, textBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/text',
+        headers: {'x-companion-grant': secret},
+        body: {'text': 'dictated thought', 'clientUploadId': 'text-1'},
+      );
+      expect(textStatus, HttpStatus.ok);
+      expect((jsonDecode(textBody) as Map)['revision'], 1);
+      expect(store.draft?.text, 'dictated thought');
+
+      final bytes = base64Encode(utf8.encode('hello from phone'));
+      final (uploadStatus, uploadBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/upload',
+        headers: {'x-companion-grant': secret},
+        body: {'name': 'note.txt', 'bytes': bytes, 'clientUploadId': 'file-1'},
+      );
+      expect(uploadStatus, HttpStatus.ok);
+      final uploaded = jsonDecode(uploadBody) as Map;
+      final attachmentId = uploaded['attachmentId'] as String;
+      expect(store.draft?.attachments, hasLength(1));
+      final attachment = store.draft!.attachments.single;
+      expect(attachment.id, attachmentId);
+      expect(attachment.mode, AttachmentMode.attach);
+
+      // Повтор с тем же clientUploadId не создаёт второе вложение: телефон
+      // мог не получить ответ и повторить запрос.
+      final (repeatStatus, repeatBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/upload',
+        headers: {'x-companion-grant': secret},
+        body: {'name': 'note.txt', 'bytes': bytes, 'clientUploadId': 'file-1'},
+      );
+      expect(repeatStatus, HttpStatus.ok);
+      expect((jsonDecode(repeatBody) as Map)['duplicate'], isTrue);
+      expect(store.draft!.attachments.single.id, attachmentId);
+
+      // Отправка из десктопа несёт только id: сервер подставляет байты.
+      final (sendStatus, _) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: sessionId,
+        body: {
+          'text': '',
+          'attachments': [
+            {
+              'name': 'note.txt',
+              'mode': 'attach',
+              'id': attachmentId,
+              'sizeBytes': 16,
+            },
+          ],
+        },
+      );
+      expect(sendStatus, HttpStatus.accepted);
+      final sent = backend.sentAttachments.single.single;
+      expect(sent.id, isNull);
+      expect(sent.content, 'hello from phone');
+    });
+
+    test('unknown secret and revoked link are rejected', () async {
+      final (status, body) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/client/companion/grants',
+        token: _token,
+        session: sessionId,
+        body: {'chatId': 'c1'},
+      );
+      expect(status, HttpStatus.ok);
+      final grant = jsonDecode(body) as Map;
+      final secret = grant['secret'] as String;
+
+      final (bad, badBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/claim',
+        body: {'secret': 'wrong'},
+      );
+      expect(bad, HttpStatus.forbidden);
+      expect(
+        (jsonDecode(badBody) as Map)['error']['code'],
+        'companion_grant_invalid',
+      );
+
+      final (revoked, _) = await _request(
+        client,
+        companionBase,
+        'DELETE',
+        '/api/v1/client/companion/grants/${grant['grantId']}',
+        token: _token,
+        session: sessionId,
+      );
+      expect(revoked, HttpStatus.noContent);
+
+      final (after, _) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/claim',
+        body: {'secret': secret},
+      );
+      expect(after, HttpStatus.forbidden);
+    });
+  });
+
   group('client sessions', () {
     const clientHeaders = {
       'x-client-id': 'client-install-1',
@@ -6624,6 +6827,7 @@ final class _FakeBackend
   final paused = <(DateTime, NotificationPauseReason)>[];
   var resumed = 0;
   final sent = <(String, String, bool)>[];
+  final sentAttachments = <List<AttachmentRef>>[];
   final clientMessageIds = <String?>[];
   final decisions = <ApprovalAction>[];
   final approvalsById = <String, ApprovalRequest>{};
@@ -7007,6 +7211,7 @@ final class _FakeBackend
     String? clientMessageId,
   }) async {
     sent.add((chatId, text, sendNow));
+    sentAttachments.add(attachments);
     clientMessageIds.add(clientMessageId);
   }
 
@@ -7303,6 +7508,9 @@ final class _FakeDraftChatApi implements ChatApi {
 
   @override
   ChatStore get chatStore => store;
+
+  @override
+  Future<AppLimits> limits() async => AppLimits.defaults;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

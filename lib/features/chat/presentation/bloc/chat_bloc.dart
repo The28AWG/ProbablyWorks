@@ -12,6 +12,7 @@ import 'package:probably_works/features/chat/presentation/bloc/chat_list_updates
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
@@ -913,7 +914,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         // поле, чтобы он не пропал, и перечитываем владельца чата.
         _composerText = event.text;
         _composerMentions = event.mentions;
-        _saveDraft();
         emit(
           state.copyWith(
             draft: event.text,
@@ -922,7 +922,32 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             mentions: event.mentions,
           ),
         );
+        // Сохраняем после emit: черновик должен получить и вложения, а не
+        // только текст.
+        _saveDraft();
         await _refreshHandoffState();
+        return;
+      }
+      if (error is AgentApiException &&
+          error.code == 'attachment_unavailable') {
+        // Сервер не нашёл файл, загруженный с телефона: окно давно истекло.
+        // Возвращаем сообщение в поле, чтобы пользователь прикрепил файл
+        // заново, не набирая текст с нуля.
+        _composerText = event.text;
+        _composerMentions = event.mentions;
+        emit(
+          state.copyWith(
+            draft: event.text,
+            draftId: state.draftId + 1,
+            attachments: event.attachments,
+            mentions: event.mentions,
+            failure: error.userMessage,
+            failureModelMissing: false,
+            failureNewChatOffline: false,
+          ),
+        );
+        // Сохраняем после emit: иначе в черновике остался бы только текст.
+        _saveDraft();
         return;
       }
       final store = outbox;
@@ -1076,6 +1101,46 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// У удалённого адаптера тип ничего не говорит о версии демона, поэтому
   /// окончательный ответ даёт признак из рукопожатия.
   bool get supportsSideChats => _sideChatApi?.supportsSideChats ?? false;
+
+  /// Умеет ли подключённый сервер принимать материал с телефона.
+  ///
+  /// Встроенный агент без HTTP-сервера телефону недоступен: кнопка в меню «+»
+  /// скрыта. Старый демон тоже не знает маршрута.
+  bool get supportsCompanionUpload {
+    final Object hub = _hub;
+    return hub is CompanionUploadApi && hub.supportsCompanionUpload;
+  }
+
+  /// Закрытия окон загрузки, адресованные этому экрану.
+  ///
+  /// `null` — бэкенд не умеет загрузку с телефона. Диалог с QR подписывается
+  /// на поток и закрывается, когда окно перестало действовать.
+  Stream<CompanionGrantClosed>? get closedCompanionGrants {
+    final Object hub = _hub;
+    return hub is CompanionUploadApi ? hub.closedGrants : null;
+  }
+
+  /// Открывает окно «Добавить с телефона» для текущего черновика.
+  ///
+  /// Возвращает `null`, если бэкенд не умеет загрузку или чат ещё не открыт.
+  Future<CompanionUploadGrant?> createCompanionGrant() async {
+    final chatId = state.chatId;
+    final Object hub = _hub;
+    if (chatId == null || hub is! CompanionUploadApi) return null;
+    return hub.createCompanionGrant(chatId);
+  }
+
+  /// Закрывает окно загрузки, когда диалог с QR закрыли.
+  Future<void> revokeCompanionGrant(String grantId) async {
+    final Object hub = _hub;
+    if (hub is! CompanionUploadApi) return;
+    try {
+      await hub.revokeCompanionGrant(grantId);
+    } on Object catch (error, stack) {
+      // Окно истечёт само: неудачная отмена не должна мешать закрыть диалог.
+      AppLog.root.warning('cannot revoke companion upload grant', error, stack);
+    }
+  }
 
   /// Адаптер боковых веток или null, если бэкенд их не поддерживает.
   ///
@@ -1793,6 +1858,15 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             mentions: event.mentions,
           ) ??
           false;
+    } on AgentApiException catch (error) {
+      if (error.code != 'attachment_unavailable') rethrow;
+      // Файл, загруженный с телефона, истёк на сервере. Оставляем правку
+      // открытой: пользователь прикрепит файл заново и повторит отправку.
+      emit(
+        state.copyWith(failure: error.userMessage, failureModelMissing: false),
+      );
+      event.onDone?.call(false);
+      return;
     } on StateError catch (error) {
       emit(state.copyWith(failure: error.message));
     }

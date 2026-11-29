@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:plugin_declarative_commands_core/declarative_commands_plugin.dart';
 import 'package:plugin_declarative_http_core/declarative_http_plugin.dart';
 import 'package:plugin_web_core/plugin_web_core.dart';
@@ -45,6 +46,7 @@ import 'package:pw_server/src/api/api_access_log.dart';
 import 'package:pw_server/src/api/api_server.dart';
 import 'package:pw_server/src/api/api_token.dart';
 import 'package:pw_server/src/api/client_session.dart';
+import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/daemon/daemon_options.dart';
 import 'package:pw_server/src/daemon/daemon_paths.dart';
 import 'package:pw_server/src/daemon/noop_appearance.dart';
@@ -175,6 +177,12 @@ Future<int> runDaemon(List<String> args) async {
     // Сервисы агента уже публикуют изменения в этот bus, включая те, что
     // пришли из фоновых задач, а не из HTTP-маршрута.
     domainChanges: getIt<DomainChangeBus>(),
+    // Загрузки с телефона переживают перезапуск демона: черновик ссылается
+    // на файл по id, и после restart вложение не должно исчезнуть.
+    companionUploadStore: FileCompanionUploadStore(
+      Directory(p.join(paths.support.path, 'companion_uploads')),
+    ),
+    companionBaseUrl: options.companionUrl,
   );
   final port = await server.start();
   // Токен в файле нужен только как fallback: если keyring сработал, GUI

@@ -393,6 +393,9 @@ AttachmentRef _attachmentFromJson(Map<dynamic, dynamic> json) {
   return AttachmentRef(
     name: attachment.name,
     mode: attachment.mode,
+    // Не теряем ссылку на серверное содержимое: вложение может нести и id,
+    // и байты, а восстановленное действие должно остаться полным.
+    id: attachment.id,
     content: attachment.content,
     mimeType: attachment.mimeType,
     sizeBytes: attachment.sizeBytes,

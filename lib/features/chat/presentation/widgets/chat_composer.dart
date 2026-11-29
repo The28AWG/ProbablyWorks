@@ -45,6 +45,7 @@ class ChatComposer extends StatelessWidget {
     required this.onRemoveAttachment,
     required this.onSubmit,
     required this.onStop,
+    this.onCompanion,
     this.onInputFocus,
     this.onSearchMentions,
     this.keybindings,
@@ -75,6 +76,9 @@ class ChatComposer extends StatelessWidget {
   final List<ReasoningPreference> reasoningOptions;
   final ReasoningPreference defaultReasoning;
   final VoidCallback onAttach;
+
+  /// Открыть окно «Добавить с телефона». Null — бэкенд недоступен телефону.
+  final VoidCallback? onCompanion;
   final VoidCallback onPickWorkspace;
   final ValueChanged<PolicyMode> onPolicySelected;
   final ValueChanged<ReasoningPreference> onReasoningSelected;
@@ -208,6 +212,7 @@ class ChatComposer extends StatelessWidget {
                     reasoningOptions: reasoningOptions,
                     defaultReasoning: defaultReasoning,
                     onAttach: onAttach,
+                    onCompanion: onCompanion,
                     onPickWorkspace: onPickWorkspace,
                     onPolicySelected: onPolicySelected,
                     onReasoningSelected: onReasoningSelected,
@@ -421,6 +426,7 @@ class _PlusMenu extends StatelessWidget {
     required this.reasoningOptions,
     required this.defaultReasoning,
     required this.onAttach,
+    required this.onCompanion,
     required this.onPickWorkspace,
     required this.onPolicySelected,
     required this.onReasoningSelected,
@@ -433,6 +439,7 @@ class _PlusMenu extends StatelessWidget {
   final List<ReasoningPreference> reasoningOptions;
   final ReasoningPreference defaultReasoning;
   final VoidCallback onAttach;
+  final VoidCallback? onCompanion;
   final VoidCallback onPickWorkspace;
   final ValueChanged<PolicyMode> onPolicySelected;
   final ValueChanged<ReasoningPreference> onReasoningSelected;
@@ -454,6 +461,16 @@ class _PlusMenu extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
         ),
+        if (onCompanion != null)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.qr_code_2_outlined),
+            onPressed: onCompanion,
+            child: Text(
+              l10n.composerCompanion,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         // Папку нельзя менять во время работы: место выполнения фиксировано.
         MenuItemButton(
           leadingIcon: const Icon(Icons.folder_outlined),

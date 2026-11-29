@@ -42,6 +42,37 @@ void main() {
       expect(actions.single.clientMessageId, 'm1');
     });
 
+    test('an attachment with bytes keeps its server id', () async {
+      final settings = MemoryClientSettings();
+      final outbox = ChatOutbox(settings);
+      await outbox.enqueue(
+        _message(
+          attachments: [
+            AttachmentRef(
+              name: 'photo.png',
+              mode: AttachmentMode.file,
+              id: 'upload-1',
+              mimeType: 'image/png',
+              sizeBytes: 3,
+              bytes: Uint8List.fromList([1, 2, 3]),
+            ),
+          ],
+        ),
+      );
+
+      final restored = ChatOutbox(MemoryClientSettings({...settings.values}));
+      await restored.loaded;
+      final attachment = restored
+          .actionsFor('p1', chatId: 'c1')
+          .single
+          .attachments
+          .single;
+      // id вместе с байтами: восстановление не должно оставлять ссылку
+      // на серверное содержимое потерянной.
+      expect(attachment.id, 'upload-1');
+      expect(attachment.bytes, [1, 2, 3]);
+    });
+
     test('a corrupted entry does not remove the rest', () async {
       final settings = MemoryClientSettings({
         ClientSettingsKeys.chatOutbox:

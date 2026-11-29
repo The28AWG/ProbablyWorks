@@ -446,6 +446,60 @@
   "@composerAttach": {
     "description": "Подсказка кнопки прикрепления файла к сообщению."
   },
+  "composerCompanion": "Добавить с телефона",
+  "@composerCompanion": {
+    "description": "Пункт меню, открывающий QR-код для загрузки фото, файла или диктовки с телефона."
+  },
+  "companionTitle": "Добавить с телефона",
+  "@companionTitle": {
+    "description": "Заголовок диалога с QR-кодом для загрузки с телефона."
+  },
+  "companionHint": "Отсканируйте код телефоном. Фото, файлы и надиктованный текст появятся в этом черновике.",
+  "@companionHint": {
+    "description": "Инструкция в диалоге загрузки с телефона."
+  },
+  "companionCode": "Код",
+  "@companionCode": {
+    "description": "Подпись короткого кода, который телефон показывает для визуальной сверки."
+  },
+  "companionCodeHint": "Телефон показывает тот же код. Если коды различаются, ничего не загружайте.",
+  "@companionCodeHint": {
+    "description": "Подсказка о сверке короткого кода на двух экранах."
+  },
+  "companionExpires": "Ссылка действует ещё {time}",
+  "@companionExpires": {
+    "description": "Обратный отсчёт срока ссылки для телефона.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "companionUnsupported": "К этому агенту нельзя подключиться с телефона.",
+  "@companionUnsupported": {
+    "description": "Показывается, когда у бэкенда нет маршрута загрузки с телефона, например у встроенного агента."
+  },
+  "companionFailed": "Не удалось открыть ссылку для телефона.",
+  "@companionFailed": {
+    "description": "Показывается, когда не удалось создать окно загрузки."
+  },
+  "companionReachability": "Телефон должен открывать этот адрес: {url}",
+  "@companionReachability": {
+    "description": "Подсказка с базовым адресом, который откроет телефон.",
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
+  "companionLoopbackWarning": "Этот адрес работает только на этом компьютере. Для телефона запустите агента на доступном адресе или задайте --companion-url.",
+  "@companionLoopbackWarning": {
+    "description": "Предупреждение, когда ссылка для телефона указывает только на этот компьютер."
+  },
+  "companionClose": "Готово",
+  "@companionClose": {
+    "description": "Кнопка, закрывающая диалог загрузки с телефона."
+  },
   "mentionEmpty": "Файлы не найдены",
   "@mentionEmpty": {
     "description": "Пустое состояние списка упоминаний файлов."

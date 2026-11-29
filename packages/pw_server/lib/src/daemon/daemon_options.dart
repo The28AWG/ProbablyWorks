@@ -9,6 +9,7 @@ final class DaemonOptions {
     this.printToken = false,
     this.rotateToken = false,
     this.webDir,
+    this.companionUrl,
     this.allowedOrigins = const [],
     this.help = false,
   });
@@ -20,6 +21,7 @@ final class DaemonOptions {
     var printToken = false;
     var rotateToken = false;
     String? webDir;
+    var companionUrl = _companionUrlFromEnvironment();
     final allowedOrigins = <String>[];
     var help = false;
     for (var i = 0; i < args.length; i++) {
@@ -43,6 +45,10 @@ final class DaemonOptions {
           rotateToken = true;
         case '--web-dir':
           webDir = _value(args, ++i, '--web-dir');
+        case '--companion-url':
+          companionUrl = _normalizeCompanionUrl(
+            _value(args, ++i, '--companion-url'),
+          );
         case '--allow-origin':
           final raw = _value(args, ++i, '--allow-origin');
           final uri = Uri.tryParse(raw);
@@ -67,6 +73,7 @@ final class DaemonOptions {
       printToken: printToken || rotateToken,
       rotateToken: rotateToken,
       webDir: webDir,
+      companionUrl: companionUrl,
       allowedOrigins: allowedOrigins,
       help: help,
     );
@@ -81,6 +88,13 @@ final class DaemonOptions {
   /// Каталог готовой web-сборки. null — сервер отдаёт только API.
   final String? webDir;
 
+  /// Адрес страницы «Добавить с телефона» с точки зрения телефона.
+  ///
+  /// Нужен, когда демон слушает loopback за SSH-туннелем или обратным прокси:
+  /// ссылка на `127.0.0.1` с телефона не откроется. Без явного значения
+  /// клиент строит URL из адреса, по которому сам подключён к серверу.
+  final String? companionUrl;
+
   /// Origin'ы браузера, которым разрешены CORS-запросы к API.
   final List<String> allowedOrigins;
   final bool help;
@@ -90,6 +104,35 @@ final class DaemonOptions {
       throw FormatException('$name requires a value');
     }
     return args[index];
+  }
+
+  /// Читает необязательный адрес компаньона из окружения демона.
+  ///
+  /// Переменная удобна для автозапуска: GUI передаёт демону только каталог и
+  /// порт, а публичный адрес задаётся один раз в профиле оболочки или пакете.
+  static String? _companionUrlFromEnvironment() {
+    final raw = Platform.environment['PROBABLY_WORKS_COMPANION_URL'];
+    if (raw == null || raw.trim().isEmpty) return null;
+    return _normalizeCompanionUrl(raw);
+  }
+
+  static String _normalizeCompanionUrl(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      throw FormatException('invalid companion URL: $raw');
+    }
+    final path = uri.path == '/' ? '' : uri.path.replaceAll(RegExp(r'/+$'), '');
+    return Uri(
+      scheme: uri.scheme,
+      userInfo: uri.userInfo,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: path,
+    ).toString();
   }
 
   static const usage = '''
@@ -103,6 +146,10 @@ Usage: pw_server [options]
   --print-token      print the API token on stdout
   --rotate-token     issue a new API token and print it
   --web-dir <path>   serve a static web build from this directory
+  --companion-url <url>
+                     public base URL for the phone upload page
+                     (default: the URL the client uses, or
+                     PROBABLY_WORKS_COMPANION_URL)
   --allow-origin <origin>
                      allow browser CORS from this origin (repeatable)
   -h, --help         show this help

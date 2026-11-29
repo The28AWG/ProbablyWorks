@@ -35,6 +35,9 @@ dart run packages/pw_server/bin/pw_server.dart --print-token
 - `--port <port>` — порт API (по умолчанию `7787`, `0` — выбрать свободный);
 - `--bind <address>` — адрес (по умолчанию `127.0.0.1`);
 - `--web-dir <path>` — отдавать статическую web-сборку из каталога;
+- `--companion-url <url>` — публичный адрес страницы «Добавить с телефона»
+  (по умолчанию берётся из `PROBABLY_WORKS_COMPANION_URL`, иначе клиент
+  строит ссылку из своего адреса агента);
 - `--print-token` — напечатать токен один раз;
 - `--rotate-token` — выпустить новый токен и напечатать его.
 
@@ -45,8 +48,10 @@ lock остаётся общим. Поэтому на desktop GUI сначала
 
 ## API
 
-Все endpoint'ы, кроме `/api/v1/health`, требуют
-`Authorization: Bearer <token>`.
+Все endpoint'ы, кроме `/api/v1/health`, `GET /companion` и публичных
+маршрутов `/api/v1/companion/*`, требуют `Authorization: Bearer <token>`.
+Компаньон вместо токена предъявляет короткоживущий секрет окна, который
+хранится только во фрагменте ссылки и заголовке `X-Companion-Grant`.
 
 Все метки времени в JSON — ISO-8601 в UTC с суффиксом `Z`. Клиент хранит
 их как UTC и переводит в локальную зону только при отображении.
@@ -76,6 +81,13 @@ DELETE /api/v1/client/devices/{id}/sessions  убрать остальные э�
 POST   /api/v1/client/pairing/start  открыть окно сопряжения и получить код
 POST   /api/v1/client/pairing/claim  погасить код и получить ключ устройства
 DELETE /api/v1/client/pairing/{id}   отменить окно сопряжения
+POST   /api/v1/client/companion/grants  открыть окно «Добавить с телефона»
+DELETE /api/v1/client/companion/grants/{id}  закрыть окно загрузки
+GET    /companion                    лёгкая страница для телефона (без токена)
+POST   /api/v1/companion/claim       проверить секрет из QR
+POST   /api/v1/companion/upload      добавить файл в черновик
+POST   /api/v1/companion/text        добавить текст или диктовку в черновик
+POST   /api/v1/companion/complete    закрыть окно со страницы телефона
 GET    /api/v1/client/devices/{id}/push     push-политика и наличие токена
 PUT    /api/v1/client/devices/{id}/push     зарегистрировать токен устройства
 PATCH  /api/v1/client/devices/{id}/push     политика и тихие часы устройства
@@ -322,9 +334,11 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
 - `410 session_expired` означает, что запрос не выполнен и его можно
   безопасно повторить после нового рукопожатия.
 - `400 session_required` — заголовка нет. Исключения: `/health`,
-  `/client/probe`, `/client/handshake`, `/client/pairing/claim` и
-  `/client/trust/recover`. Последние два работают по Bearer, но без сессии:
-  устройство ещё не допущено или заперто требованием сопряжения.
+  `/client/probe`, `/client/handshake`, `/client/pairing/claim`,
+  `/client/trust/recover` и публичные `/companion/*`. Последние работают по
+  Bearer без сессии (сопряжение) или по секрету окна загрузки (компаньон):
+  устройство ещё не допущено, заперто требованием сопряжения или вообще
+  является телефоном без агента.
 - `PUT /client/session` принимает `{"focused": true, "activeChatId": "..."}`
   для присутствия, необязательную `presenceRevision` и `{"closing": true}`
   для отложенного закрытия вкладки. Новый клиент добавляет
@@ -467,6 +481,34 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   разрешает `self/pair`, пока требование выключено. Клиент включает требование
   на несопряжённом устройстве через самопарение: сначала `self/pair`, затем
   `PUT /client/devices/trust`.
+- Загрузка с телефона. `POST /client/companion/grants` с `{"chatId": "…"}`
+  открывает короткое окно и возвращает `{grantId, secret, code, expiresAt,
+  expiresInMs, path, baseUrl, maxBytes, maxAttachments, allowText,
+  allowAttachments}`. `secret` и `code` показываются один раз; в памяти
+  сервера лежит только `SHA-256` секрета. `expiresInMs` — остаток срока по
+  часам сервера: телефон и другой компьютер не должны зависеть от
+  расхождения своих часов. Ссылка для QR — `…/companion#s=<secret>&c=<code>`:
+  фрагмент не уходит на сервер и не попадает в журналы. Телефон открывает
+  страницу без Bearer-токена и сессии, проверяет секрет через
+  `POST /companion/claim` и добавляет материал через `POST
+  /companion/upload` (base64, `clientUploadId`) и `POST /companion/text`.
+  Сервер не перезаписывает черновик целиком: он дописывает вложения и текст с
+  `expectedRevision` и при `409 draft_conflict` перечитывает его, а после
+  успеха публикует `draftChanged`. Файл хранится в `companion_uploads/` и
+  попадает в черновик как `AttachmentRef.id`; при отправке сообщения сервер
+  подставляет байты, поэтому SSE не несёт содержимое. Повтор с тем же
+  `clientUploadId` не создаёт второй объект. Окно живёт 10 минут, ограничено
+  одним чатом, размером вложения из `attachmentMaxBytes` и числом вложений
+  из лимита сообщения; `DELETE /client/companion/grants/{id}` закрывает его
+  досрочно. События `companionUploadReceived` и `companionGrantClosed` видит
+  только окно, открывшее QR.
+  Страница доступна на `GET /companion`. Демон слушает loopback по умолчанию,
+  поэтому для телефона нужен SSH-туннель, VPN, обратный прокси или
+  `--bind`; публичный адрес ссылки задаётся `--companion-url` или
+  `PROBABLY_WORKS_COMPANION_URL`. Если адрес содержит путь
+  (`https://host/pw`), страница шлёт запросы под тем же префиксом
+  (`/pw/api/v1/companion/...`), поэтому прокси должен пересылать на демон
+  весь `/pw/*`, снимая префикс.
 - Push устройства: `PUT /client/devices/{id}/push` с `{"token": "…",
   "platform": "android", "utcOffsetMinutes": 180}` сохраняет токен в
   `SecretStore` и возвращает конверт `{deviceId, push}`. `platform` и
@@ -615,6 +657,7 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `editFileChangesResolved`,
 `chatStatusChanged`, `clientSessionsChanged`, `handoffRequested`,
 `handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
+`companionUploadReceived`, `companionGrantClosed`,
 `attentionDue`, `notificationDigestDue`, `modelRuntime`. `modelRuntime` —
 глобальное состояние загрузки моделей, не привязанное к чату; оно приходит и в
 чат-фильтрованный SSE. `chatStatusChanged` несёт тот же снимок, что и
@@ -642,6 +685,12 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 истёкшего запроса, `cancelled` для явной отмены, `session_gone` для
 исчезнувшего экрана и `chat_deleted` для удалённого чата. Устаревшее событие
 отбрасывается по `revision`, как `presenceRevision`.
+
+`companionUploadReceived` приходит только представлению, открывшему QR, и
+содержит `grantId`, `chatId`, `kind` (`attachment` или `text`), имя файла или
+число символов и новую ревизию черновика. `companionGrantClosed` с причиной
+`expired`, `revoked`, `completed`, `session_gone` или `chat_deleted` убирает
+диалог, когда ссылка больше не действует.
 
 Без `?chatId=` поток остаётся глобальным, но тяжёлые события открытых чатов
 (`textDelta`, `reasoningDelta`, `messageAdded`, `turnSnapshot`, `runChanged`,
