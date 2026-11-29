@@ -46,6 +46,7 @@ class ChatComposer extends StatelessWidget {
     required this.onSubmit,
     required this.onStop,
     this.onCompanion,
+    this.onGuestHandoff,
     this.onInputFocus,
     this.onSearchMentions,
     this.keybindings,
@@ -79,6 +80,9 @@ class ChatComposer extends StatelessWidget {
 
   /// Открыть окно «Добавить с телефона». Null — бэкенд недоступен телефону.
   final VoidCallback? onCompanion;
+
+  /// Открыть чат на неавторизованном экране по QR. Null — бэкенд не умеет.
+  final VoidCallback? onGuestHandoff;
   final VoidCallback onPickWorkspace;
   final ValueChanged<PolicyMode> onPolicySelected;
   final ValueChanged<ReasoningPreference> onReasoningSelected;
@@ -213,6 +217,7 @@ class ChatComposer extends StatelessWidget {
                     defaultReasoning: defaultReasoning,
                     onAttach: onAttach,
                     onCompanion: onCompanion,
+                    onGuestHandoff: onGuestHandoff,
                     onPickWorkspace: onPickWorkspace,
                     onPolicySelected: onPolicySelected,
                     onReasoningSelected: onReasoningSelected,
@@ -427,6 +432,7 @@ class _PlusMenu extends StatelessWidget {
     required this.defaultReasoning,
     required this.onAttach,
     required this.onCompanion,
+    required this.onGuestHandoff,
     required this.onPickWorkspace,
     required this.onPolicySelected,
     required this.onReasoningSelected,
@@ -440,6 +446,7 @@ class _PlusMenu extends StatelessWidget {
   final ReasoningPreference defaultReasoning;
   final VoidCallback onAttach;
   final VoidCallback? onCompanion;
+  final VoidCallback? onGuestHandoff;
   final VoidCallback onPickWorkspace;
   final ValueChanged<PolicyMode> onPolicySelected;
   final ValueChanged<ReasoningPreference> onReasoningSelected;
@@ -467,6 +474,16 @@ class _PlusMenu extends StatelessWidget {
             onPressed: onCompanion,
             child: Text(
               l10n.composerCompanion,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        if (onGuestHandoff != null)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.open_in_new_outlined),
+            onPressed: onGuestHandoff,
+            child: Text(
+              l10n.composerGuestHandoff,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),

@@ -15,6 +15,7 @@ import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
+import 'package:pw_agent/agent/api/guest_handoff_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -81,6 +82,7 @@ class RemoteAgentApi
         ClientDevicesApi,
         ClientHandoffApi,
         CompanionUploadApi,
+        GuestHandoffApi,
         DeviceTrustApi,
         DevicePushApi,
         AttentionApi,
@@ -450,6 +452,12 @@ class RemoteAgentApi
   /// Старый демон не умеет маршрут, поэтому кнопка в композере скрыта.
   var _supportsCompanionUpload = false;
 
+  /// Поддерживает ли сервер гостевую ссылку на один чат.
+  ///
+  /// Признак — `supportsGuestHandoff` в рукопожатии или снимке присутствия.
+  /// Старый демон не умеет маршрут, поэтому пункт меню скрыт.
+  var _supportsGuestHandoff = false;
+
   /// Последний принятый снимок handoff.
   ///
   /// События обновляют его инкрементально, а `refreshHandoffs` заменяет
@@ -459,6 +467,8 @@ class RemoteAgentApi
   final _handoffChanges = StreamController<ClientHandoffEvent>.broadcast();
 
   final _closedGrants = StreamController<CompanionGrantClosed>.broadcast();
+
+  final _guestHandoffChanges = StreamController<GuestHandoffUpdate>.broadcast();
 
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
@@ -881,6 +891,9 @@ class RemoteAgentApi
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
+    if (json['supportsGuestHandoff'] == true) {
+      _supportsGuestHandoff = true;
+    }
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -1014,6 +1027,81 @@ class RemoteAgentApi
       '/client/companion/grants/${Uri.encodeComponent(grantId)}',
     );
   }
+
+  @override
+  bool get supportsGuestHandoff => _supportsGuestHandoff;
+
+  /// Открывает гостевую ссылку на [chatId].
+  ///
+  /// Ссылка строится на клиенте, как и у загрузки с телефона: так она указывает
+  /// на адрес, по которому это устройство уже подключено. Публичный адрес
+  /// демона (`baseUrl`) важнее: за SSH-туннелем `127.0.0.1` чужому экрану
+  /// недоступен.
+  @override
+  Future<GuestHandoffGrant> createGuestHandoff(
+    String chatId,
+    GuestHandoffScope scope,
+  ) async {
+    try {
+      final json = await _send(
+        'POST',
+        '/client/handoff/guest',
+        body: {'chatId': chatId, 'scope': scope.name},
+      );
+      _supportsGuestHandoff = true;
+      final map = _asMap(json);
+      final secret = _string(map, 'secret');
+      final path = _string(map, 'path');
+      final base = _string(map, 'baseUrl');
+      final expiresInMs = _int(map, 'expiresInMs');
+      final root = base.isEmpty ? baseUri : Uri.parse(base);
+      // Сохраняем префикс reverse proxy: `baseUrl` может быть
+      // `https://host/pw`, и страница живёт по `/pw/handoff`.
+      final prefix = root.path.replaceAll(RegExp(r'/+$'), '');
+      final page = path.isEmpty ? '/handoff' : path;
+      final link = root.replace(
+        path: '$prefix$page',
+        query: null,
+        fragment: 's=$secret',
+      );
+      return GuestHandoffGrant(
+        id: _string(map, 'grantId'),
+        url: link.toString(),
+        chatId: _string(map, 'chatId'),
+        chatTitle: _string(map, 'chatTitle'),
+        scope: GuestHandoffScope.parse(map['scope']) ?? scope,
+        // Остаток срока считает сервер: часы устройства могут расходиться,
+        // а ссылка должна жить ровно столько, сколько запись на сервере.
+        expiresAt: expiresInMs > 0
+            ? DateTime.now().toUtc().add(Duration(milliseconds: expiresInMs))
+            : _time(map, 'expiresAt'),
+      );
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsGuestHandoff = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> confirmGuestHandoff(String grantId, String code) async {
+    await _send(
+      'POST',
+      '/client/handoff/guest/${Uri.encodeComponent(grantId)}/confirm',
+      body: {'code': code},
+    );
+  }
+
+  @override
+  Future<void> revokeGuestHandoff(String grantId) async {
+    await _send(
+      'DELETE',
+      '/client/handoff/guest/${Uri.encodeComponent(grantId)}',
+    );
+  }
+
+  @override
+  Stream<GuestHandoffUpdate> get guestHandoffUpdates =>
+      _guestHandoffChanges.stream;
 
   @override
   Stream<ClientHandoffEvent> get handoffEvents => _handoffChanges.stream;
@@ -1672,6 +1760,9 @@ class RemoteAgentApi
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
+    if (json['supportsGuestHandoff'] == true) {
+      _supportsGuestHandoff = true;
+    }
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -1795,6 +1886,7 @@ class RemoteAgentApi
     await _pairingEvents.close();
     await _handoffChanges.close();
     await _closedGrants.close();
+    await _guestHandoffChanges.close();
     await _attentionChanges.close();
     await _attentionDue.close();
     await _pauseDigestDue.close();
@@ -3181,6 +3273,9 @@ class RemoteAgentApi
     if (map['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
+    if (map['supportsGuestHandoff'] == true) {
+      _supportsGuestHandoff = true;
+    }
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3249,6 +3344,7 @@ class RemoteAgentApi
     _supportsWorkspace = false;
     _supportsSideChats = false;
     _supportsCompanionUpload = false;
+    _supportsGuestHandoff = false;
     _handoffSnapshot = const ClientHandoffSnapshot();
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
@@ -3895,6 +3991,30 @@ class RemoteAgentApi
         if (!_closedGrants.isClosed) {
           _closedGrants.add(
             CompanionGrantClosed(
+              grantId: _string(json, 'grantId'),
+              chatId: _string(json, 'chatId'),
+              reason: _string(json, 'reason'),
+            ),
+          );
+        }
+      case 'guestHandoffApproved':
+        if (!_guestHandoffChanges.isClosed) {
+          _guestHandoffChanges.add(
+            GuestHandoffApproved(
+              grantId: _string(json, 'grantId'),
+              chatId: _string(json, 'chatId'),
+              scope:
+                  GuestHandoffScope.parse(json['scope']) ??
+                  GuestHandoffScope.read,
+              deviceName: _string(json, 'deviceName'),
+              expiresAt: _time(json, 'expiresAt'),
+            ),
+          );
+        }
+      case 'guestHandoffClosed':
+        if (!_guestHandoffChanges.isClosed) {
+          _guestHandoffChanges.add(
+            GuestHandoffClosed(
               grantId: _string(json, 'grantId'),
               chatId: _string(json, 'chatId'),
               reason: _string(json, 'reason'),

@@ -48,10 +48,13 @@ lock остаётся общим. Поэтому на desktop GUI сначала
 
 ## API
 
-Все endpoint'ы, кроме `/api/v1/health`, `GET /companion` и публичных
-маршрутов `/api/v1/companion/*`, требуют `Authorization: Bearer <token>`.
+Все endpoint'ы, кроме `/api/v1/health`, `GET /companion`, `GET /handoff` и
+публичных маршрутов `/api/v1/companion/*` и `/api/v1/handoff/{claim,status,chat,approvals/*}`,
+требуют `Authorization: Bearer <token>`.
 Компаньон вместо токена предъявляет короткоживущий секрет окна, который
-хранится только во фрагменте ссылки и заголовке `X-Companion-Grant`.
+хранится только во фрагменте ссылки и заголовке `X-Companion-Grant`. Гостевой
+экран сначала обменивает секрет на capability и дальше присылает её в
+`X-Handoff-Grant`; клиентской сессии у него нет.
 
 Все метки времени в JSON — ISO-8601 в UTC с суффиксом `Z`. Клиент хранит
 их как UTC и переводит в локальную зону только при отображении.
@@ -83,11 +86,19 @@ POST   /api/v1/client/pairing/claim  погасить код и получить
 DELETE /api/v1/client/pairing/{id}   отменить окно сопряжения
 POST   /api/v1/client/companion/grants  открыть окно «Добавить с телефона»
 DELETE /api/v1/client/companion/grants/{id}  закрыть окно загрузки
+POST   /api/v1/client/handoff/guest  открыть гостевую ссылку на один чат
+POST   /api/v1/client/handoff/guest/{id}/confirm  подтвердить код с чужого экрана
+DELETE /api/v1/client/handoff/guest/{id}  закрыть гостевой доступ
 GET    /companion                    лёгкая страница для телефона (без токена)
 POST   /api/v1/companion/claim       проверить секрет из QR
 POST   /api/v1/companion/upload      добавить файл в черновик
 POST   /api/v1/companion/text        добавить текст или диктовку в черновик
 POST   /api/v1/companion/complete    закрыть окно со страницы телефона
+GET    /handoff                      лёгкая страница гостевого экрана (без токена)
+POST   /api/v1/handoff/claim         проверить секрет и получить код
+POST   /api/v1/handoff/status        опрос: ожидает, подтверждён или закрыт
+GET    /api/v1/handoff/chat          снимок одного чата по capability
+PUT    /api/v1/handoff/approvals/{id}  решение по карточке (только allowOnce/deny)
 GET    /api/v1/client/devices/{id}/push     push-политика и наличие токена
 PUT    /api/v1/client/devices/{id}/push     зарегистрировать токен устройства
 PATCH  /api/v1/client/devices/{id}/push     политика и тихие часы устройства
@@ -439,6 +450,29 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   `sessionId` наружу не отдаются, только fingerprint. Handoff не останавливает
   ход агента: целевой экран догоняет `turnSnapshot`, как при обычном открытии
   чата.
+- Гостевой доступ по QR. `POST /client/handoff/guest` с `{"chatId": "…",
+  "scope": "read"|"approve"}` открывает ссылку на один чат для экрана без
+  `clientId` и без клиентской сессии. Ответ содержит `secret`, `path: "/handoff"`
+  и `expiresInMs`; ссылка собирается как `…/handoff#s=<secret>`. Секрет в
+  открытом виде не хранится, в памяти реестра только `SHA-256`. Гостевой экран
+  открывает `/handoff`, вызывает `POST /api/v1/handoff/claim` и получает
+  `code`, `chatTitle`, `scope` и срок. Код привязан к записи: владелец вводит
+  его на исходном устройстве в `POST /client/handoff/guest/{id}/confirm`.
+  Неверный код — `400 guest_handoff_code_invalid`; после пяти ошибок ссылка
+  закрывается (`403 guest_handoff_attempts_exhausted`). После подтверждения
+  `POST /api/v1/handoff/status` отдаёт `capability` и `generation`; с этой
+  capability `GET /api/v1/handoff/chat` возвращает последние 200 сообщений,
+  состояние хода и, для `approve`, ожидающие подтверждения. Гость не может
+  писать в чат, менять черновик или очередь: у него нет ни `sessionId`, ни
+  мутирующих маршрутов. Для `approve` разрешены только `allowOnce` и `deny`
+  (`PUT /api/v1/handoff/approvals/{id}`); опасное действие по живой карточке
+  всё равно требует доверенного устройства. Решение, меняющее чат, после
+  передачи другому экрану отклоняется `409 chat_handed_off`, а `deny` проходит
+  как остановка с любого экрана. Ссылка живёт 15 минут; `DELETE
+  /client/handoff/guest/{id}`, удаление чата, исчезновение исходного экрана и
+  истечение срока закрывают доступ. Исходный экран получает адресные события
+  `guestHandoffApproved` и `guestHandoffClosed`; гостевой экран узнаёт о конце
+  доступа следующим опросом `status` или `chat`.
 - Сопряжение и доверие. `POST /client/devices/self/pair` ставит ключ текущему
   устройству без кода и возвращает его `deviceToken`. Это первый шаг, пока
   требование выключено, и восстановление после потери ключа: новый ключ
@@ -658,6 +692,7 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `chatStatusChanged`, `clientSessionsChanged`, `handoffRequested`,
 `handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
 `companionUploadReceived`, `companionGrantClosed`,
+`guestHandoffApproved`, `guestHandoffClosed`,
 `attentionDue`, `notificationDigestDue`, `modelRuntime`. `modelRuntime` —
 глобальное состояние загрузки моделей, не привязанное к чату; оно приходит и в
 чат-фильтрованный SSE. `chatStatusChanged` несёт тот же снимок, что и
@@ -691,6 +726,13 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 число символов и новую ревизию черновика. `companionGrantClosed` с причиной
 `expired`, `revoked`, `completed`, `session_gone` или `chat_deleted` убирает
 диалог, когда ссылка больше не действует.
+
+`guestHandoffApproved` приходит только исходному экрану и содержит `grantId`,
+`chatId`, `chatTitle`, `scope`, `deviceName` (подсказку браузера, не
+идентификатор), `generation` и `expiresAt`. `guestHandoffClosed` с причиной
+`expired`, `revoked`, `attempts_exhausted`, `session_gone` или `chat_deleted`
+убирает диалог с QR: подтверждать больше нечего. Гостевой экран событий SSE не
+получает — у него нет сессии, и он опрашивает `status`/`chat`.
 
 Без `?chatId=` поток остаётся глобальным, но тяжёлые события открытых чатов
 (`textDelta`, `reasoningDelta`, `messageAdded`, `turnSnapshot`, `runChanged`,

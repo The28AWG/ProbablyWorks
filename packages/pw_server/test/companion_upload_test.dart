@@ -173,5 +173,7 @@ void main() {
     // Секрет не должен попадать в отдаваемый шаблон: он приходит из fragment
     // и читается уже в браузере телефона.
     expect(english, contains('location.hash'));
+    // Сообщение об ошибке живёт в отдельной карточке: fatal скрывает #loading.
+    expect(english, contains(r"show($('fatalCard'))"));
   });
 }

@@ -175,7 +175,11 @@ final class CompanionPage {
   <div class="muted" id="subtitle">__TITLE__</div>
   <section class="card" id="loading">
     <div class="row"><span class="muted" id="checking"></span><span class="spinner" style="border-color:#2563eb33;border-top-color:#2563eb"></span></div>
-    <p class="status error hidden" id="fatal"></p>
+  </section>
+  <!-- Ошибка живёт вне карточки загрузки: fatal скрывает её, поэтому сообщение
+       внутри #loading было бы невидимым вместе со спиннером. -->
+  <section class="card hidden" id="fatalCard">
+    <p class="status error" id="fatal"></p>
   </section>
   <section class="card hidden" id="content">
     <div class="row">
@@ -254,7 +258,7 @@ function status(text, kind) {
 function fatal(text) {
   hide($('loading'));
   hide($('content'));
-  show($('fatal'));
+  show($('fatalCard'));
   $('fatal').textContent = text;
 }
 function newId() {

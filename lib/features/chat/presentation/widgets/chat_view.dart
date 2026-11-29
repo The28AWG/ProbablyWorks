@@ -25,6 +25,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_meta_bar.
 import 'package:probably_works/features/chat/presentation/widgets/chat_timeline.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_welcome.dart';
 import 'package:probably_works/features/chat/presentation/widgets/companion_upload_dialog.dart';
+import 'package:probably_works/features/chat/presentation/widgets/guest_handoff_dialog.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/chats/presentation/fork_tasks_prompt.dart';
@@ -425,6 +426,10 @@ class _ChatBodyState extends State<ChatBody> {
                       onCompanion:
                           bloc.supportsCompanionUpload && !state.unsaved
                           ? () => _openCompanionUpload(bloc)
+                          : null,
+                      onGuestHandoff:
+                          bloc.supportsGuestHandoff && !state.unsaved
+                          ? () => _openGuestHandoff(bloc)
                           : null,
                       onRemoveAttachment: (index) =>
                           bloc.add(ChatAttachmentRemoved(index)),
@@ -981,6 +986,25 @@ class _ChatBodyState extends State<ChatBody> {
     // Окно короткое, но закрытие диалога должно освобождать его сразу:
     // телефон, который ещё не открыл ссылку, не получит доступ после этого.
     await bloc.revokeCompanionGrant(grant.id);
+  }
+
+  /// Открывает QR для показа чата на неавторизованном устройстве.
+  ///
+  /// Диалог сам создаёт ссылку для выбранной области доступа и отзывает
+  /// неподтверждённую при закрытии. Подтверждённый доступ живёт до истечения
+  /// срока или явного закрытия: пользователь может закрыть диалог, оставив
+  /// телевизор показывать чат.
+  Future<void> _openGuestHandoff(ChatBloc bloc) async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => GuestHandoffDialog(
+        create: bloc.createGuestHandoff,
+        confirm: bloc.confirmGuestHandoff,
+        revoke: bloc.revokeGuestHandoff,
+        updates: bloc.guestHandoffUpdates,
+      ),
+    );
   }
 
   Future<void> _pickEditFiles() => _pickInto(intoEdit: true);

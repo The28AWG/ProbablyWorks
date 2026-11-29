@@ -322,7 +322,7 @@ NotificationDelivery {
 | Offline-outbox (реализовано локально) | Может рвать соединение | Идемпотентные действия | Локальная очередь, retry |
 | C6. Side chat | Транспорт | `kind: side`, origin | Навигация |
 | C7. Companion upload | Fallback/сигналинг | Приём файла, draft | Камера/файл/диктовка |
-| C8. QR-handoff | Rendezvous | Grant scope/TTL/generation | Одноразовая capability |
+| Гостевой доступ по QR (реализовано локально) | Rendezvous | Grant scope/TTL/generation | Одноразовая capability |
 | C9. Mirror/follow | Транспорт presence | `mirrorOf`, anchor | Read-only наблюдение |
 | C10. Cross-host | Транспорт между агентами | Workspace/host state | Выбор хоста |
 
@@ -389,7 +389,7 @@ relay не хранит handoff; запись лежит на агенте.
 - `generation` для отзыва;
 - relay — только rendezvous, не хранилище.
 
-Это расширение C8, а не замена device-ключей.
+Это расширение гостевого доступа по QR, а не замена device-ключей.
 
 ### 7.5. Рабочая область
 

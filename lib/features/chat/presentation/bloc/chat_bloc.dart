@@ -13,6 +13,7 @@ import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/companion_upload_api.dart';
+import 'package:pw_agent/agent/api/guest_handoff_api.dart';
 import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
@@ -1139,6 +1140,53 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     } on Object catch (error, stack) {
       // Окно истечёт само: неудачная отмена не должна мешать закрыть диалог.
       AppLog.root.warning('cannot revoke companion upload grant', error, stack);
+    }
+  }
+
+  /// Умеет ли подключённый сервер открыть чат на неавторизованном экране.
+  ///
+  /// Встроенный агент без HTTP-сервера ссылку не выдаёт, старый демон не знает
+  /// маршрута: пункт меню скрыт.
+  bool get supportsGuestHandoff {
+    final Object hub = _hub;
+    return hub is GuestHandoffApi && hub.supportsGuestHandoff;
+  }
+
+  /// Подтверждения и закрытия гостевых ссылок этого экрана.
+  Stream<GuestHandoffUpdate>? get guestHandoffUpdates {
+    final Object hub = _hub;
+    return hub is GuestHandoffApi ? hub.guestHandoffUpdates : null;
+  }
+
+  /// Открывает гостевую ссылку на текущий чат.
+  ///
+  /// Возвращает `null`, если бэкенд не умеет гостевой доступ или чат ещё не
+  /// сохранён на сервере.
+  Future<GuestHandoffGrant?> createGuestHandoff(GuestHandoffScope scope) async {
+    final chatId = state.chatId;
+    final Object hub = _hub;
+    if (chatId == null || state.unsaved || hub is! GuestHandoffApi) {
+      return null;
+    }
+    return hub.createGuestHandoff(chatId, scope);
+  }
+
+  /// Подтверждает гостевой экран кодом с него.
+  Future<void> confirmGuestHandoff(String grantId, String code) async {
+    final Object hub = _hub;
+    if (hub is! GuestHandoffApi) return;
+    await hub.confirmGuestHandoff(grantId, code);
+  }
+
+  /// Закрывает гостевой доступ, когда он больше не нужен.
+  Future<void> revokeGuestHandoff(String grantId) async {
+    final Object hub = _hub;
+    if (hub is! GuestHandoffApi) return;
+    try {
+      await hub.revokeGuestHandoff(grantId);
+    } on Object catch (error, stack) {
+      // Ссылка истечёт сама: неудачная отмена не должна мешать закрыть диалог.
+      AppLog.root.warning('cannot revoke guest handoff', error, stack);
     }
   }
 

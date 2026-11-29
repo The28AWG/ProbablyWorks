@@ -58,7 +58,9 @@ import 'package:pw_server/src/api/client_handoff.dart';
 import 'package:pw_server/src/api/client_session.dart';
 import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/api/device_pairing.dart';
+import 'package:pw_server/src/api/guest_handoff.dart';
 import 'package:pw_server/src/web/companion_page.dart';
+import 'package:pw_server/src/web/guest_handoff_page.dart';
 import 'package:pw_server/src/web/static_web.dart';
 
 /// Локальный HTTP API поверх агента.
@@ -92,6 +94,7 @@ final class ApiServer {
     ClientHandoffRegistry? handoffs,
     CompanionUploadRegistry? companionUploads,
     CompanionUploadStore? companionUploadStore,
+    GuestHandoffRegistry? guestHandoffs,
     this.companionBaseUrl,
     this.clientDevices,
     this.devicePush,
@@ -108,6 +111,7 @@ final class ApiServer {
        _handoffs = handoffs ?? ClientHandoffRegistry(),
        _companionUploads = companionUploads ?? CompanionUploadRegistry(),
        _companionStore = companionUploadStore ?? MemoryCompanionUploadStore(),
+       _guestHandoffs = guestHandoffs ?? GuestHandoffRegistry(),
        _pairing = pairing ?? DevicePairingService(),
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
        assert(maxConcurrentRequests > 0),
@@ -157,6 +161,18 @@ final class ApiServer {
         );
       }
     };
+    // Ссылка на гостевой экран перестала действовать. Исходное устройство
+    // убирает диалог с QR: подтверждать уже нечего.
+    _guestHandoffs.onClosed = (grants, reason) {
+      for (final grant in grants) {
+        _emitGuestHandoffEvent(
+          name: 'guestHandoffClosed',
+          chatId: grant.chatId,
+          targetSessionId: grant.createdBySessionId,
+          data: {'grantId': grant.id, 'chatId': grant.chatId, 'reason': reason},
+        );
+      }
+    };
     // Сессия исчезает раньше следующего снимка: сохраняем её последнюю
     // активность в реестре устройств, иначе офлайн-устройство показывало бы
     // время рукопожатия вместо последнего запроса.
@@ -187,6 +203,19 @@ final class ApiServer {
           data: {
             'grantId': window.id,
             'chatId': window.chatId,
+            'reason': 'session_gone',
+          },
+        );
+      }
+      // Исходный экран исчез: гостевая ссылка не должна переживать его.
+      for (final grant in _guestHandoffs.cleanupSession(session.id)) {
+        _emitGuestHandoffEvent(
+          name: 'guestHandoffClosed',
+          chatId: grant.chatId,
+          targetSessionId: grant.createdBySessionId,
+          data: {
+            'grantId': grant.id,
+            'chatId': grant.chatId,
             'reason': 'session_gone',
           },
         );
@@ -259,6 +288,12 @@ final class ApiServer {
   /// Ограничение защищает черновик и контекст модели от случайно включённой
   /// длинной диктовки. Двадцать тысяч символов — это несколько страниц.
   static const _companionMaxTextChars = 20000;
+
+  /// Сколько последних сообщений отдаётся гостевому экрану.
+  ///
+  /// Телевизор или чужой браузер не должен скачивать всю переписку за год:
+  /// для «продолжить с этого места» достаточно недавнего контекста.
+  static const _guestMaxMessages = 200;
 
   /// Версия протокола клиентских сессий. Одна на рукопожатие и проверку
   /// демона, чтобы клиент и сервер не разошлись в допущении.
@@ -367,6 +402,12 @@ final class ApiServer {
   /// Содержимое, загруженное с телефона. На него ссылаются черновики.
   final CompanionUploadStore _companionStore;
 
+  /// Короткоживущие доступы к одному чату для неавторизованных экранов.
+  ///
+  /// Не путать с [ClientHandoffRegistry]: там передача управления между
+  /// своими установками, здесь — узкая гостевая capability без `clientId`.
+  final GuestHandoffRegistry _guestHandoffs;
+
   /// Внешний адрес сервера для QR.
   ///
   /// `null` — клиент строит ссылку из своего base URL. Явное значение нужно,
@@ -444,6 +485,7 @@ final class ApiServer {
     _handoffs.dispose();
     _companionUploads.dispose();
     _companionStore.dispose();
+    _guestHandoffs.dispose();
     await _stateEvents.close();
     await _server?.close(force: true);
     _server = null;
@@ -472,7 +514,8 @@ final class ApiServer {
       // она принимает секрет окна, а не Bearer-токен.
       if (web case final staticWeb?
           when !_isApiPath(request.uri.path) &&
-              !_isCompanionPagePath(request.uri.path)) {
+              !_isCompanionPagePath(request.uri.path) &&
+              !_isGuestPagePath(request.uri.path)) {
         audit = false;
         await staticWeb.serve(request, response);
         return;
@@ -511,6 +554,14 @@ final class ApiServer {
         return;
       }
 
+      // Гостевой экран: один чат по ссылке из QR. Bearer-токена нет, секрет
+      // лежит во фрагменте и проверяется публичным маршрутом.
+      if (request.method == 'GET' && _isGuestPagePath(request.uri.path)) {
+        audit = false;
+        _serveGuestHandoffPage(request, response);
+        return;
+      }
+
       if (_activeRequests >= maxConcurrentRequests) {
         errorCode = 'server_busy';
         _error(
@@ -531,7 +582,8 @@ final class ApiServer {
           token = ApiAccessLog.fingerprint(header.replaceFirst('Bearer ', ''));
         }
         final companionRequest = _isCompanionApiPath(request.uri.path);
-        if (!companionRequest && !_authorized(request)) {
+        final guestRequest = _isGuestApiPath(request.uri.path);
+        if (!companionRequest && !guestRequest && !_authorized(request)) {
           auth = header == null ? 'missing' : 'invalid';
           errorCode = 'unauthorized';
           response.headers.set(
@@ -547,9 +599,13 @@ final class ApiServer {
           );
           return;
         }
-        if (companionRequest) auth = 'companion';
+        if (companionRequest) {
+          auth = 'companion';
+        } else if (guestRequest) {
+          auth = 'guest';
+        }
         final sessionHeader = request.headers.value(_clientSessionHeader);
-        if (!companionRequest && !_sessionExempt(request)) {
+        if (!companionRequest && !guestRequest && !_sessionExempt(request)) {
           if (sessionHeader == null || sessionHeader.isEmpty) {
             if (requireSession) {
               errorCode = 'session_required';
@@ -694,7 +750,7 @@ final class ApiServer {
         'Authorization, Content-Type, x-request-id, '
             'x-client-id, x-client-app, x-client-package, x-client-version, '
             'x-client-build, x-client-platform, x-client-name, '
-            'x-client-session',
+            'x-client-session, x-handoff-grant',
       )
       ..set('Access-Control-Max-Age', '600');
     if (request.method != 'OPTIONS') return false;
@@ -729,6 +785,20 @@ final class ApiServer {
       path == '/api/v1/companion/text' ||
       path == '/api/v1/companion/complete';
 
+  /// Лёгкая страница гостевого экрана.
+  static bool _isGuestPagePath(String path) =>
+      path == '/handoff' || path == '/handoff/';
+
+  /// Публичные маршруты гостевого экрана.
+  ///
+  /// Только они обходятся без Bearer-токена и клиентской сессии. Всё остальное
+  /// под тем же префиксом остаётся API и требует обычной авторизации.
+  static bool _isGuestApiPath(String path) =>
+      path == '/api/v1/handoff/claim' ||
+      path == '/api/v1/handoff/status' ||
+      path == '/api/v1/handoff/chat' ||
+      path.startsWith('/api/v1/handoff/approvals/');
+
   /// Отдаёт страницу компаньона без кеширования.
   void _serveCompanionPage(HttpRequest request, HttpResponse response) {
     final language = request.headers.value(HttpHeaders.acceptLanguageHeader);
@@ -741,6 +811,23 @@ final class ApiServer {
       ..headers.set('x-content-type-options', 'nosniff')
       ..headers.set('x-frame-options', 'DENY')
       ..write(CompanionPage.render(russian: russian));
+  }
+
+  /// Отдаёт страницу гостевого экрана без кеширования.
+  ///
+  /// Страница не должна попадать в кеш и в историю: по ссылке можно открыть
+  /// один чат, а после истечения доступа она уже бесполезна.
+  void _serveGuestHandoffPage(HttpRequest request, HttpResponse response) {
+    final language = request.headers.value(HttpHeaders.acceptLanguageHeader);
+    final russian = language != null && language.toLowerCase().startsWith('ru');
+    response
+      ..statusCode = HttpStatus.ok
+      ..headers.contentType = ContentType.html
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-store')
+      ..headers.set('referrer-policy', 'no-referrer')
+      ..headers.set('x-content-type-options', 'nosniff')
+      ..headers.set('x-frame-options', 'DENY')
+      ..write(GuestHandoffPage.render(russian: russian));
   }
 
   static String? _clientHeader(HttpRequest request, String name) {
@@ -1199,6 +1286,8 @@ final class ApiServer {
         return _routeClient(request, rest);
       case 'companion':
         return _routeCompanion(request, rest);
+      case 'handoff':
+        return _routeGuestHandoff(request, rest);
       case 'search':
         if (rest.isEmpty && request.method == 'GET') return _search(request);
       case 'chats':
@@ -1358,6 +1447,27 @@ final class ApiServer {
         rest.first == 'handoff' &&
         request.method == 'POST') {
       return _requestHandoff(request);
+    }
+    // Гостевая ссылка на чат: отдельная модель, не сессия и не handoff
+    // управления. Маршруты стоят рядом, чтобы клиент видел одну область API.
+    if (rest.length == 2 &&
+        rest.first == 'handoff' &&
+        rest[1] == 'guest' &&
+        request.method == 'POST') {
+      return _startGuestHandoff(request);
+    }
+    if (rest.length == 4 &&
+        rest.first == 'handoff' &&
+        rest[1] == 'guest' &&
+        rest[3] == 'confirm' &&
+        request.method == 'POST') {
+      return _confirmGuestHandoff(request, rest[2]);
+    }
+    if (rest.length == 3 &&
+        rest.first == 'handoff' &&
+        rest[1] == 'guest' &&
+        request.method == 'DELETE') {
+      return _revokeGuestHandoff(request, rest[2]);
     }
     if (rest.length == 3 && rest.first == 'handoff') {
       if (rest[2] == 'accept' && request.method == 'POST') {
@@ -1523,6 +1633,8 @@ final class ApiServer {
       'supportsWorkspace': true,
       // Новый сервер умеет открыть окно «Добавить с телефона».
       'supportsCompanionUpload': true,
+      // Новый сервер умеет открыть один чат на неавторизованном устройстве.
+      'supportsGuestHandoff': true,
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
       'supportsSideChats': _supportsSideChats,
@@ -1736,6 +1848,8 @@ final class ApiServer {
       'supportsHandoff': true,
       'supportsWorkspace': true,
       'supportsCompanionUpload': true,
+      // Новый сервер умеет открыть один чат на неавторизованном устройстве.
+      'supportsGuestHandoff': true,
       'supportsSideChats': _supportsSideChats,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
@@ -1772,6 +1886,8 @@ final class ApiServer {
       'supportsHandoff': true,
       'supportsWorkspace': true,
       'supportsCompanionUpload': true,
+      // Новый сервер умеет открыть один чат на неавторизованном устройстве.
+      'supportsGuestHandoff': true,
       'supportsSideChats': _supportsSideChats,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
@@ -2596,6 +2712,376 @@ final class ApiServer {
     if (_stateEvents.isClosed) return;
     _stateEvents.add(
       _CompanionEvent(
+        name: name,
+        chatId: chatId,
+        targetSessionId: targetSessionId,
+        data: data,
+      ),
+    );
+  }
+
+  /// Открывает гостевую ссылку на один чат.
+  ///
+  /// Секрет и QR живут только в ответе: в реестре остаётся хеш. Гостевой экран
+  /// не получает Bearer-токен и не становится клиентской сессией — у него
+  /// отдельная узкая capability.
+  Future<void> _startGuestHandoff(HttpRequest request) async {
+    final session = _requireHandoffSession(request);
+    final body = await _body(request);
+    final chatId = _string(body, 'chatId');
+    _requireChatOwner(request, chatId);
+    final scope = GuestHandoffScope.parse(
+      body['scope'] ?? GuestHandoffScope.read.name,
+    );
+    if (scope == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_guest_handoff_scope',
+        'scope must be "read" or "approve"',
+      );
+    }
+    final chat = await _backend.chat(chatId);
+    if (chat == null) {
+      throw AgentApiException(
+        HttpStatus.notFound,
+        'chat_not_found',
+        'chat $chatId not found',
+      );
+    }
+    final started = _guestHandoffs.start(
+      chatId: chatId,
+      chatTitle: chat.title,
+      sessionId: session.id,
+      scope: scope,
+    );
+    final grant = started.grant;
+    _json(request.response, HttpStatus.ok, {
+      'grantId': grant.id,
+      'chatId': grant.chatId,
+      'chatTitle': grant.chatTitle,
+      'scope': grant.scope.name,
+      'secret': started.secret,
+      'path': '/handoff',
+      'baseUrl': companionBaseUrl,
+      'createdAt': grant.createdAt.toUtc().toIso8601String(),
+      'expiresAt': grant.expiresAt.toUtc().toIso8601String(),
+      'expiresInMs': max(
+        0,
+        grant.expiresAt.difference(_guestHandoffs.now).inMilliseconds,
+      ),
+    });
+  }
+
+  /// Подтверждает гостевой экран кодом, который он показал.
+  ///
+  /// Код привязан к конкретной записи: подменённый QR приведёт к другому
+  /// grant, и код с чужого экрана не подойдёт к этой ссылке.
+  Future<void> _confirmGuestHandoff(HttpRequest request, String id) async {
+    final session = _requireHandoffSession(request);
+    final body = await _body(request);
+    final code = body['code'];
+    if (code is! String || code.trim().isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_guest_handoff_code',
+        'code must be a non-empty string',
+      );
+    }
+    final result = _guestHandoffs.confirm(
+      id: id,
+      code: code,
+      sessionId: session.id,
+    );
+    final grant = result.grant;
+    if (grant == null) {
+      throw switch (result.failure) {
+        GuestHandoffConfirmFailure.wrongCode => const AgentApiException(
+          HttpStatus.badRequest,
+          'guest_handoff_code_invalid',
+          'the code does not match this link',
+        ),
+        GuestHandoffConfirmFailure.attemptsExhausted => const AgentApiException(
+          HttpStatus.forbidden,
+          'guest_handoff_attempts_exhausted',
+          'too many wrong codes; open a new link',
+        ),
+        _ => const AgentApiException(
+          HttpStatus.notFound,
+          'guest_handoff_unavailable',
+          'the guest link is no longer available',
+        ),
+      };
+    }
+    _emitGuestHandoffEvent(
+      name: 'guestHandoffApproved',
+      chatId: grant.chatId,
+      targetSessionId: grant.createdBySessionId,
+      data: {
+        'grantId': grant.id,
+        'chatId': grant.chatId,
+        'chatTitle': grant.chatTitle,
+        'scope': grant.scope.name,
+        'deviceName': grant.targetName,
+        'generation': grant.generation,
+        'expiresAt': grant.expiresAt.toUtc().toIso8601String(),
+      },
+    );
+    _json(request.response, HttpStatus.ok, {
+      'ok': true,
+      'grantId': grant.id,
+      'scope': grant.scope.name,
+      'generation': grant.generation,
+      'expiresAt': grant.expiresAt.toUtc().toIso8601String(),
+    });
+  }
+
+  /// Закрывает гостевой доступ досрочно. Идемпотентно.
+  Future<void> _revokeGuestHandoff(HttpRequest request, String id) {
+    final session = _requireHandoffSession(request);
+    final grant = _guestHandoffs.revoke(id, session.id);
+    if (grant != null) {
+      _emitGuestHandoffEvent(
+        name: 'guestHandoffClosed',
+        chatId: grant.chatId,
+        targetSessionId: grant.createdBySessionId,
+        data: {
+          'grantId': grant.id,
+          'chatId': grant.chatId,
+          'reason': 'revoked',
+        },
+      );
+    }
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Публичные маршруты гостевого экрана.
+  Future<void> _routeGuestHandoff(
+    HttpRequest request,
+    List<String> rest,
+  ) async {
+    if (rest.length == 1 && rest.first == 'claim' && request.method == 'POST') {
+      return _claimGuestHandoff(request);
+    }
+    if (rest.length == 1 &&
+        rest.first == 'status' &&
+        request.method == 'POST') {
+      return _guestHandoffStatus(request);
+    }
+    if (rest.length == 1 && rest.first == 'chat' && request.method == 'GET') {
+      return _guestChat(request);
+    }
+    if (rest.length == 2 &&
+        rest.first == 'approvals' &&
+        request.method == 'PUT') {
+      return _guestApproval(request, rest[1]);
+    }
+    throw const AgentApiException(
+      HttpStatus.notFound,
+      'not_found',
+      'unknown guest handoff endpoint',
+    );
+  }
+
+  /// Проверяет секрет из QR и отдаёт гостевому экрану код и параметры.
+  Future<void> _claimGuestHandoff(HttpRequest request) async {
+    final body = await _body(request);
+    final secret = body['secret'];
+    if (secret is! String || secret.trim().isEmpty) {
+      throw _invalidGuestHandoff();
+    }
+    final grant = _guestHandoffs.find(secret);
+    if (grant == null) throw _invalidGuestHandoff();
+    final name = body['name'];
+    if (name is String) {
+      _guestHandoffs.rememberTarget(grant, ClientDevice.sanitizeName(name));
+    }
+    _json(
+      request.response,
+      HttpStatus.ok,
+      _guestHandoffJson(grant, includeCode: true),
+    );
+  }
+
+  /// Опрос статуса. После подтверждения отдаёт capability для запросов гостя.
+  Future<void> _guestHandoffStatus(HttpRequest request) async {
+    final body = await _body(request);
+    final secret = body['secret'];
+    if (secret is! String || secret.trim().isEmpty) {
+      throw _invalidGuestHandoff();
+    }
+    final grant = _guestHandoffs.find(secret);
+    if (grant == null) throw _invalidGuestHandoff();
+    _json(request.response, HttpStatus.ok, {
+      ..._guestHandoffJson(grant, includeCode: true),
+      if (grant.status == GuestHandoffStatus.approved)
+        'capability': grant.capability,
+      'generation': grant.generation,
+    });
+  }
+
+  /// Снимок одного чата для гостя.
+  ///
+  /// Отдаётся только то, что нужно для просмотра: история без черновика,
+  /// вложений и служебных полей. Размер ограничен, чтобы телевизор не
+  /// скачивал всю переписку за год.
+  Future<void> _guestChat(HttpRequest request) async {
+    final grant = _requireGuestGrant(request);
+    final chat = await _backend.chat(grant.chatId);
+    if (chat == null) {
+      throw AgentApiException(
+        HttpStatus.notFound,
+        'chat_not_found',
+        'chat ${grant.chatId} not found',
+      );
+    }
+    final messages = await _backend.messages(grant.chatId);
+    final start = messages.length > _guestMaxMessages
+        ? messages.length - _guestMaxMessages
+        : 0;
+    final visible = messages.sublist(start);
+    final approvals = grant.scope == GuestHandoffScope.approve
+        ? await _backend.pendingApprovals(grant.chatId)
+        : const <ApprovalRequest>[];
+    _json(request.response, HttpStatus.ok, {
+      'grantId': grant.id,
+      'chatId': grant.chatId,
+      'chatTitle': chat.title,
+      'scope': grant.scope.name,
+      'generation': grant.generation,
+      'running': _backend.runningChatIds.contains(chat.id),
+      'waiting': _backend.waitingChatIds.contains(chat.id),
+      'truncated': start > 0,
+      'messages': [for (final message in visible) _guestMessageJson(message)],
+      'approvals': [
+        for (final approval in approvals)
+          if (approval.chatId == grant.chatId)
+            {
+              'id': approval.id,
+              'toolName': approval.toolName,
+              'summary': approval.summary,
+              'reason': approval.reason,
+              'risk': approval.risk.name,
+              // Гость не является доверенным устройством: опасное действие
+              // он сможет только отклонить.
+              'requiresTrustedDevice':
+                  approval.risk == ApprovalRisk.destructive,
+            },
+      ],
+    });
+  }
+
+  /// Решение по карточке подтверждения с гостевого экрана.
+  ///
+  /// Разрешены только «один раз» и отказ. `allowTurn`/`allowChat` расширяют
+  /// политику чата и остаются на основном устройстве.
+  Future<void> _guestApproval(HttpRequest request, String id) async {
+    final grant = _requireGuestGrant(request);
+    if (grant.scope != GuestHandoffScope.approve) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'guest_handoff_scope_denied',
+        'this guest link cannot approve actions',
+      );
+    }
+    final body = await _body(request);
+    final action = switch (_string(body, 'action')) {
+      'allowOnce' => ApprovalAction.allowOnce,
+      'deny' => ApprovalAction.deny,
+      final value => throw AgentApiException(
+        HttpStatus.badRequest,
+        'bad_action',
+        'guest approval allows only allowOnce or deny: $value',
+      ),
+    };
+    final pending = _requireApprovalLookup(_backend).pendingApproval(id);
+    if (pending == null || pending.chatId != grant.chatId) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'approval_not_found',
+        'the approval request is no longer waiting in this chat',
+      );
+    }
+    // Решение меняет общий чат, поэтому с экрана, которому чат не принадлежит,
+    // оно отклоняется так же, как правка сообщения. Отказ — исключение: это
+    // остановка, а не изменение, и она должна работать с любого экрана, как и
+    // в обычном маршруте подтверждений.
+    if (action != ApprovalAction.deny) {
+      final owner = _handoffs.ownerOf(grant.chatId);
+      if (owner != null && owner.ownerSessionId != grant.createdBySessionId) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'chat_handed_off',
+          'the chat is controlled by another screen',
+        );
+      }
+    }
+    if (action == ApprovalAction.allowOnce &&
+        pending.risk == ApprovalRisk.destructive) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'approval_requires_trusted_device',
+        'destructive actions can be approved from a trusted device only',
+      );
+    }
+    await _backend.resolveApproval(id, action);
+    _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Гость по capability из заголовка. Неизвестный и истёкший токен
+  /// неразличимы: подбор не должен подтверждаться разными ответами.
+  GuestHandoffGrant _requireGuestGrant(HttpRequest request) {
+    final token = request.headers.value('x-handoff-grant');
+    final grant = token == null ? null : _guestHandoffs.byCapability(token);
+    if (grant == null) throw _invalidGuestHandoff();
+    return grant;
+  }
+
+  AgentApiException _invalidGuestHandoff() => const AgentApiException(
+    HttpStatus.forbidden,
+    'guest_handoff_invalid',
+    'the guest link is invalid or has expired',
+  );
+
+  /// JSON записи для гостевого экрана. [includeCode] выключен при создании:
+  /// код должен прийти с чужого экрана, а не из ответа исходному устройству.
+  Map<String, Object?> _guestHandoffJson(
+    GuestHandoffGrant grant, {
+    required bool includeCode,
+  }) => {
+    'grantId': grant.id,
+    'chatId': grant.chatId,
+    'chatTitle': grant.chatTitle,
+    'scope': grant.scope.name,
+    'status': grant.status.name,
+    if (includeCode) 'code': grant.code,
+    'createdAt': grant.createdAt.toUtc().toIso8601String(),
+    'expiresAt': grant.expiresAt.toUtc().toIso8601String(),
+    'expiresInMs': max(
+      0,
+      grant.expiresAt.difference(_guestHandoffs.now).inMilliseconds,
+    ),
+  };
+
+  /// Компактное сообщение для гостевого экрана.
+  Map<String, Object?> _guestMessageJson(ChatMessage message) => {
+    'seq': message.seq,
+    'role': message.role.name,
+    'text': message.text,
+    'toolNames': [for (final call in message.toolCalls) call.name],
+    'createdAt': message.createdAt.toUtc().toIso8601String(),
+  };
+
+  /// Сообщает исходному экрану о состоянии гостевой ссылки.
+  void _emitGuestHandoffEvent({
+    required String name,
+    required String chatId,
+    required String targetSessionId,
+    required Map<String, Object?> data,
+  }) {
+    if (_stateEvents.isClosed) return;
+    _stateEvents.add(
+      _GuestHandoffEvent(
         name: name,
         chatId: chatId,
         targetSessionId: targetSessionId,
@@ -4174,6 +4660,18 @@ final class ApiServer {
               },
             );
           }
+          for (final grant in _guestHandoffs.cleanupChat(chatId)) {
+            _emitGuestHandoffEvent(
+              name: 'guestHandoffClosed',
+              chatId: grant.chatId,
+              targetSessionId: grant.createdBySessionId,
+              data: {
+                'grantId': grant.id,
+                'chatId': grant.chatId,
+                'reason': 'chat_deleted',
+              },
+            );
+          }
           _emitChatDeleted(chatId);
         }
         return _json(request.response, HttpStatus.ok, {'chatIds': ids});
@@ -5042,6 +5540,18 @@ final class ApiServer {
           data: {
             'grantId': window.id,
             'chatId': window.chatId,
+            'reason': 'chat_deleted',
+          },
+        );
+      }
+      for (final grant in _guestHandoffs.cleanupChat(chatId)) {
+        _emitGuestHandoffEvent(
+          name: 'guestHandoffClosed',
+          chatId: grant.chatId,
+          targetSessionId: grant.createdBySessionId,
+          data: {
+            'grantId': grant.id,
+            'chatId': grant.chatId,
             'reason': 'chat_deleted',
           },
         );
@@ -6012,6 +6522,10 @@ final class ApiServer {
         // Прогресс загрузки с телефона видит только окно, открывшее QR.
         if (targetSessionId != sessionId) return;
       }
+      if (event case _GuestHandoffEvent(:final targetSessionId)) {
+        // Состояние гостевой ссылки видит только исходное устройство.
+        if (targetSessionId != sessionId) return;
+      }
       if (!_matchesChat(event, filterChatId)) return;
       final subscribed = subscriptions();
       if (event is AgentMessageAdded &&
@@ -6920,6 +7434,7 @@ String? _eventChatId(Object event) => switch (event) {
   _AttentionDue value => value.chatId,
   _HandoffEvent value => value.chatId,
   _CompanionEvent value => value.chatId,
+  _GuestHandoffEvent value => value.chatId,
   _ => null,
 };
 
@@ -7092,6 +7607,8 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'supportsHandoff': true,
       'supportsWorkspace': true,
       'supportsCompanionUpload': true,
+      // Новый сервер умеет открыть один чат на неавторизованном устройстве.
+      'supportsGuestHandoff': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
@@ -7149,6 +7666,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
     },
   ),
   _CompanionEvent value => (value.name, value.data),
+  _GuestHandoffEvent value => (value.name, value.data),
   _HandoffEvent value => (
     value.name,
     value.name == 'handoffAccepted'
@@ -7266,6 +7784,24 @@ final class _DevicePaired {
 /// не должны показывать чужой QR или чужой прогресс.
 final class _CompanionEvent {
   const _CompanionEvent({
+    required this.name,
+    required this.chatId,
+    required this.targetSessionId,
+    required this.data,
+  });
+
+  final String name;
+  final String chatId;
+  final String targetSessionId;
+  final Map<String, Object?> data;
+}
+
+/// Событие гостевой ссылки на чат.
+///
+/// Доставляется только представлению, которое открыло QR: остальные окна не
+/// должны знать, что пользователь показывает чат на чужом экране.
+final class _GuestHandoffEvent {
+  const _GuestHandoffEvent({
     required this.name,
     required this.chatId,
     required this.targetSessionId,

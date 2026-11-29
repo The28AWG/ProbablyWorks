@@ -13,6 +13,7 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/guest_handoff_api.dart' as guest_api;
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
@@ -161,6 +162,41 @@ void main() {
     final event = await closed.timeout(const Duration(seconds: 3));
     expect(event.chatId, 'c1');
     expect(event.reason, 'revoked');
+  });
+
+  test('creates and confirms a guest link for the current chat', () async {
+    await remote.startEvents();
+    await remote.eventsReady.timeout(const Duration(seconds: 3));
+
+    final grant = await remote.createGuestHandoff(
+      'c1',
+      guest_api.GuestHandoffScope.read,
+    );
+    expect(remote.supportsGuestHandoff, isTrue);
+    expect(grant.url, contains('/handoff#s='));
+    expect(grant.chatId, 'c1');
+    expect(grant.scope, guest_api.GuestHandoffScope.read);
+
+    // Гостевой экран получает код публичным маршрутом, без токена и сессии.
+    final uri = Uri.parse(grant.url);
+    final secret = Uri.splitQueryString(uri.fragment)['s']!;
+    final claimed = await http.post(
+      remote.baseUri.resolve('/api/v1/handoff/claim'),
+      headers: {'content-type': 'application/json'},
+      body: jsonEncode({'secret': secret, 'name': 'TV'}),
+    );
+    expect(claimed.statusCode, 200);
+    final code = (jsonDecode(claimed.body) as Map)['code'] as String;
+
+    final approved = remote.guestHandoffUpdates.firstWhere(
+      (event) => event.grantId == grant.id,
+    );
+    await remote.confirmGuestHandoff(grant.id, code);
+    final event = await approved.timeout(const Duration(seconds: 3));
+    expect(event, isA<guest_api.GuestHandoffApproved>());
+    expect((event as guest_api.GuestHandoffApproved).deviceName, 'TV');
+
+    await remote.revokeGuestHandoff(grant.id);
   });
 
   test('load() warms the synchronous settings cache', () async {

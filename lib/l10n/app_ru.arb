@@ -500,6 +500,122 @@
   "@companionClose": {
     "description": "Кнопка, закрывающая диалог загрузки с телефона."
   },
+  "composerGuestHandoff": "Открыть на другом устройстве",
+  "@composerGuestHandoff": {
+    "description": "Пункт меню, который открывает QR-код для показа чата на телевизоре или в браузере без приложения."
+  },
+  "guestHandoffTitle": "Открыть на другом устройстве",
+  "@guestHandoffTitle": {
+    "description": "Заголовок диалога, который передаёт один чат неавторизованному экрану по QR."
+  },
+  "guestHandoffHint": "Отсканируйте код на другом устройстве. Оно покажет короткий код — введите его здесь.",
+  "@guestHandoffHint": {
+    "description": "Инструкция в диалоге гостевого доступа."
+  },
+  "guestHandoffExpires": "Доступ действует ещё {time}",
+  "@guestHandoffExpires": {
+    "description": "Остаток срока гостевой ссылки.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffCodeLabel": "Код с другого экрана",
+  "@guestHandoffCodeLabel": {
+    "description": "Подпись поля, куда владелец вводит код с гостевого экрана."
+  },
+  "guestHandoffCodeHintText": "ABC-DEF",
+  "@guestHandoffCodeHintText": {
+    "description": "Пример формата короткого кода гостевого доступа."
+  },
+  "guestHandoffCodeHelp": "Код подтверждает, что другой экран открыл именно эту ссылку.",
+  "@guestHandoffCodeHelp": {
+    "description": "Объяснение, что доказывает код гостевого доступа."
+  },
+  "guestHandoffConfirm": "Подтвердить",
+  "@guestHandoffConfirm": {
+    "description": "Кнопка, которая подтверждает гостевой экран введённым кодом."
+  },
+  "guestHandoffConfirming": "Проверяем…",
+  "@guestHandoffConfirming": {
+    "description": "Кнопка подтверждения, пока код проверяется."
+  },
+  "guestHandoffWrongCode": "Код не совпал. Проверьте другой экран и попробуйте снова.",
+  "@guestHandoffWrongCode": {
+    "description": "Ошибка, когда введён неверный код гостевого доступа."
+  },
+  "guestHandoffExpired": "Срок доступа закончился. Создайте новую ссылку.",
+  "@guestHandoffExpired": {
+    "description": "Гостевая ссылка или доступ истекли."
+  },
+  "guestHandoffFailed": "Не удалось открыть доступ на другом устройстве.",
+  "@guestHandoffFailed": {
+    "description": "Ошибка создания или подтверждения гостевой ссылки."
+  },
+  "guestHandoffRetry": "Повторить",
+  "@guestHandoffRetry": {
+    "description": "Кнопка, которая повторяет создание гостевой ссылки."
+  },
+  "guestHandoffClose": "Закрыть",
+  "@guestHandoffClose": {
+    "description": "Кнопка, закрывающая диалог гостевого доступа."
+  },
+  "guestHandoffRevoke": "Закрыть доступ",
+  "@guestHandoffRevoke": {
+    "description": "Кнопка, отзывающая подтверждённую гостевую ссылку."
+  },
+  "guestHandoffApprovedOn": "Доступ открыт на {device}",
+  "@guestHandoffApprovedOn": {
+    "description": "Подтверждение, что гостевой экран допущен. Имя устройства — подсказка, а не идентификатор.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffApprovedHint": "Другой экран видит этот чат. Доступ закроется через {time}.",
+  "@guestHandoffApprovedHint": {
+    "description": "Что может гостевой экран и когда закончится доступ.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffOtherDevice": "другом устройстве",
+  "@guestHandoffOtherDevice": {
+    "description": "Запасное имя гостевого экрана, если браузер его не сообщил."
+  },
+  "guestHandoffScopeRead": "Только чтение",
+  "@guestHandoffScopeRead": {
+    "description": "Режим гостевого доступа, который разрешает только смотреть чат."
+  },
+  "guestHandoffScopeApprove": "Чтение и подтверждения",
+  "@guestHandoffScopeApprove": {
+    "description": "Режим гостевого доступа, который разрешает ещё и подтверждать или отклонять запросы агента."
+  },
+  "guestHandoffScopeReadHint": "Другой экран видит историю этого чата и не может ничего изменить.",
+  "@guestHandoffScopeReadHint": {
+    "description": "Объяснение режима «Только чтение»."
+  },
+  "guestHandoffScopeApproveHint": "Другой экран может ещё и подтверждать или отклонять запросы агента. Опасные действия всё равно требуют доверенного устройства.",
+  "@guestHandoffScopeApproveHint": {
+    "description": "Объяснение режима «Чтение и подтверждения»."
+  },
+  "guestHandoffReachability": "Другое устройство должно открывать этот адрес: {address}",
+  "@guestHandoffReachability": {
+    "description": "Адрес, который должен быть доступен гостевому экрану.",
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffLoopbackWarning": "Этот адрес работает только на этом компьютере. Для другого устройства запустите агента на доступном адресе или задайте --companion-url.",
+  "@guestHandoffLoopbackWarning": {
+    "description": "Предупреждение, когда гостевая ссылка указывает только на этот компьютер."
+  },
   "mentionEmpty": "Файлы не найдены",
   "@mentionEmpty": {
     "description": "Пустое состояние списка упоминаний файлов."

@@ -500,6 +500,122 @@
   "@companionClose": {
     "description": "Button that closes the phone upload dialog."
   },
+  "composerGuestHandoff": "Open on another device",
+  "@composerGuestHandoff": {
+    "description": "Menu item that opens a QR code for showing this chat on a TV or a browser without the app."
+  },
+  "guestHandoffTitle": "Open on another device",
+  "@guestHandoffTitle": {
+    "description": "Title of the dialog that hands one chat to an unpaired screen by QR."
+  },
+  "guestHandoffHint": "Scan the code on the other device. It will show a short code — enter that code here.",
+  "@guestHandoffHint": {
+    "description": "Instructions in the guest handoff dialog."
+  },
+  "guestHandoffExpires": "Access expires in {time}",
+  "@guestHandoffExpires": {
+    "description": "Remaining lifetime of the guest link.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffCodeLabel": "Code from the other screen",
+  "@guestHandoffCodeLabel": {
+    "description": "Label of the field where the owner enters the code shown by the guest screen."
+  },
+  "guestHandoffCodeHintText": "ABC-DEF",
+  "@guestHandoffCodeHintText": {
+    "description": "Example format of the short guest handoff code."
+  },
+  "guestHandoffCodeHelp": "The code confirms that the other screen opened exactly this link.",
+  "@guestHandoffCodeHelp": {
+    "description": "Explanation of what the guest handoff code proves."
+  },
+  "guestHandoffConfirm": "Confirm",
+  "@guestHandoffConfirm": {
+    "description": "Button that confirms the guest screen with the entered code."
+  },
+  "guestHandoffConfirming": "Confirming…",
+  "@guestHandoffConfirming": {
+    "description": "Confirm button while the guest code is being checked."
+  },
+  "guestHandoffWrongCode": "The code does not match. Check the other screen and try again.",
+  "@guestHandoffWrongCode": {
+    "description": "Error when the entered guest handoff code is wrong."
+  },
+  "guestHandoffExpired": "The access window has ended. Create a new link.",
+  "@guestHandoffExpired": {
+    "description": "Guest handoff link or access has expired."
+  },
+  "guestHandoffFailed": "Could not open access on the other device.",
+  "@guestHandoffFailed": {
+    "description": "Error when creating or confirming a guest handoff link fails."
+  },
+  "guestHandoffRetry": "Retry",
+  "@guestHandoffRetry": {
+    "description": "Button that retries creating a guest handoff link."
+  },
+  "guestHandoffClose": "Close",
+  "@guestHandoffClose": {
+    "description": "Button that closes the guest handoff dialog."
+  },
+  "guestHandoffRevoke": "Close access",
+  "@guestHandoffRevoke": {
+    "description": "Button that revokes an approved guest handoff link."
+  },
+  "guestHandoffApprovedOn": "Access is open on {device}",
+  "@guestHandoffApprovedOn": {
+    "description": "Confirmation that the guest screen was approved. The device name is a hint, not an identity.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffApprovedHint": "The other screen can see this chat. Access closes in {time}.",
+  "@guestHandoffApprovedHint": {
+    "description": "What the guest screen can do and when access ends.",
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffOtherDevice": "another device",
+  "@guestHandoffOtherDevice": {
+    "description": "Fallback name of the guest screen when the browser did not report one."
+  },
+  "guestHandoffScopeRead": "Read only",
+  "@guestHandoffScopeRead": {
+    "description": "Guest handoff mode that only allows viewing the chat."
+  },
+  "guestHandoffScopeApprove": "Read and approve",
+  "@guestHandoffScopeApprove": {
+    "description": "Guest handoff mode that also allows approving or denying agent requests."
+  },
+  "guestHandoffScopeReadHint": "The other screen sees the history of this chat and cannot change anything.",
+  "@guestHandoffScopeReadHint": {
+    "description": "Explanation of the read-only guest handoff mode."
+  },
+  "guestHandoffScopeApproveHint": "The other screen can also approve or deny requests from the agent. Dangerous actions still require a trusted device.",
+  "@guestHandoffScopeApproveHint": {
+    "description": "Explanation of the approve guest handoff mode."
+  },
+  "guestHandoffReachability": "The other device must open this address: {address}",
+  "@guestHandoffReachability": {
+    "description": "Address that the guest screen must be able to reach.",
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "guestHandoffLoopbackWarning": "This address works only on this computer. To use another device, start the agent on a reachable address or set --companion-url.",
+  "@guestHandoffLoopbackWarning": {
+    "description": "Warning when the guest handoff link points to this computer only."
+  },
   "mentionEmpty": "No files found",
   "@mentionEmpty": {
     "description": "Empty state of the @-mention file list."
