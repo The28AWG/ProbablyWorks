@@ -11,6 +11,7 @@ import 'package:probably_works/app/di/injection.dart';
 import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/shortcuts/keybinding_service.dart';
 import 'package:probably_works/app/ui/ui.dart';
+import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
@@ -101,16 +102,22 @@ class _ChatViewState extends State<ChatView> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_bloc != null) return;
+    final scope = ProfileScope.maybeOf(context);
+    final settings = getIt.isRegistered<ClientSettings>()
+        ? getIt<ClientSettings>()
+        : null;
     _bloc = ChatBloc(
-      ProfileScope.maybeOf(context)?.chatApi ?? getIt<ChatApi>(),
+      scope?.chatApi ?? getIt<ChatApi>(),
       getIt<LiveOutputBus>(),
       _drafts,
       seedChat: widget.seedChat,
       seedHosts: widget.seedHosts,
       onChatCreated: (id) => widget.onCreated?.call(id),
-      settings: getIt.isRegistered<ClientSettings>()
-          ? getIt<ClientSettings>()
-          : null,
+      settings: settings,
+      // Очередь принадлежит устройству и профилю: у другого агента свои
+      // отложенные сообщения и свои id чатов.
+      outbox: settings == null ? null : ChatOutbox(settings),
+      outboxProfile: scope?.profile.id ?? ChatOutbox.defaultProfile,
       // Тот же манифест, что уходит в рукопожатии. Если клиент ещё не
       // зарегистрирован (узкий тест), остаётся полный набор, как у старого
       // клиента.

@@ -77,6 +77,16 @@ final class ChatSubmitted extends ChatEvent {
   final String clientMessageId;
 }
 
+/// Отменить ожидающее действие устройства или убрать объяснение отмены.
+final class ChatPendingActionCancelled extends ChatEvent {
+  const ChatPendingActionCancelled(this.actionId);
+
+  final String actionId;
+
+  @override
+  List<Object?> get props => [actionId];
+}
+
 final class ChatStopped extends ChatEvent {
   const ChatStopped();
 }

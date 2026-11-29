@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
+import 'package:probably_works/core/outbox/chat_outbox.dart';
+import 'package:probably_works/core/outbox/pending_action.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/core/settings/chat_anchor_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
@@ -32,6 +34,7 @@ import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
+import 'package:uuid/uuid.dart';
 
 part 'chat_bloc_event.dart';
 part 'chat_bloc_state.dart';
@@ -56,6 +59,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     ChatState? initialState,
     ModelRuntimeSource? modelRuntime,
     this._settings,
+    this.outbox,
+    this.outboxProfile = ChatOutbox.defaultProfile,
     this.capabilities = DeviceCapabilities.legacy,
   }) : _runtimeOverride = modelRuntime,
        super(
@@ -74,6 +79,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatAttachmentsAdded>(_onAttachmentsAdded);
     on<ChatAttachmentRemoved>(_onAttachmentRemoved);
     on<ChatSubmitted>(_onSubmitted);
+    on<ChatPendingActionCancelled>(_onPendingActionCancelled);
     on<ChatStopped>((_, _) async => _session?.stop());
     on<ChatDraftConflictKeepLocal>(_onConflictKeepLocal);
     on<ChatDraftConflictAcceptRemote>(_onConflictAcceptRemote);
@@ -114,6 +120,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatReadRequested>(_onReadRequested);
     on<ChatDailyBudgetChanged>(_onDailyBudgetChanged);
     on<_SessionEvent>(_onSessionEvent);
+    on<_OutboxChanged>(_onOutboxChanged);
     on<_Reconnect>(_onReconnect);
     on<_LiveChunk>(_onLiveChunk);
     on<_LiveFlush>(_onLiveFlush);
@@ -146,11 +153,24 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         (_) => add(const _Reconnect()),
       );
     }
+    _outboxSub = outbox?.changes.listen((_) => add(const _OutboxChanged()));
   }
 
   final ChatApi _hub;
   final LiveOutputBus _bus;
   final ChatDraftStore _drafts;
+
+  /// Очередь действий устройства, переживающая потерю связи.
+  ///
+  /// Null в тестах и сценариях без локальных настроек. Ошибка записи очереди
+  /// не мешает чату работать: действие просто останется в памяти окна.
+  final ChatOutbox? outbox;
+
+  /// Профиль агента, к которому относится очередь. Приходит из `ProfileScope`:
+  /// у разных агентов свои чаты и свои отложенные действия.
+  final String outboxProfile;
+
+  StreamSubscription<void>? _outboxSub;
 
   /// Возможности текущего устройства для карточек и событий.
   ///
@@ -295,7 +315,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         contextWindowKnown: limit != null,
         draftId: state.draftId,
         isRunning: _session?.isRunning ?? false,
-        queue: _queueItems(),
+        queue: _visibleQueueItems(chatId: event.chatId),
+        pendingActions: _outboxActions(event.chatId),
         approvals: _hub.broker.pendingApprovals(event.chatId),
         questions: _hub.broker.pendingQuestions(event.chatId),
         // Возможности принадлежат устройству, а не чату: смена чата их не
@@ -411,6 +432,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _conflictSub?.cancel();
     await _sessionsSub?.cancel();
     await _handoffSub?.cancel();
+    await _outboxSub?.cancel();
     await _reconnectSub?.cancel();
     await _catalogSub?.cancel();
     await _hostsSub?.cancel();
@@ -577,6 +599,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   Future<void> _onOpened(ChatOpened event, Emitter<ChatState> emit) async {
+    // Локальная очередь читается с устройства один раз: отложенное сообщение
+    // должно появиться сразу, а не на кадр позже.
+    await outbox?.loaded;
     await _attach(event.chatId);
     // Смена чата: композер и шапка держат прежние значения до прихода данных нового чата.
     if (state.chatId != event.chatId) emit(_switchState(event));
@@ -657,7 +682,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       isRunning: _session?.isRunning ?? false,
       streamText: turn.text,
       streamReasoning: turn.reasoning,
-      queue: _queueItems(),
+      queue: _visibleQueueItems(chatId: event.chatId),
+      pendingActions: _outboxActions(event.chatId),
       loading: false,
       unsaved: false,
       chatDeleted: false,
@@ -836,7 +862,33 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     // показывать ошибку на каждый Enter хуже, чем сразу не отправлять.
     if (state.handedOff) return;
     final created = state.unsaved;
-    if (created) await _saveNewChat(emit);
+    if (created) {
+      try {
+        await _saveNewChat(emit);
+      } on Object catch (error) {
+        // Новый чат существует только на сервере: без связи его id ещё не
+        // создать, поэтому outbox здесь не поможет. Текст остаётся в поле.
+        if (!isOutboxTransportFailure(error)) rethrow;
+        if (isClosed) return;
+        // Экран уже очистил контроллер сразу после отправки и прислал пустой
+        // черновик. Возвращаем текст и метаданные, а `draftId` заставляет поле
+        // переписать себя уже после этого пустого события.
+        _composerText = event.text;
+        _composerMentions = event.mentions;
+        _saveDraft();
+        emit(
+          state.copyWith(
+            draft: event.text,
+            draftId: state.draftId + 1,
+            attachments: event.attachments,
+            mentions: event.mentions,
+            failureNewChatOffline: true,
+            clearFailure: true,
+          ),
+        );
+        return;
+      }
+    }
     final session = _session;
     if (session == null) return;
     // Отправленное сразу уходит из черновика: набор во время отправки начнётся уже с пустого поля.
@@ -854,25 +906,60 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         // отправки не создаст второе сообщение после потерянного ответа.
         clientMessageId: event.clientMessageId,
       );
-    } on AgentApiException catch (error) {
-      if (error.code != 'chat_handed_off') rethrow;
-      // Окно ещё не знало о передаче (событие не дошло). Возвращаем текст в
-      // поле, чтобы он не пропал, и перечитываем владельца чата.
-      _composerText = event.text;
-      _composerMentions = event.mentions;
-      _saveDraft();
+    } on Object catch (error) {
+      if (error is AgentApiException && error.code == 'chat_handed_off') {
+        // Окно ещё не знало о передаче (событие не дошло). Возвращаем текст в
+        // поле, чтобы он не пропал, и перечитываем владельца чата.
+        _composerText = event.text;
+        _composerMentions = event.mentions;
+        _saveDraft();
+        emit(
+          state.copyWith(
+            draft: event.text,
+            draftId: state.draftId + 1,
+            attachments: event.attachments,
+            mentions: event.mentions,
+          ),
+        );
+        await _refreshHandoffState();
+        return;
+      }
+      final store = outbox;
+      final chatId = state.chatId;
+      if (store == null || chatId == null || !isOutboxTransportFailure(error)) {
+        rethrow;
+      }
+      final action = PendingAction.message(
+        id: const Uuid().v4(),
+        profileId: outboxProfile,
+        chatId: chatId,
+        createdAt: DateTime.now().toUtc(),
+        text: event.text,
+        clientMessageId: event.clientMessageId,
+        sendNow: event.sendNow,
+        attachments: event.attachments,
+        mentions: event.mentions,
+      );
+      await store.enqueue(action);
+      if (isClosed) return;
       emit(
         state.copyWith(
-          draft: event.text,
-          draftId: state.draftId + 1,
-          attachments: event.attachments,
-          mentions: event.mentions,
+          pendingActions: _outboxActions(chatId),
+          clearFailure: true,
+          failureNewChatOffline: false,
         ),
       );
-      await _refreshHandoffState();
+      if (created) onChatCreated?.call(chatId);
       return;
     }
-    emit(state.copyWith(queue: _queueItems(), clearFailure: true));
+    emit(
+      state.copyWith(
+        queue: _visibleQueueItems(),
+        pendingActions: _outboxActions(state.chatId),
+        clearFailure: true,
+        failureNewChatOffline: false,
+      ),
+    );
     if (created) onChatCreated?.call(state.chatId!);
   }
 
@@ -1011,6 +1098,37 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     try {
       await _hub.broker.resolveApproval(event.requestId, event.decision);
     } on Object catch (error) {
+      final store = outbox;
+      if (store != null && chatId != null && isOutboxTransportFailure(error)) {
+        final request = state.approvals
+            .where((item) => item.id == event.requestId)
+            .firstOrNull;
+        // Опасное действие нельзя подтверждать «вслепую»: пока связи не было,
+        // карточка могла описывать уже другой шаг. Запись сразу помечается
+        // отменённой и объясняет, что нужно подключиться.
+        final needsNetwork = request?.risk == ApprovalRisk.destructive;
+        await store.enqueue(
+          PendingAction.approval(
+            id: const Uuid().v4(),
+            profileId: outboxProfile,
+            chatId: chatId,
+            createdAt: DateTime.now().toUtc(),
+            requestId: event.requestId,
+            decision: event.decision,
+            title: request?.toolName ?? event.requestId,
+            detail: request?.summary,
+            state: needsNetwork
+                ? PendingActionState.cancelled
+                : PendingActionState.pending,
+            cancelReason: needsNetwork
+                ? PendingCancelReason.requiresNetwork
+                : null,
+          ),
+        );
+        if (isClosed) return;
+        emit(state.copyWith(pendingActions: _outboxActions(chatId)));
+        return;
+      }
       // Решение не принято: карточка остаётся, и пользователь должен узнать,
       // почему. Иначе 403 на опасное действие с недоверенного устройства
       // терялся бы в необработанном future.
@@ -1028,7 +1146,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       return;
     }
     if (isClosed || chatId == null) return;
-    emit(state.copyWith(approvals: _hub.broker.pendingApprovals(chatId)));
+    emit(
+      state.copyWith(
+        approvals: _hub.broker.pendingApprovals(chatId),
+        pendingActions: _outboxActions(chatId),
+      ),
+    );
   }
 
   void _onQuestion(ChatQuestionAnswered event, Emitter<ChatState> emit) {
@@ -1711,26 +1834,88 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   ) async {
     final session = _session;
     if (session == null) return;
-    await _promoteQueued(session, event.id);
+    try {
+      await _promoteQueued(session, event.id);
+    } on Object catch (error) {
+      if (isOutboxTransportFailure(error)) {
+        await _enqueueQueueAction(
+          PendingActionKind.queuePromote,
+          event.id,
+          emit,
+        );
+        return;
+      }
+      // Причина уже записана в журнал: очередь остаётся прежней.
+      return;
+    }
     // И успех, и отказ могли изменить очередь (успех — перестановкой, отказ —
     // другим окном). Показываем снимок из сессии, не дожидаясь SSE.
-    emit(state.copyWith(queue: _queueItems()));
+    emit(
+      state.copyWith(
+        queue: _visibleQueueItems(),
+        pendingActions: _outboxActions(state.chatId),
+      ),
+    );
   }
 
   Future<void> _onQueueRemoved(
     ChatQueueRemoved event,
     Emitter<ChatState> emit,
   ) async {
-    await _takeQueued(event.id);
-    emit(state.copyWith(queue: _queueItems()));
+    try {
+      await _takeQueued(event.id);
+    } on Object catch (error) {
+      if (!isOutboxTransportFailure(error)) {
+        emit(state.copyWith(queue: _visibleQueueItems()));
+        return;
+      }
+      await _enqueueQueueAction(PendingActionKind.queueRemove, event.id, emit);
+      return;
+    }
+    emit(
+      state.copyWith(
+        queue: _visibleQueueItems(),
+        pendingActions: _outboxActions(state.chatId),
+      ),
+    );
   }
 
   Future<void> _onQueueEdited(
     ChatQueueEdited event,
     Emitter<ChatState> emit,
   ) async {
-    final item = await _takeQueued(event.id);
-    final fresh = state.copyWith(queue: _queueItems());
+    final original = state.queue
+        .where((item) => item.id == event.id)
+        .firstOrNull;
+    final QueuedPrompt? item;
+    try {
+      item = await _takeQueued(event.id);
+    } on Object catch (error) {
+      if (!isOutboxTransportFailure(error)) {
+        emit(state.copyWith(queue: _visibleQueueItems()));
+        return;
+      }
+      // Текст уже есть в снимке очереди: возвращаем его в поле сразу, а
+      // удаление на сервере уйдёт после восстановления связи.
+      await _enqueueQueueAction(PendingActionKind.queueRemove, event.id, emit);
+      final restored = original;
+      if (restored == null) return;
+      emit(
+        _pushDraft(
+          state.copyWith(pendingActions: _outboxActions(state.chatId)),
+          ChatDraft(
+            text: restored.text,
+            attachments: state.attachments,
+            mentions: restored.mentions,
+          ),
+        ),
+      );
+      return;
+    }
+    final fresh = state.copyWith(
+      queue: _visibleQueueItems(),
+      pendingActions: _outboxActions(state.chatId),
+    );
     if (item == null) {
       emit(fresh);
       return;
@@ -1752,6 +1937,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     try {
       await session.promoteQueued(itemId, expectedRevision: revision);
     } on Object catch (error, stack) {
+      if (isOutboxTransportFailure(error)) rethrow;
       AppLog.root.warning('cannot promote queued prompt', error, stack);
     }
   }
@@ -1763,9 +1949,53 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     try {
       return await session.takeQueued(itemId, expectedRevision: revision);
     } on Object catch (error, stack) {
+      if (isOutboxTransportFailure(error)) rethrow;
       AppLog.root.warning('cannot take queued prompt', error, stack);
       return null;
     }
+  }
+
+  /// Сохраняет действие очереди на устройстве и показывает его в доке.
+  ///
+  /// «Убрать» и «изменить» должны сразу убрать элемент с экрана, даже если
+  /// DELETE уйдёт позже: скрытие выводится из самого действия (см.
+  /// [_visibleQueueItems]), а не запоминается в состоянии. Если элемент к тому
+  /// времени исчезнет на сервере, запись объяснит отмену.
+  Future<void> _enqueueQueueAction(
+    PendingActionKind kind,
+    String itemId,
+    Emitter<ChatState> emit,
+  ) async {
+    final store = outbox;
+    final chatId = state.chatId;
+    if (store == null || chatId == null || _session == null) return;
+    final item = state.queue.where((entry) => entry.id == itemId).firstOrNull;
+    final action = switch (kind) {
+      PendingActionKind.queuePromote => PendingAction.queuePromote(
+        id: const Uuid().v4(),
+        profileId: outboxProfile,
+        chatId: chatId,
+        createdAt: DateTime.now().toUtc(),
+        itemId: itemId,
+        text: item?.text ?? '',
+      ),
+      _ => PendingAction.queueRemove(
+        id: const Uuid().v4(),
+        profileId: outboxProfile,
+        chatId: chatId,
+        createdAt: DateTime.now().toUtc(),
+        itemId: itemId,
+        text: item?.text ?? '',
+      ),
+    };
+    await store.enqueue(action);
+    if (isClosed) return;
+    emit(
+      state.copyWith(
+        queue: _visibleQueueItems(),
+        pendingActions: _outboxActions(chatId),
+      ),
+    );
   }
 
   Future<void> _onCompactRequested(
@@ -1959,7 +2189,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             stepLimitReached: end == TurnEnd.stepLimit,
             budgetReached: end == TurnEnd.budget,
             stalledReached: end == TurnEnd.stalled,
-            queue: _queueItems(),
+            queue: _visibleQueueItems(),
           ),
         );
         await _reload(emit);
@@ -1998,7 +2228,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       case AgentTurnChangesetChanged():
         break;
       case AgentQueueChanged():
-        emit(state.copyWith(queue: _queueItems()));
+        emit(state.copyWith(queue: _visibleQueueItems()));
       case AgentFailureRaised(:final failure):
         emit(
           state.copyWith(
@@ -2039,6 +2269,15 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Future<void> _onReconnect(_Reconnect event, Emitter<ChatState> emit) async {
     final chatId = state.chatId;
     if (chatId == null) return;
+    // Связь вернулась: подсказка про новый чат больше не объясняет сбой, а
+    // текст, если он ещё нужен, остаётся в поле.
+    if (state.failureNewChatOffline) {
+      emit(state.copyWith(failureNewChatOffline: false));
+    }
+    // Очередь устройства — первая: пока связь не восстановлена, сообщение
+    // остаётся на экране; после неё снимок чата уже содержит отправленное.
+    await _flushOutbox();
+    if (isClosed) return;
     // Владение чатом живёт в памяти сервера: за время обрыва его могли снять,
     // передать дальше или потерять вместе с перезапуском. Без этого чтения
     // источник остался бы только для чтения, а новый владелец — писателем.
@@ -2616,6 +2855,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// черновик и очищает ленту. Экран по этому признаку закрывает маршрут.
   Future<void> _markDeleted(Emitter<ChatState> emit, String chatId) async {
     if (isClosed || state.chatId != chatId || state.chatDeleted) return;
+    await outbox?.forgetChats(outboxProfile, [chatId]);
     _drafts.discard(chatId);
     final anchors = _anchors;
     if (anchors != null) unawaited(anchors.forget(chatId));
@@ -2629,6 +2869,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         messages: const [],
         runs: const [],
         queue: const [],
+        pendingActions: const [],
         approvals: const [],
         questions: const [],
         editFileChanges: const [],
@@ -2676,7 +2917,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       questions: _hub.broker.pendingQuestions(chatId),
       editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
       isRunning: _session?.isRunning ?? false,
-      queue: _queueItems(),
+      queue: _visibleQueueItems(),
       contextLimit: limit,
       clearContextLimit: limit == null,
       contextWindowKnown: limit != null,
@@ -2703,6 +2944,85 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   );
 
   List<QueuedPrompt> _queueItems() => [...?_session?.queue];
+
+  /// Очередь без элементов, которые пользователь уже убрал, но действие ещё
+  /// не дошло до сервера.
+  ///
+  /// Скрытие выводится из отложенных действий, а не хранится в состоянии:
+  /// иначе любой снимок очереди из сессии возвращал бы элемент на экран, а
+  /// отмена действия оставляла бы его скрытым навсегда. [chatId] нужен при
+  /// сборке состояния другого чата, когда `state` ещё указывает на прежний.
+  List<QueuedPrompt> _visibleQueueItems({String? chatId}) {
+    final items = _queueItems();
+    final store = outbox;
+    final target = chatId ?? state.chatId;
+    if (store == null || target == null || items.isEmpty) return items;
+    final hidden = <String>{
+      for (final action in store.actionsFor(outboxProfile, chatId: target))
+        if (action.kind == PendingActionKind.queueRemove &&
+            action.state == PendingActionState.pending &&
+            action.itemId != null)
+          action.itemId!,
+    };
+    if (hidden.isEmpty) return items;
+    return [
+      for (final item in items)
+        if (!hidden.contains(item.id)) item,
+    ];
+  }
+
+  /// Отложенные действия открытого чата.
+  List<PendingAction> _outboxActions(String? chatId) {
+    final store = outbox;
+    if (store == null || chatId == null) return const [];
+    return store.actionsFor(outboxProfile, chatId: chatId);
+  }
+
+  /// Пробует отправить очередь после восстановления связи.
+  ///
+  /// Ошибка транспорта уже обработана внутри `ChatOutbox`: проход просто
+  /// остановится до следующего переподключения. Здесь остаётся не дать
+  /// неожиданной ошибке сломать перечитывание чата.
+  Future<void> _flushOutbox() async {
+    final store = outbox;
+    if (store == null) return;
+    try {
+      await store.flush(_hub, profileId: outboxProfile);
+    } on Object catch (error, stack) {
+      AppLog.root.warning('cannot flush chat outbox', error, stack);
+    }
+  }
+
+  void _onOutboxChanged(_OutboxChanged event, Emitter<ChatState> emit) {
+    final chatId = state.chatId;
+    if (chatId == null) return;
+    final actions = _outboxActions(chatId);
+    if (listEquals(actions, state.pendingActions)) return;
+    // Скрытие элементов очереди выводится из действий: отмена в другом окне
+    // должна вернуть элемент на экран.
+    emit(state.copyWith(pendingActions: actions, queue: _visibleQueueItems()));
+  }
+
+  /// Пользователь отменил ожидающее действие или закрыл объяснение.
+  Future<void> _onPendingActionCancelled(
+    ChatPendingActionCancelled event,
+    Emitter<ChatState> emit,
+  ) async {
+    final store = outbox;
+    if (store == null) return;
+    try {
+      await store.dismiss(outboxProfile, event.actionId);
+    } on Object catch (error, stack) {
+      AppLog.root.warning('cannot dismiss chat outbox action', error, stack);
+    }
+    if (isClosed) return;
+    emit(
+      state.copyWith(
+        pendingActions: _outboxActions(state.chatId),
+        queue: _visibleQueueItems(),
+      ),
+    );
+  }
 }
 
 final class _ConflictChanged extends ChatEvent {
@@ -2774,6 +3094,12 @@ final class _PendingInteractionDraft {
 
 final class _Reconnect extends ChatEvent {
   const _Reconnect();
+}
+
+/// Локальная очередь действий изменилась: пришло подтверждение, отмена или
+/// новая попытка.
+final class _OutboxChanged extends ChatEvent {
+  const _OutboxChanged();
 }
 
 final class _SessionsChanged extends ChatEvent {

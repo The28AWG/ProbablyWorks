@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/ui/ui.dart';
+import 'package:probably_works/core/outbox/pending_action.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_column.dart';
 import 'package:probably_works/features/models/presentation/model_runtime_labels.dart';
@@ -150,6 +151,15 @@ class _DockBody extends StatelessWidget {
             ),
             icon: Icons.error_outline,
             tone: AppTone.danger,
+          ),
+        ),
+      if (state.failureNewChatOffline)
+        _DockItem(
+          'failure-new-chat-offline',
+          AppBanner(
+            message: l10n.chatOutboxNewChatOffline,
+            icon: Icons.cloud_off_outlined,
+            tone: AppTone.warning,
           ),
         ),
       if (state.draftConflict != null)
@@ -322,6 +332,8 @@ class _DockBody extends StatelessWidget {
           'edit-files:${request.id}',
           _EditFileChangesCard(request: request, readOnly: readOnly),
         ),
+      if (state.pendingActions.isNotEmpty)
+        _DockItem('outbox', _PendingActionsCard(actions: state.pendingActions)),
       if (state.queue.isNotEmpty)
         _DockItem('queue', _QueueCard(items: state.queue, readOnly: readOnly)),
     ];
@@ -335,6 +347,7 @@ class _DockBody extends StatelessWidget {
             questions: state.questions.length,
             fileChanges: state.editFileChanges.length,
             queue: state.queue.length,
+            outbox: state.pendingActions.length,
             onExpand: toggle,
           )
         : null;
@@ -391,6 +404,7 @@ class _CollapsedDock extends StatelessWidget {
     required this.questions,
     required this.fileChanges,
     required this.queue,
+    required this.outbox,
     required this.onExpand,
   });
 
@@ -398,6 +412,10 @@ class _CollapsedDock extends StatelessWidget {
   final int questions;
   final int fileChanges;
   final int queue;
+
+  /// Действия устройства, которые ещё не дошли до агента. Они важны и в
+  /// свёрнутом виде: сообщение может уйти только когда связь вернётся.
+  final int outbox;
 
   /// Показать карточки снова.
   final VoidCallback onExpand;
@@ -436,6 +454,14 @@ class _CollapsedDock extends StatelessWidget {
           count: queue,
           tone: AppTone.info,
           tooltip: l10n.chatDockQueue,
+          onPressed: onExpand,
+        ),
+      if (outbox > 0)
+        _AttentionBadge(
+          icon: Icons.outbox_outlined,
+          count: outbox,
+          tone: AppTone.info,
+          tooltip: l10n.chatOutboxDock,
           onPressed: onExpand,
         ),
     ];
@@ -1191,6 +1217,148 @@ class _QuestionCardState extends State<_QuestionCard> {
       ChatQuestionAnswered(widget.question.id, text),
     );
   }
+}
+
+/// Действия устройства, которые ждут связи или не были отправлены.
+///
+/// Карточка не исчезает сама после отмены: пока пользователь не увидел
+/// объяснение, «сообщение пропало» неотличимо от сбоя. Убрать запись можно
+/// кнопкой, а ожидающее действие — ещё и отменить до отправки.
+class _PendingActionsCard extends StatelessWidget {
+  const _PendingActionsCard({required this.actions});
+
+  final List<PendingAction> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final bloc = context.read<ChatBloc>();
+    final hasProblem = actions.any(
+      (action) => action.state != PendingActionState.pending,
+    );
+    final rows = <_DockItem>[
+      for (final action in actions)
+        _DockItem(
+          action.id,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsetsDirectional.only(top: 2),
+                child: Icon(
+                  _pendingIcon(action),
+                  size: 18,
+                  color: hasProblem
+                      ? theme.colorScheme.error
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _pendingKindLabel(l10n, action),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (action.title.isNotEmpty)
+                      Text(
+                        action.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    if (action.detail != null && action.detail!.isNotEmpty)
+                      Text(
+                        action.detail!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    Text(
+                      _pendingStateLabel(l10n, action),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: action.state == PendingActionState.pending
+                            ? theme.colorScheme.onSurfaceVariant
+                            : theme.colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: action.state == PendingActionState.pending
+                    ? l10n.chatOutboxCancel
+                    : l10n.chatOutboxDismiss,
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () =>
+                    bloc.add(ChatPendingActionCancelled(action.id)),
+              ),
+            ],
+          ),
+        ),
+    ];
+    return ActionCard(
+      title: l10n.chatOutboxTitle(actions.length),
+      icon: Icons.outbox_outlined,
+      tone: hasProblem ? AppTone.warning : AppTone.info,
+      children: [_DockList(items: rows)],
+    );
+  }
+
+  static IconData _pendingIcon(PendingAction action) => switch (action.kind) {
+    PendingActionKind.message => Icons.chat_bubble_outline,
+    PendingActionKind.queuePromote => Icons.bolt,
+    PendingActionKind.queueRemove => Icons.playlist_remove,
+    PendingActionKind.approval =>
+      action.approvalAction == ApprovalAction.deny
+          ? Icons.block
+          : Icons.lock_open_outlined,
+  };
+
+  static String _pendingKindLabel(
+    AppLocalizations l10n,
+    PendingAction action,
+  ) => switch (action.kind) {
+    PendingActionKind.message => l10n.chatOutboxKindMessage,
+    PendingActionKind.queuePromote => l10n.chatOutboxKindQueueSendNow,
+    PendingActionKind.queueRemove => l10n.chatOutboxKindQueueRemove,
+    PendingActionKind.approval =>
+      action.approvalAction == ApprovalAction.deny
+          ? l10n.chatOutboxKindApprovalDeny
+          : l10n.chatOutboxKindApprovalAllow,
+  };
+
+  static String _pendingStateLabel(
+    AppLocalizations l10n,
+    PendingAction action,
+  ) => switch (action.state) {
+    PendingActionState.pending => l10n.chatOutboxWaiting,
+    PendingActionState.cancelled => l10n.chatOutboxCancelled(
+      _pendingReason(l10n, action.cancelReason),
+    ),
+    PendingActionState.failed => l10n.chatOutboxFailed(
+      TextClip.headTail(action.failure ?? '', maxChars: 200),
+    ),
+  };
+
+  static String _pendingReason(
+    AppLocalizations l10n,
+    PendingCancelReason? reason,
+  ) => switch (reason) {
+    PendingCancelReason.chatGone => l10n.chatOutboxReasonChatGone,
+    PendingCancelReason.cardGone => l10n.chatOutboxReasonCardGone,
+    PendingCancelReason.queueItemGone => l10n.chatOutboxReasonQueueItemGone,
+    PendingCancelReason.handedOff => l10n.chatOutboxReasonHandedOff,
+    PendingCancelReason.accessRevoked => l10n.chatOutboxReasonAccessRevoked,
+    PendingCancelReason.requiresNetwork ||
+    null => l10n.chatOutboxReasonRequiresNetwork,
+  };
 }
 
 class _QueueCard extends StatelessWidget {

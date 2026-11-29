@@ -4,9 +4,14 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
+import 'package:probably_works/core/outbox/chat_outbox.dart';
+import 'package:probably_works/core/outbox/pending_action.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/test_support/pipe_pty_launcher.dart';
+import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
@@ -22,6 +27,7 @@ import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/chat_session.dart';
 import 'package:pw_agent/agent/loop/chat_title.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/mcp/mcp_client_manager.dart';
 import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/memory/project_memory_service.dart';
@@ -4629,4 +4635,200 @@ void main() {
       expect(notifier.events.last, 'cancel:local:approvalNeeded:$approvalId');
     });
   });
+  group('offline outbox', () {
+    test('an offline send is delivered exactly once after reconnect', () async {
+      final chatId = await createChat();
+      final outbox = ChatOutbox(MemoryClientSettings());
+      final api = _OfflineChatApi(hub);
+      final bloc = ChatBloc(
+        api,
+        LiveOutputBus(),
+        drafts,
+        outbox: outbox,
+        outboxProfile: 'p1',
+      );
+      addTearDown(bloc.close);
+      bloc.add(ChatOpened(chatId));
+      await bloc.stream.firstWhere((state) => !state.loading);
+
+      final queued = bloc.stream.firstWhere(
+        (state) => state.pendingActions.isNotEmpty,
+      );
+      bloc.add(
+        const ChatSubmitted('офлайн-вопрос', clientMessageId: 'offline-1'),
+      );
+      final state = await queued;
+      final action = state.pendingActions.single;
+      expect(action.kind, PendingActionKind.message);
+      expect(action.state, PendingActionState.pending);
+      expect(action.clientMessageId, 'offline-1');
+      expect(await hub.chats.messages(chatId), isEmpty);
+      // Текст ушёл в очередь устройства, а не остался в черновике.
+      expect(drafts.of(chatId).isEmpty, isTrue);
+
+      llm.script.add([const LlmTextDelta('ок'), const LlmCompleted()]);
+      final finished = hub.allEvents.firstWhere(
+        (event) => event is AgentTurnFinished,
+      );
+      api.offline = false;
+      await outbox.flush(api, profileId: 'p1');
+      await finished;
+      // Повторный проход не создаёт второе сообщение: id тот же.
+      await outbox.flush(api, profileId: 'p1');
+
+      final messages = await hub.chats.messages(chatId);
+      expect(
+        messages.where((message) => message.text == 'офлайн-вопрос'),
+        hasLength(1),
+      );
+      expect(outbox.actionsFor('p1'), isEmpty);
+    });
+
+    test('a queued item removed offline stays hidden until cancelled', () async {
+      final chatId = await createChat(mode: PolicyMode.ask);
+      final session = hub.session(chatId);
+      final requested = Completer<ApprovalRequest>();
+      final approvals = broker.approvalRequests.listen((request) {
+        if (!requested.isCompleted) requested.complete(request);
+      });
+      addTearDown(approvals.cancel);
+      llm.script
+        ..add([
+          LlmCompleted(
+            toolCalls: [
+              _call(
+                'c1',
+                ToolNames.runCommand,
+                jsonEncode({'command': 'printf held'}),
+              ),
+            ],
+          ),
+        ])
+        ..add([const LlmTextDelta('ok'), const LlmCompleted()]);
+      final turn = session.submit('hold');
+      final approval = await requested.future;
+      await session.submit('queued');
+      final itemId = session.queue.single.id;
+
+      final outbox = ChatOutbox(MemoryClientSettings());
+      final api = _OfflineChatApi(hub);
+      final bloc = ChatBloc(
+        api,
+        LiveOutputBus(),
+        drafts,
+        outbox: outbox,
+        outboxProfile: 'p1',
+      );
+      addTearDown(bloc.close);
+      bloc.add(ChatOpened(chatId));
+      final opened = await bloc.stream.firstWhere(
+        (state) => !state.loading && state.chatId == chatId,
+      );
+      expect([for (final item in opened.queue) item.id], [itemId]);
+
+      bloc.add(ChatQueueRemoved(itemId));
+      final removed = await bloc.stream.firstWhere(
+        (state) => state.pendingActions.isNotEmpty && state.queue.isEmpty,
+      );
+      final action = removed.pendingActions.single;
+      expect(action.kind, PendingActionKind.queueRemove);
+      expect(action.itemId, itemId);
+
+      // Снимок очереди из сессии не должен возвращать скрытый элемент.
+      final other = await createChat();
+      bloc.add(ChatOpened(other));
+      await bloc.stream.firstWhere(
+        (state) => !state.loading && state.chatId == other,
+      );
+      bloc.add(ChatOpened(chatId));
+      final back = await bloc.stream.firstWhere(
+        (state) => !state.loading && state.chatId == chatId,
+      );
+      expect(back.queue, isEmpty);
+
+      // Отмена действия возвращает элемент: он всё ещё стоит в очереди агента.
+      bloc.add(ChatPendingActionCancelled(action.id));
+      final cancelled = await bloc.stream.firstWhere(
+        (state) => state.pendingActions.isEmpty,
+      );
+      expect([for (final item in cancelled.queue) item.id], [itemId]);
+
+      broker.resolveApproval(approval.id, const ApprovalDecision.deny());
+      await turn;
+    });
+  });
+}
+
+/// Локальный API с выключаемой сетью: submit падает до сервера, как при
+/// пропавшем соединении. Остальные методы работают по-настоящему.
+final class _OfflineChatApi extends LocalChatApi {
+  _OfflineChatApi(super.hub);
+
+  var offline = true;
+
+  @override
+  ChatSessionApi session(String chatId) =>
+      _OfflineSession(super.session(chatId), this);
+}
+
+final class _OfflineSession implements ChatSessionApi {
+  _OfflineSession(this._inner, this._api);
+
+  final ChatSessionApi _inner;
+  final _OfflineChatApi _api;
+
+  @override
+  Future<void> submit(
+    String text, {
+    List<AttachmentRef> attachments = const [],
+    List<MentionRef> mentions = const [],
+    bool sendNow = false,
+    String? clientMessageId,
+  }) {
+    if (_api.offline) throw http.ClientException('offline');
+    return _inner.submit(
+      text,
+      attachments: attachments,
+      mentions: mentions,
+      sendNow: sendNow,
+      clientMessageId: clientMessageId,
+    );
+  }
+
+  @override
+  bool get isRunning => _inner.isRunning;
+
+  @override
+  List<QueuedPrompt> get queue => _inner.queue;
+
+  @override
+  int get queueRevision => _inner.queueRevision;
+
+  @override
+  TurnSnapshot get turnSnapshot => _inner.turnSnapshot;
+
+  @override
+  Stream<AgentEvent> get events => _inner.events;
+
+  @override
+  Future<void> restoreUnanswered() => _inner.restoreUnanswered();
+
+  @override
+  Future<bool> promoteQueued(String itemId, {required int expectedRevision}) {
+    if (_api.offline) throw http.ClientException('offline');
+    return _inner.promoteQueued(itemId, expectedRevision: expectedRevision);
+  }
+
+  @override
+  Future<QueuedPrompt?> takeQueued(
+    String itemId, {
+    required int expectedRevision,
+  }) {
+    if (_api.offline) throw http.ClientException('offline');
+    return _inner.takeQueued(itemId, expectedRevision: expectedRevision);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('ChatSessionApi is not used in this test');
 }

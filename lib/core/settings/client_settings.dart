@@ -44,6 +44,13 @@ abstract final class ClientSettingsKeys {
   /// Одноразовый перенос секретов GUI в keyring локального демона.
   static const daemonSecretsMigrated = 'daemonSecretsMigrated';
 
+  /// Отложенные сообщения и действия, которые ждут связи.
+  ///
+  /// Очередь принадлежит устройству и переживает перезапуск. В
+  /// [interfacePreferences] ключ не входит: сброс внешнего вида не должен
+  /// выбрасывать набранное сообщение, которое ещё не дошло до агента.
+  static const chatOutbox = 'chatOutbox';
+
   /// Префикс ключа локальной позиции ленты чата.
   ///
   /// Полный ключ — `chatAnchor.<chatId>`. Позиция принадлежит устройству, а

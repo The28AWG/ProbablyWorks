@@ -4702,5 +4702,99 @@
   "agentProfilesRecoveryInvalid": "Ключ восстановления неверен или уже использован.",
   "@agentProfilesRecoveryInvalid": {"description": "Показывается, когда ключ восстановления не принят."},
   "agentProfilesRecovered": "Доступ восстановлен. Сопрягите это устройство и включите требование обратно.",
-  "@agentProfilesRecovered": {"description": "Показывается после успешного восстановления."}
+  "@agentProfilesRecovered": {"description": "Показывается после успешного восстановления."},
+  "chatOutboxTitle": "Неотправленные действия ({count})",
+  "@chatOutboxTitle": {
+    "description": "Заголовок действий, сохранённых на устройстве до появления связи.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "1"
+      }
+    }
+  },
+  "chatOutboxDock": "Неотправленные действия",
+  "@chatOutboxDock": {
+    "description": "Бейдж с числом отложенных действий устройства."
+  },
+  "chatOutboxKindMessage": "Сообщение",
+  "@chatOutboxKindMessage": {
+    "description": "Подпись сообщения, ожидающего связи."
+  },
+  "chatOutboxKindQueueSendNow": "Отправить из очереди сейчас",
+  "@chatOutboxKindQueueSendNow": {
+    "description": "Подпись отправки элемента очереди, ожидающей связи."
+  },
+  "chatOutboxKindQueueRemove": "Убрать из очереди",
+  "@chatOutboxKindQueueRemove": {
+    "description": "Подпись удаления элемента очереди, ожидающего связи."
+  },
+  "chatOutboxKindApprovalAllow": "Подтверждение",
+  "@chatOutboxKindApprovalAllow": {
+    "description": "Подпись решения подтверждения, ожидающего связи."
+  },
+  "chatOutboxKindApprovalDeny": "Отказ",
+  "@chatOutboxKindApprovalDeny": {
+    "description": "Подпись отказа в подтверждении, ожидающего связи."
+  },
+  "chatOutboxWaiting": "Отправится, когда появится связь",
+  "@chatOutboxWaiting": {
+    "description": "Состояние отложенного действия, которое будет отправлено автоматически."
+  },
+  "chatOutboxCancelled": "Не отправлено: {reason}",
+  "@chatOutboxCancelled": {
+    "description": "Объясняет, почему отложенное действие отменено, а не применено.",
+    "placeholders": {
+      "reason": {
+        "type": "String",
+        "example": "чат удалён"
+      }
+    }
+  },
+  "chatOutboxFailed": "Не отправлено: {error}",
+  "@chatOutboxFailed": {
+    "description": "Показывает ошибку сервера для отклонённого отложенного действия.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "approval_not_found"
+      }
+    }
+  },
+  "chatOutboxReasonChatGone": "чат удалён",
+  "@chatOutboxReasonChatGone": {
+    "description": "Причина отмены отложенного действия."
+  },
+  "chatOutboxReasonCardGone": "запрос уже закрыт или больше не актуален",
+  "@chatOutboxReasonCardGone": {
+    "description": "Причина отмены отложенного действия."
+  },
+  "chatOutboxReasonQueueItemGone": "элемента очереди больше нет",
+  "@chatOutboxReasonQueueItemGone": {
+    "description": "Причина отмены отложенного действия."
+  },
+  "chatOutboxReasonHandedOff": "чатом управляет другой экран",
+  "@chatOutboxReasonHandedOff": {
+    "description": "Причина отмены отложенного действия."
+  },
+  "chatOutboxReasonAccessRevoked": "доступ к агенту отозван",
+  "@chatOutboxReasonAccessRevoked": {
+    "description": "Причина отмены отложенного действия."
+  },
+  "chatOutboxReasonRequiresNetwork": "это действие нельзя подтвердить без связи",
+  "@chatOutboxReasonRequiresNetwork": {
+    "description": "Причина отмены опасного подтверждения, отложенного без сети."
+  },
+  "chatOutboxCancel": "Не отправлять",
+  "@chatOutboxCancel": {
+    "description": "Отменяет сохранённое действие устройства до отправки."
+  },
+  "chatOutboxDismiss": "Убрать",
+  "@chatOutboxDismiss": {
+    "description": "Убирает объяснение отменённого или отклонённого действия."
+  },
+  "chatOutboxNewChatOffline": "Новый чат можно создать только при подключении. Текст остался в поле ввода.",
+  "@chatOutboxNewChatOffline": {
+    "description": "Показывается, когда первое сообщение нового чата нельзя отправить без связи."
+  }
 }

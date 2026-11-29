@@ -13,6 +13,7 @@ class ChatState extends Equatable {
     this.messages = const [],
     this.runs = const [],
     this.queue = const [],
+    this.pendingActions = const [],
     this.approvals = const [],
     this.questions = const [],
     this.editFileChanges = const [],
@@ -36,6 +37,7 @@ class ChatState extends Equatable {
     this.stalledReached = false,
     this.failure,
     this.failureModelMissing = false,
+    this.failureNewChatOffline = false,
     this.promptTokens,
     this.promptTokensEstimated = false,
     this.contextWindowKnown = true,
@@ -132,6 +134,14 @@ class ChatState extends Equatable {
 
   /// Очередь с устойчивыми id: действие относится к элементу, а не к позиции.
   final List<QueuedPrompt> queue;
+
+  /// Действия этого устройства, которые ещё не дошли до агента.
+  ///
+  /// Здесь и ожидающие отправки, и отменённые записи: вторая нужна, чтобы
+  /// объяснить, почему сообщение или подтверждение не применилось. Список
+  /// общий для всех окон устройства и переживает перезапуск.
+  final List<PendingAction> pendingActions;
+
   final List<ApprovalRequest> approvals;
   final List<UserQuestion> questions;
   final List<EditFileChangesRequest> editFileChanges;
@@ -253,6 +263,11 @@ class ChatState extends Equatable {
   /// Последняя ошибка — модель не найдена на сервере (см. [failureIsModelMissing]).
   final bool failureModelMissing;
 
+  /// Новый чат не удалось создать: нет связи. Текст ещё в поле ввода, а
+  /// объяснение должно быть локализовано, поэтому у него отдельный флаг, а не
+  /// текст сервера в [failure].
+  final bool failureNewChatOffline;
+
   /// Ошибка есть и она из-за модели: док показывает предупреждение о модели вместо сырого текста.
   bool get failureIsModelMissing => failure != null && failureModelMissing;
 
@@ -326,6 +341,7 @@ class ChatState extends Equatable {
     List<ChatMessage>? messages,
     List<ToolRun>? runs,
     List<QueuedPrompt>? queue,
+    List<PendingAction>? pendingActions,
     List<ApprovalRequest>? approvals,
     List<UserQuestion>? questions,
     List<EditFileChangesRequest>? editFileChanges,
@@ -350,6 +366,7 @@ class ChatState extends Equatable {
     bool? stalledReached,
     String? failure,
     bool? failureModelMissing,
+    bool? failureNewChatOffline,
     bool clearFailure = false,
     int? promptTokens,
     bool? promptTokensEstimated,
@@ -390,6 +407,7 @@ class ChatState extends Equatable {
     messages: messages ?? this.messages,
     runs: runs ?? this.runs,
     queue: queue ?? this.queue,
+    pendingActions: pendingActions ?? this.pendingActions,
     approvals: approvals ?? this.approvals,
     questions: questions ?? this.questions,
     editFileChanges: editFileChanges ?? this.editFileChanges,
@@ -416,6 +434,7 @@ class ChatState extends Equatable {
     stalledReached: stalledReached ?? this.stalledReached,
     failure: clearFailure ? null : (failure ?? this.failure),
     failureModelMissing: failureModelMissing ?? this.failureModelMissing,
+    failureNewChatOffline: failureNewChatOffline ?? this.failureNewChatOffline,
     promptTokens: promptTokens ?? this.promptTokens,
     promptTokensEstimated: promptTokensEstimated ?? this.promptTokensEstimated,
     contextWindowKnown: contextWindowKnown ?? this.contextWindowKnown,
@@ -464,6 +483,19 @@ class ChatState extends Equatable {
     // отправки, иначе одинаковые очереди считались бы разными и экран
     // перестраивался бы на каждый снимок.
     [for (final item in queue) item.id.isEmpty ? item.text : item.id],
+    // Судьба действия меняется без смены id: ожидание, отмена и отклонение
+    // должны перестроить карточку.
+    [
+      for (final action in pendingActions)
+        [
+          action.id,
+          action.state.name,
+          action.cancelReason?.name,
+          action.attempts,
+          action.failure,
+        ].join(':'),
+    ],
+
     approvals,
     questions,
     editFileChanges,
@@ -488,6 +520,7 @@ class ChatState extends Equatable {
     stalledReached,
     failure,
     failureModelMissing,
+    failureNewChatOffline,
     promptTokens,
     promptTokensEstimated,
     contextWindowKnown,

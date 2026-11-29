@@ -7,6 +7,7 @@ import 'package:probably_works/app/profiles/agent_profile.dart';
 import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/profiles/profile_service.dart';
 import 'package:probably_works/app/router/app_router.dart';
+import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/palette/presentation/command_palette_host.dart';
@@ -61,6 +62,8 @@ class WorkspacePage extends StatelessWidget {
                   : const [],
               chatApi: chatApi,
               settings: getIt<ClientSettings>(),
+              outbox: ChatOutbox(getIt<ClientSettings>()),
+              outboxProfile: profile.id,
             ),
           ),
           BlocProvider(

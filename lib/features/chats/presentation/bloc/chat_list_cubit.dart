@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/settings/chat_anchor_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -21,6 +22,7 @@ import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/domain/host.dart';
+import 'package:pw_agent/core/logging/app_log.dart';
 
 class ChatListState extends Equatable {
   const ChatListState({
@@ -207,6 +209,8 @@ class ChatListCubit extends Cubit<ChatListState> {
     List<Host> initialHosts = const [],
     this.chatApi,
     this._settings,
+    this.outbox,
+    this.outboxProfile = ChatOutbox.defaultProfile,
   }) : super(ChatListState(hosts: initialHosts)) {
     _chatsSub = _api.watchChats().listen((chats) {
       emit(state.copyWith(chats: chats));
@@ -266,6 +270,7 @@ class ChatListCubit extends Cubit<ChatListState> {
       unawaited(refreshAttention(force: true));
       _handoffRevision = -1;
       unawaited(refreshHandoffs(force: true));
+      unawaited(_flushOutbox());
     });
     _statusSub = _api.statusChanges.listen((status) {
       // При потере сервера не показываем устаревший список как живой.
@@ -281,10 +286,14 @@ class ChatListCubit extends Cubit<ChatListState> {
         unawaited(refreshAttention(force: true));
         _handoffRevision = -1;
         unawaited(refreshHandoffs(force: true));
+        unawaited(_flushOutbox());
       }
     });
     _refreshActivity();
     if (_attentionApi != null) unawaited(refreshAttention(force: true));
+    // Устройство могло запустить приложение уже онлайн: очередь, сохранённая
+    // прошлым сеансом, должна уйти без ожидания первого обрыва связи.
+    if (_api.status == AgentStatus.online) unawaited(_flushOutbox());
   }
 
   final AgentApi _api;
@@ -310,6 +319,12 @@ class ChatListCubit extends Cubit<ChatListState> {
   /// API чата нужен только для продолжения хода из входящих. Может быть null
   /// в тестовой раскладке, где список чатов собирается без экрана чата.
   final ChatApi? chatApi;
+
+  /// Очередь отложенных действий устройства. Список чатов живёт всё время,
+  /// пока открыт профиль, поэтому именно он отправляет накопленное после
+  /// восстановления связи, даже если чат не открыт.
+  final ChatOutbox? outbox;
+  final String outboxProfile;
   AttentionApi? _attentionApi;
   AttentionDigestApi? _digestApi;
   AttentionSnoozeApi? _snoozeApi;
@@ -1016,6 +1031,23 @@ class ChatListCubit extends Cubit<ChatListState> {
       _drafts.discard(id);
     }
     _drafts.discard(chatId);
+    await outbox?.forgetChats(outboxProfile, {...deleted, chatId});
+  }
+
+  /// Отправляет накопленную очередь, не выпуская ошибку наружу.
+  ///
+  /// `ChatOutbox.flush` сам останавливается на ошибке транспорта и объясняет
+  /// отменённые действия. Здесь ошибка может прийти только из неожиданного
+  /// места (например, тестового API), и она не должна ломать список чатов.
+  Future<void> _flushOutbox() async {
+    final store = outbox;
+    final api = chatApi;
+    if (store == null || api == null) return;
+    try {
+      await store.flush(api, profileId: outboxProfile);
+    } on Object catch (error, stack) {
+      AppLog.root.warning('cannot flush chat outbox', error, stack);
+    }
   }
 
   @override

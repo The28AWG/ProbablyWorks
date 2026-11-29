@@ -319,7 +319,7 @@ NotificationDelivery {
 | Рабочая область (реализовано локально) | Транспорт указателей | `openChatIds`, `activeArea`, `activeProjectId` | Восстановить вкладки |
 | Черновики карточек (реализовано локально) | Транспорт ревизий | `answerDraft`, `expectedRevision` | Показ «отвечает на iPhone» |
 | C4. Позиция чтения | Транспорт | Общий `readSeq` | Локальный anchor |
-| C5. Offline-outbox | Может рвать соединение | Идемпотентные действия | Локальная очередь, retry |
+| Offline-outbox (реализовано локально) | Может рвать соединение | Идемпотентные действия | Локальная очередь, retry |
 | C6. Side chat | Транспорт | `kind: side`, origin | Навигация |
 | C7. Companion upload | Fallback/сигналинг | Приём файла, draft | Камера/файл/диктовка |
 | C8. QR-handoff | Rendezvous | Grant scope/TTL/generation | Одноразовая capability |

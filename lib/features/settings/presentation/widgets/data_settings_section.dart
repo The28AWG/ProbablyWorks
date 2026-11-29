@@ -4,6 +4,8 @@ import 'package:probably_works/app/di/injection.dart';
 import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/shortcuts/keybinding_service.dart';
 import 'package:probably_works/app/ui/ui.dart';
+import 'package:probably_works/core/outbox/chat_outbox.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/settings/presentation/bloc/data_cubit.dart';
 import 'package:probably_works/features/settings/presentation/bloc/settings_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubit.dart';
@@ -340,6 +342,16 @@ class _DataSettingsSectionState extends State<DataSettingsSection> {
     if (!confirmed || !context.mounted) return;
     final result = await _cubit.clearHistory(olderThanDays: scope.days);
     if (!context.mounted || result == null) return;
+    // Очистка истории удаляет чаты без отдельного DELETE: их отложенные
+    // действия больше некуда отправить.
+    if (getIt.isRegistered<ClientSettings>()) {
+      final profile =
+          ProfileScope.maybeOf(context)?.profile.id ??
+          ChatOutbox.defaultProfile;
+      await ChatOutbox(getIt<ClientSettings>())
+          .forgetChats(profile, result.deletedChatIds);
+    }
+    if (!context.mounted) return;
     await _leaveDeletedChat(context);
     if (!context.mounted) return;
     AppSnackBar.show(

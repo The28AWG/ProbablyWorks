@@ -4719,5 +4719,99 @@
   "agentProfilesRecoveryInvalid": "The recovery key is invalid or already used.",
   "@agentProfilesRecoveryInvalid": {"description": "Shown when the recovery key was not accepted."},
   "agentProfilesRecovered": "Access restored. Pair this device and turn the requirement back on.",
-  "@agentProfilesRecovered": {"description": "Shown after a successful recovery."}
+  "@agentProfilesRecovered": {"description": "Shown after a successful recovery."},
+  "chatOutboxTitle": "Unsent actions ({count})",
+  "@chatOutboxTitle": {
+    "description": "Header of actions saved on the device until the connection returns.",
+    "placeholders": {
+      "count": {
+        "type": "int",
+        "example": "1"
+      }
+    }
+  },
+  "chatOutboxDock": "Unsent actions",
+  "@chatOutboxDock": {
+    "description": "Badge that counts offline actions waiting for a connection."
+  },
+  "chatOutboxKindMessage": "Message",
+  "@chatOutboxKindMessage": {
+    "description": "Label of a message waiting for a connection."
+  },
+  "chatOutboxKindQueueSendNow": "Send queued message now",
+  "@chatOutboxKindQueueSendNow": {
+    "description": "Label of a queued item promotion waiting for a connection."
+  },
+  "chatOutboxKindQueueRemove": "Remove from queue",
+  "@chatOutboxKindQueueRemove": {
+    "description": "Label of a queued item removal waiting for a connection."
+  },
+  "chatOutboxKindApprovalAllow": "Approval",
+  "@chatOutboxKindApprovalAllow": {
+    "description": "Label of an approval decision waiting for a connection."
+  },
+  "chatOutboxKindApprovalDeny": "Denial",
+  "@chatOutboxKindApprovalDeny": {
+    "description": "Label of an approval denial waiting for a connection."
+  },
+  "chatOutboxWaiting": "Will be sent when the connection returns",
+  "@chatOutboxWaiting": {
+    "description": "State of an offline action that will be retried automatically."
+  },
+  "chatOutboxCancelled": "Not sent: {reason}",
+  "@chatOutboxCancelled": {
+    "description": "Explains why an offline action was cancelled instead of applied.",
+    "placeholders": {
+      "reason": {
+        "type": "String",
+        "example": "the chat was deleted"
+      }
+    }
+  },
+  "chatOutboxFailed": "Not sent: {error}",
+  "@chatOutboxFailed": {
+    "description": "Shows the server error for an offline action that was rejected.",
+    "placeholders": {
+      "error": {
+        "type": "String",
+        "example": "approval_not_found"
+      }
+    }
+  },
+  "chatOutboxReasonChatGone": "the chat was deleted",
+  "@chatOutboxReasonChatGone": {
+    "description": "Offline action cancellation reason."
+  },
+  "chatOutboxReasonCardGone": "the request was already answered or is no longer relevant",
+  "@chatOutboxReasonCardGone": {
+    "description": "Offline action cancellation reason."
+  },
+  "chatOutboxReasonQueueItemGone": "the queued message is no longer there",
+  "@chatOutboxReasonQueueItemGone": {
+    "description": "Offline action cancellation reason."
+  },
+  "chatOutboxReasonHandedOff": "the chat is controlled by another screen",
+  "@chatOutboxReasonHandedOff": {
+    "description": "Offline action cancellation reason."
+  },
+  "chatOutboxReasonAccessRevoked": "access to the agent was revoked",
+  "@chatOutboxReasonAccessRevoked": {
+    "description": "Offline action cancellation reason."
+  },
+  "chatOutboxReasonRequiresNetwork": "this action cannot be confirmed offline",
+  "@chatOutboxReasonRequiresNetwork": {
+    "description": "Offline action cancellation reason for destructive approvals."
+  },
+  "chatOutboxCancel": "Do not send",
+  "@chatOutboxCancel": {
+    "description": "Cancels an action saved on the device before it is sent."
+  },
+  "chatOutboxDismiss": "Dismiss",
+  "@chatOutboxDismiss": {
+    "description": "Removes the explanation of a cancelled or rejected offline action."
+  },
+  "chatOutboxNewChatOffline": "A new chat can only be created online. The text is still in the input field.",
+  "@chatOutboxNewChatOffline": {
+    "description": "Shown when the first message of a new chat cannot be sent offline."
+  }
 }
