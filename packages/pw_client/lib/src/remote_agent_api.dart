@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart';
+import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -29,6 +30,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -81,6 +83,7 @@ class RemoteAgentApi
         ClientSessionApi,
         ClientDevicesApi,
         ClientHandoffApi,
+        HostHandoffApi,
         CompanionUploadApi,
         GuestHandoffApi,
         DeviceTrustApi,
@@ -477,6 +480,14 @@ class RemoteAgentApi
   /// Старый демон не знает маршрутов `/chats/{id}/side-chats`, поэтому действие
   /// в шапке и у сообщений скрыто.
   var _supportsSideChats = false;
+
+  /// Поддерживает ли сервер перенос чата на другой Host вместе с рабочей
+  /// папкой.
+  ///
+  /// Признак — `supportsHostHandoff` в рукопожатии или снимке присутствия.
+  /// Старый демон не знает маршрута `/chats/{id}/host-handoff`, поэтому
+  /// смена хоста с копированием папки не предлагается.
+  var _supportsHostHandoff = false;
 
   /// Поддерживает ли сервер окно «Добавить с телефона».
   ///
@@ -921,6 +932,7 @@ class RemoteAgentApi
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (json['supportsFollow'] == true) _supportsFollow = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
+    if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -1004,6 +1016,9 @@ class RemoteAgentApi
 
   @override
   bool get supportsSideChats => _supportsSideChats;
+
+  @override
+  bool get supportsHostHandoff => _supportsHostHandoff;
 
   @override
   bool get supportsCompanionUpload => _supportsCompanionUpload;
@@ -1798,6 +1813,7 @@ class RemoteAgentApi
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (json['supportsFollow'] == true) _supportsFollow = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
+    if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -2072,6 +2088,73 @@ class RemoteAgentApi
     int? expectedRevision,
   }) =>
       chatStore.markRead(chatId, seq: seq, expectedRevision: expectedRevision);
+
+  @override
+  Future<HostHandoffPreview> previewHostHandoff(
+    String chatId, {
+    required String targetHostId,
+    String? targetWorkspace,
+  }) async {
+    final query = Uri(
+      queryParameters: {
+        'targetHostId': targetHostId,
+        'targetWorkspace': ?targetWorkspace,
+      },
+    ).query;
+    final json = await _get('/chats/$chatId/host-handoff?$query');
+    return _hostHandoffPreview(json);
+  }
+
+  @override
+  Future<HostHandoffResult> handoffHost(
+    String chatId, {
+    required String targetHostId,
+    String? targetWorkspace,
+    int? expectedRevision,
+  }) async {
+    final json = await _send(
+      'POST',
+      '/chats/$chatId/host-handoff',
+      body: {
+        'targetHostId': targetHostId,
+        'targetWorkspace': ?targetWorkspace,
+        'expectedRevision': ?expectedRevision,
+      },
+    );
+    final map = Map<String, dynamic>.from(json as Map);
+    final chatJson = Map<String, dynamic>.from(map['chat'] as Map);
+    final chat = _chat(chatJson);
+    _trackChatState(chat.id, chatJson);
+    return HostHandoffResult(
+      chat: chat,
+      workspaceCopied: map['workspaceCopied'] == true,
+      workspace: map['workspace'] is String ? map['workspace'] as String : null,
+      bytes: (map['bytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  HostHandoffPreview _hostHandoffPreview(Map<String, dynamic> json) =>
+      HostHandoffPreview(
+        chatId: '${json['chatId'] ?? ''}',
+        sourceHostId: '${json['sourceHostId'] ?? ''}',
+        targetHostId: '${json['targetHostId'] ?? ''}',
+        sourceWorkspace: json['sourceWorkspace'] is String
+            ? json['sourceWorkspace'] as String
+            : null,
+        targetWorkspace: json['targetWorkspace'] is String
+            ? json['targetWorkspace'] as String
+            : null,
+        sourceExists: json['sourceExists'] == true,
+        targetExists: json['targetExists'] == true,
+        targetEmpty: json['targetEmpty'] is bool
+            ? json['targetEmpty'] as bool
+            : null,
+        workspaceTransfer: json['workspaceTransfer'] == true,
+        maxBytes: (json['maxBytes'] as num?)?.toInt() ?? 0,
+        issue:
+            HostHandoffIssue.parse(json['issue']) ??
+            (json['issue'] == null ? null : HostHandoffIssue.unknown),
+      );
 
   @override
   Future<int> pendingScheduledTasks(
@@ -3312,6 +3395,7 @@ class RemoteAgentApi
     if (map['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (map['supportsFollow'] == true) _supportsFollow = true;
     if (map['supportsSideChats'] == true) _supportsSideChats = true;
+    if (map['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (map['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -3386,6 +3470,7 @@ class RemoteAgentApi
     _supportsWorkspace = false;
     _supportsFollow = false;
     _supportsSideChats = false;
+    _supportsHostHandoff = false;
     _supportsCompanionUpload = false;
     _supportsGuestHandoff = false;
     _handoffSnapshot = const ClientHandoffSnapshot();
@@ -5306,7 +5391,31 @@ final class _RemoteProjects implements ProjectsStore {
     String? workspace,
     bool workspaceSpecified = false,
   }) async {
-    if (hostId != null || !workspaceSpecified) return chat;
+    if (hostId != null && hostId != chat.hostId) {
+      // Смена хоста для удалённого профиля — это не PATCH метаданных, а
+      // перенос рабочей папки. Старый демон такого маршрута не знает:
+      // оставляем прежнее поведение, чтобы не показывать ложную ошибку.
+      if (!_api.supportsHostHandoff) return chat;
+      Future<Chat> send(int? revision) async {
+        final result = await _api.handoffHost(
+          chat.id,
+          targetHostId: hostId,
+          targetWorkspace: workspaceSpecified ? workspace : null,
+          expectedRevision: revision,
+        );
+        return result.chat;
+      }
+
+      try {
+        return await send(chat.revision);
+      } on AgentApiException catch (error) {
+        if (error.code != 'chat_conflict') rethrow;
+        final fresh = await _api.chat(chat.id);
+        if (fresh == null) rethrow;
+        return send(fresh.revision);
+      }
+    }
+    if (!workspaceSpecified) return chat;
     Future<Chat> send(int? revision) => _api.chatStore.updateChat(
       chat.id,
       workspace: workspace,

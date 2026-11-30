@@ -11,6 +11,7 @@ import 'package:probably_works/core/outbox/pending_action.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/test_support/pipe_pty_launcher.dart';
+import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
@@ -339,6 +340,38 @@ void main() {
 
   Future<void> setLimits(Map<String, Object> values) =>
       hub.settings.write(SettingsRepository.keyLimits, jsonEncode(values));
+
+  test('a handoff blocks new turns for the same chat', () async {
+    final chatId = await createChat();
+    final session = hub.session(chatId);
+    final gate = Completer<void>();
+    final handoff = hub.runWithHandoff(chatId, () => gate.future);
+
+    expect(
+      () => session.submit('hello'),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'chat_running',
+        ),
+      ),
+    );
+    await expectLater(
+      hub.runWithHandoff(chatId, () async => 0),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'chat_running',
+        ),
+      ),
+    );
+
+    gate.complete();
+    await handoff;
+    expect(hub.isHandoffInProgress(chatId), isFalse);
+  });
 
   test('daily spending limit blocks a new step', () async {
     final chatId = await createChat();

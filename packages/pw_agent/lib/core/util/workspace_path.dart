@@ -55,6 +55,23 @@ String normalizeWorkspacePath(String path, {required bool windows}) {
   return windows ? result.toLowerCase() : result;
 }
 
+/// Заведомо неподходящая цель для распаковки рабочей папки.
+///
+/// Отклоняет корень, корень диска, `~`, пустой и относительный путь. Симлинки
+/// здесь не раскрываются: вызывающий сначала приводит путь к канонической
+/// форме, иначе ссылка на `/` или домашний каталог обошла бы проверку.
+bool isUnsafeWorkspaceTarget(String path, {required bool windows}) {
+  final normalized = normalizeWorkspacePath(path, windows: windows);
+  if (normalized.isEmpty || normalized == '/' || normalized == '~') return true;
+  if (windows) {
+    if (!RegExp(r'^[a-z]:/').hasMatch(normalized)) return true;
+    // `C:/` — корень диска, а не папка проекта. `C:` без слэша уже отсечён
+    // проверкой выше, но `C:/` проходил её и мог распаковаться в корень.
+    return RegExp(r'^[a-z]:/$').hasMatch(normalized);
+  }
+  return !normalized.startsWith('/') && !normalized.startsWith('~/');
+}
+
 /// Папка, которую пользователь задал хосту. Null — у хоста нет своей папки,
 /// и дом не подставляется в проект.
 String? configuredHostWorkspace(Host host) {

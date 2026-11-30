@@ -8,10 +8,12 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/cleanup/chat_deletion_service.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -24,6 +26,7 @@ import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_agent/agent/workspace/host_handoff_service.dart';
 import 'package:pw_agent/agent/workspace/mention_search_service.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/domain/chat_usage.dart';
@@ -50,8 +53,15 @@ class LocalChatApi
         AttentionPauseApi,
         ApprovalLookupApi,
         InteractionLookupApi,
-        SideChatsApi {
-  LocalChatApi(AgentHub hub, [this.runtime, this.changes]) : _hub = hub {
+        SideChatsApi,
+        HostHandoffApi {
+  LocalChatApi(
+    AgentHub hub, [
+    this.runtime,
+    this.changes,
+    HostHandoffService? hostHandoffs,
+  ]) : _hub = hub,
+       _hostHandoffs = hostHandoffs {
     _mentions = MentionSearchService(hub.projectStore, hub.hosts, hub.runtimes);
     // Удаление живёт в отдельном сервисе: тот же путь использует очистка истории.
     _deletion = ChatDeletionService(
@@ -67,10 +77,18 @@ class LocalChatApi
 
   final AgentHub _hub;
 
+  /// Перенос между хостами. Null в узких тестах без DI: тогда экран не
+  /// показывает действие, а сервер отвечает `not_supported` вместо того,
+  /// чтобы внезапно копировать файлы без проверки.
+  final HostHandoffService? _hostHandoffs;
+
   /// Встроенный агент ветки умеет: это тот же процесс и та же база, что и у
   /// остальных маршрутов чата.
   @override
   bool get supportsSideChats => true;
+
+  @override
+  bool get supportsHostHandoff => _hostHandoffs != null;
 
   late final MentionSearchService _mentions;
   late final ChatDeletionService _deletion;
@@ -306,6 +324,82 @@ class LocalChatApi
     int? expectedRevision,
   }) =>
       chatStore.markRead(chatId, seq: seq, expectedRevision: expectedRevision);
+
+  @override
+  Future<HostHandoffPreview> previewHostHandoff(
+    String chatId, {
+    required String targetHostId,
+    String? targetWorkspace,
+  }) async {
+    final service = _requireHostHandoffs();
+    final chat = await _hub.chats.chat(chatId);
+    if (chat == null) {
+      throw AgentApiException(404, 'chat_not_found', 'chat $chatId not found');
+    }
+    return service.preview(
+      chat: chat,
+      targetHostId: targetHostId,
+      targetWorkspace: targetWorkspace,
+    );
+  }
+
+  @override
+  Future<HostHandoffResult> handoffHost(
+    String chatId, {
+    required String targetHostId,
+    String? targetWorkspace,
+    int? expectedRevision,
+  }) async {
+    final service = _requireHostHandoffs();
+    if (_hub.runningChatIds.contains(chatId)) {
+      throw const AgentApiException(
+        409,
+        'chat_running',
+        'the chat is still running',
+      );
+    }
+    // Блокировка держится на всё копирование: иначе ход, начатый после
+    // проверки выше, писал бы в исходное дерево параллельно с tar.
+    return _hub.runWithHandoff(chatId, () async {
+      if (_hub.runningChatIds.contains(chatId)) {
+        throw const AgentApiException(
+          409,
+          'chat_running',
+          'the chat is still running',
+        );
+      }
+      final chat = await _hub.chats.chat(chatId);
+      if (chat == null) {
+        throw AgentApiException(
+          404,
+          'chat_not_found',
+          'chat $chatId not found',
+        );
+      }
+      final result = await service.handoff(
+        chat: chat,
+        targetHostId: targetHostId,
+        targetWorkspace: targetWorkspace,
+        expectedRevision: expectedRevision,
+      );
+      // Перенос меняет и чат, и проект: список должен перечитать оба, а не
+      // оставить старую пару «хост + папка» до следующего открытия.
+      _publishChats(projects: true);
+      return result;
+    });
+  }
+
+  HostHandoffService _requireHostHandoffs() {
+    final service = _hostHandoffs;
+    if (service == null) {
+      throw const AgentApiException(
+        501,
+        'not_supported',
+        'host handoff is not available',
+      );
+    }
+    return service;
+  }
 
   @override
   Future<int> pendingScheduledTasks(String chatId, {String? untilMessageId}) =>

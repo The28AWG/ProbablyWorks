@@ -114,6 +114,8 @@ POST   /api/v1/chats                 {"hostId": "local"}
 GET    /api/v1/chats/{id}
 PUT    /api/v1/chats/{id}
 PATCH  /api/v1/chats/{id}            точечные метаданные и expectedRevision
+GET    /api/v1/chats/{id}/host-handoff?targetHostId=...  проверка переноса
+POST   /api/v1/chats/{id}/host-handoff {"targetHostId":"...","targetWorkspace":"..."}
 
 PUT    /api/v1/chats/{id}/presence   зарегистрировать карточки после перезапуска
 PUT    /api/v1/chats/{id}/turn       продолжить ход после лимита шагов
@@ -265,8 +267,9 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
 `supportsFollow` и
-`supportsSideChats`: клиент показывает передачу чата, перенос рабочей области,
-режим слежения или боковые ветки, только если сервер их подтвердил. Дальше клиент передаёт
+`supportsSideChats`, `supportsHostHandoff`: клиент показывает передачу чата,
+перенос рабочей области, режим слежения, боковые ветки или перенос на другой
+`Host`, только если сервер их подтвердил. Дальше клиент передаёт
 `X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
@@ -620,6 +623,25 @@ llama.cpp принимаются только тем же `SecretStore`, что 
 сверху. Ветки не попадают в `GET /chats`, в непрочитанное и входящие: это
 вспомогательный разговор, который открывается из сообщения. Поддержку
 маршрутов сервер сообщает полем `supportsSideChats` в рукопожатии.
+
+`GET /chats/{id}/host-handoff` принимает `targetHostId` и необязательный
+`targetWorkspace`, ничего не копирует и отдаёт снимок переноса: хосты,
+исходную и целевую папку, `sourceExists`, `targetExists`, `targetEmpty`,
+`workspaceTransfer`, `maxBytes` и `issue`. `issue` — `null` или причина,
+по которой перенос отклонят: `same_host`, `workspace_source_missing`,
+`workspace_source_not_directory`, `workspace_target_not_directory`,
+`workspace_target_not_empty`, `workspace_target_not_safe`,
+`workspace_linked_worktree`. `POST /chats/{id}/host-handoff` с тем же
+`targetHostId`, необязательными `targetWorkspace` и `expectedRevision`
+копирует рабочую папку и возвращает `{chat, workspaceCopied, workspace,
+bytes}`. Снимок включает `.git` и незакоммиченные файлы; целевая папка должна
+отсутствовать или быть пустой, а перенос во время хода отклоняется `409
+chat_running`. На всё время копирования новые ходы для этого чата тоже
+получают `409 chat_running`, чтобы tar не снимал дерево, в которое уже пишет
+агент. Ошибки целостности и копирования — `409` с кодом `workspace_*` или
+`chat_conflict`; если чат изменился после копирования, уже созданный снимок
+убирается. Маршрут действует в пределах одного агента: между разными
+демонами переноса нет.
 
 Снимок чата (`GET /chats`, `GET /chats/{id}` и ответ `PUT /chats/{id}/read`)
 несёт `lastReadSeq`, `lastMessageSeq`, `unreadCount` и `readRevision`.

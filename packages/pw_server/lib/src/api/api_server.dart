@@ -17,6 +17,7 @@ import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
+import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -720,7 +721,7 @@ final class ApiServer {
     final route = _route(request);
     if (sse) return route;
     try {
-      await route.timeout(requestTimeout);
+      await route.timeout(_routeTimeoutFor(request));
     } on TimeoutException {
       // Маршрут не отменяется силой: после ответа 504 его late-ошибка должна
       // попасть в лог, а не стать необработанным исключением.
@@ -731,6 +732,20 @@ final class ApiServer {
       );
       rethrow;
     }
+  }
+
+  /// Таймаут одного маршрута.
+  ///
+  /// Перенос между хостами копирует рабочую папку целиком и может идти
+  /// дольше обычного запроса. Общий лимит здесь сдвинулся бы ради одного
+  /// маршрута, поэтому исключение точечное: только `POST .../host-handoff`.
+  Duration _routeTimeoutFor(HttpRequest request) {
+    if (request.method == 'POST' &&
+        request.uri.path.endsWith('/host-handoff')) {
+      const copyBudget = Duration(minutes: 20);
+      return requestTimeout > copyBudget ? requestTimeout : copyBudget;
+    }
+    return requestTimeout;
   }
 
   /// Ставит CORS-заголовки только для разрешённых origin. Preflight
@@ -1645,6 +1660,8 @@ final class ApiServer {
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
       'supportsSideChats': _supportsSideChats,
+      // Новый сервер умеет переносить чат на другой Host вместе с папкой.
+      'supportsHostHandoff': _supportsHostHandoff,
       // Эхо принятого манифеста. Новый клиент уже знает свои возможности, но
       // ответ позволяет отличить сервер, который понял поле, от старого.
       'capabilities': session.capabilities?.toJson(),
@@ -1877,6 +1894,8 @@ final class ApiServer {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSideChats': _supportsSideChats,
+      // Новый сервер умеет переносить чат на другой Host вместе с папкой.
+      'supportsHostHandoff': _supportsHostHandoff,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -1916,6 +1935,8 @@ final class ApiServer {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSideChats': _supportsSideChats,
+      // Новый сервер умеет переносить чат на другой Host вместе с папкой.
+      'supportsHostHandoff': _supportsHostHandoff,
       'controlDeviceKey': _clientSessions.controlDeviceKey,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
@@ -4873,12 +4894,98 @@ final class ApiServer {
           if (rest.length == 2 && request.method == 'GET') {
             return _sessionInfo(request, chatId);
           }
+        case 'host-handoff':
+          if (rest.length == 2 && request.method == 'GET') {
+            return _previewHostHandoff(request, chatId);
+          }
+          if (rest.length == 2 && request.method == 'POST') {
+            return _hostHandoff(request, chatId);
+          }
       }
     }
     throw const AgentApiException(
       HttpStatus.notFound,
       'not_found',
       'unknown chat endpoint',
+    );
+  }
+
+  /// Проверяет перенос чата на другой Host без копирования файлов.
+  ///
+  /// GET не меняет состояние и не требует владельца чата: любой экран,
+  /// который видит чат, может показать предупреждение о непустой цели.
+  Future<void> _previewHostHandoff(HttpRequest request, String chatId) async {
+    final api = _requireHostHandoffApi();
+    final targetHostId =
+        request.uri.queryParameters['targetHostId']?.trim() ?? '';
+    if (targetHostId.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'missing_field',
+        'expected query parameter "targetHostId"',
+      );
+    }
+    final targetWorkspace = request.uri.queryParameters['targetWorkspace']
+        ?.trim();
+    final preview = await api.previewHostHandoff(
+      chatId,
+      targetHostId: targetHostId,
+      targetWorkspace: targetWorkspace == null || targetWorkspace.isEmpty
+          ? null
+          : targetWorkspace,
+    );
+    _json(request.response, HttpStatus.ok, preview.toJson());
+  }
+
+  /// Переносит чат на другой Host вместе с рабочей папкой.
+  ///
+  /// Проверка владельца уже выполнена в [_routeChats] для всех изменяющих
+  /// маршрутов чата. Отдельно запрещаем перенос во время хода: рабочее дерево
+  /// нельзя копировать, пока агент пишет в него.
+  Future<void> _hostHandoff(HttpRequest request, String chatId) async {
+    final api = _requireHostHandoffApi();
+    if (_backend.runningChatIds.contains(chatId)) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'chat_running',
+        'the chat is still running',
+      );
+    }
+    final body = await _body(request);
+    final targetHostId = _string(body, 'targetHostId').trim();
+    if (targetHostId.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'missing_field',
+        'expected non-empty string field "targetHostId"',
+      );
+    }
+    final result = await api.handoffHost(
+      chatId,
+      targetHostId: targetHostId,
+      targetWorkspace: _optionalString(body, 'targetWorkspace'),
+      expectedRevision: _revisionOf(body),
+    );
+    _scheduleChatChanged(chatId);
+    _json(request.response, HttpStatus.ok, {
+      'chat': _chatJson(
+        result.chat,
+        running: _backend.runningChatIds.contains(result.chat.id),
+        waiting: _backend.waitingChatIds.contains(result.chat.id),
+      ),
+      'workspaceCopied': result.workspaceCopied,
+      'workspace': result.workspace,
+      'bytes': result.bytes,
+    });
+  }
+
+  HostHandoffApi _requireHostHandoffApi() {
+    final Object backend = _backend;
+    if (backend is HostHandoffApi) return backend;
+    throw const AgentApiException(
+      HttpStatus.notImplemented,
+      'not_supported',
+      'host handoff is not available',
     );
   }
 
@@ -5484,6 +5591,16 @@ final class ApiServer {
   bool get _supportsSideChats {
     final Object backend = _backend;
     return backend is SideChatsApi;
+  }
+
+  /// Сообщает ли бэкенд о переносе чата на другой Host.
+  ///
+  /// Возможность зависит от адаптера, а не от версии сервера: узкий тестовый
+  /// backend без сервиса переноса не должен обещать действие, которое ответит
+  /// `501`.
+  bool get _supportsHostHandoff {
+    final Object backend = _backend;
+    return backend is HostHandoffApi;
   }
 
   Future<void> _sideChats(HttpRequest request, String chatId) async {

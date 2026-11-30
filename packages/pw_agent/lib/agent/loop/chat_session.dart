@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:characters/characters.dart';
 import 'package:logging/logging.dart';
+import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
@@ -290,6 +291,19 @@ class ChatSession {
 
   // ---- public API --------------------------------------------------------
 
+  /// Пока рабочая папка копируется, новый ход писал бы в исходное дерево
+  /// параллельно с tar. Проверка в API — только снимок на момент запроса,
+  /// поэтому запрет держится на живом состоянии хаба.
+  void _throwIfHandingOff() {
+    if (_hub.isHandoffInProgress(chatId)) {
+      throw const AgentApiException(
+        409,
+        'chat_running',
+        'the chat is being handed off',
+      );
+    }
+  }
+
   /// Пользовательский ввод. Во время хода: обычный — в очередь (soft drain), [sendNow] — прерывает шаг модели.
   ///
   /// [note] — служебная строка перед промптом (например, отложенная задача
@@ -307,6 +321,7 @@ class ChatSession {
     String? note,
     String? clientMessageId,
   }) {
+    _throwIfHandingOff();
     final id = clientMessageId?.trim();
     if (id == null || id.isEmpty) {
       return _submit(
@@ -409,6 +424,7 @@ class ChatSession {
     String itemId, {
     required int expectedRevision,
   }) async {
+    _throwIfHandingOff();
     if (expectedRevision != _queueRevision) return false;
     if (!_queue.promoteById(itemId)) return false;
     _emitQueue();
@@ -439,6 +455,7 @@ class ChatSession {
   /// Ручное сжатие истории (кнопка) или проверка контекста после смены модели.
   /// Не выполняется во время хода: ход сам управляет контекстом.
   Future<void> compactNow({bool force = false}) async {
+    _throwIfHandingOff();
     if (_running) throw StateError('cannot compact while the agent is running');
     try {
       // Ручное сжатие вне хода: файлы могли измениться после прошлого хода,
@@ -488,6 +505,8 @@ class ChatSession {
   /// Если ход уже продолжен после старта приложения, второй не запускается:
   /// здесь только появляются карточки, которые старт сознательно не показывал.
   Future<void> restoreUnanswered() async {
+    // Во время переноса ход начнётся после него: сейчас дерево копируется.
+    if (_hub.isHandoffInProgress(chatId)) return;
     if (_running) {
       await _showParkedCards();
       return;
@@ -675,6 +694,7 @@ class ChatSession {
   /// Оба случая завершают ход одинаково, поэтому кнопка одна: новый ход
   /// получает свежий счётчик шагов и свежий бюджет.
   Future<void> continueAfterStepLimit() async {
+    _throwIfHandingOff();
     if (_running) return;
     _beginTurn();
     unawaited(_runTurn());
@@ -716,6 +736,7 @@ class ChatSession {
   /// неявный откат, что и при edit: без отдельной кнопки отката в интерфейсе.
   /// false — истории нет или пользователь отменил откат файлов.
   Future<bool> regenerateLast() async {
+    _throwIfHandingOff();
     if (_running) {
       throw StateError('cannot regenerate while the agent is running');
     }

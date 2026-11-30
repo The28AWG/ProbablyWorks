@@ -58,8 +58,10 @@ import 'agent/tools/self_tool_handler.dart' as _i865;
 import 'agent/tools/tool_executor.dart' as _i780;
 import 'agent/turn/turn_changeset_service.dart' as _i214;
 import 'agent/turn/turn_changeset_store.dart' as _i221;
+import 'agent/workspace/host_handoff_service.dart' as _i898;
 import 'agent/workspace/mention_search_service.dart' as _i92;
 import 'agent/workspace/workspace_context_loader.dart' as _i1055;
+import 'agent/workspace/workspace_copier.dart' as _i423;
 import 'agent_module.dart' as _i200;
 import 'core/appearance/appearance_port.dart' as _i196;
 import 'core/config/app_paths.dart' as _i342;
@@ -118,6 +120,9 @@ extension GetItInjectableX on _i174.GetIt {
     gh.singleton<_i589.InteractionBroker>(() => _i589.InteractionBroker());
     gh.singleton<_i206.DomainChangeBus>(() => _i206.DomainChangeBus());
     gh.lazySingleton<_i654.ContextBuilder>(() => _i654.ContextBuilder());
+    gh.lazySingleton<_i423.WorkspaceCopier>(
+      () => agentCoreModule.workspaceCopier(),
+    );
     gh.lazySingleton<_i414.HostKeyConfirmations>(
       () => _i414.HostKeyConfirmations(),
     );
@@ -384,6 +389,15 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i206.DomainChangeBus>(),
       ),
     );
+    gh.lazySingleton<_i898.HostHandoffService>(
+      () => _i898.HostHandoffService(
+        gh<_i985.HostRepository>(),
+        gh<_i906.ChatRepository>(),
+        gh<_i475.ProjectLifecycleService>(),
+        gh<_i611.HostRuntimeFactory>(),
+        gh<_i423.WorkspaceCopier>(),
+      ),
+    );
     gh.lazySingleton<_i780.ToolExecutor>(
       () => _i780.ToolExecutor(
         gh<_i906.ChatRepository>(),
@@ -463,17 +477,18 @@ extension GetItInjectableX on _i174.GetIt {
     gh.lazySingleton<_i773.ChatRunStopper>(
       () => agentCoreModule.chatRunStopper(gh<_i667.AgentHub>()),
     );
-    gh.lazySingleton<_i778.TaskScheduler>(
-      () => _i778.TaskScheduler(
-        gh<_i667.AgentHub>(),
-        gh<_i453.ScheduledTaskRepository>(),
-      ),
-    );
     gh.lazySingleton<_i866.LocalChatApi>(
       () => _i866.LocalChatApi(
         gh<_i667.AgentHub>(),
         gh<_i225.ModelRuntimeService>(),
         gh<_i206.DomainChangeBus>(),
+        gh<_i898.HostHandoffService>(),
+      ),
+    );
+    gh.lazySingleton<_i778.TaskScheduler>(
+      () => _i778.TaskScheduler(
+        gh<_i667.AgentHub>(),
+        gh<_i453.ScheduledTaskRepository>(),
       ),
     );
     gh.lazySingleton<_i60.PluginApi>(

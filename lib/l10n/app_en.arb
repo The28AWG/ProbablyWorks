@@ -996,6 +996,108 @@
   "@chatPresenceWorkspaceHandoffUnsupported": {
     "description": "Error when the target screen does not support workspace handoff."
   },
+  "hostHandoffTitle": "Move this chat to {target}?",
+  "@hostHandoffTitle": {
+    "description": "Title of the cross-host chat handoff dialog.",
+    "placeholders": {
+      "target": {
+        "type": "String",
+        "example": "prod-server"
+      }
+    }
+  },
+  "hostHandoffBody": "The chat history stays with you. Workspace files, the branch and uncommitted changes are copied from {source} to {target}.",
+  "@hostHandoffBody": {
+    "description": "Explains what moves when a chat is handed off between hosts.",
+    "placeholders": {
+      "source": {
+        "type": "String",
+        "example": "Local"
+      },
+      "target": {
+        "type": "String",
+        "example": "prod-server"
+      }
+    }
+  },
+  "hostHandoffWorkspace": "Workspace folder",
+  "@hostHandoffWorkspace": {
+    "description": "Text field label for the destination workspace path."
+  },
+  "hostHandoffWorkspaceHint": "Path on the target host",
+  "@hostHandoffWorkspaceHint": {
+    "description": "Hint for the destination workspace path field."
+  },
+  "hostHandoffWorkspaceHelp": "The folder must not exist or must be empty.",
+  "@hostHandoffWorkspaceHelp": {
+    "description": "Safety requirement for the destination workspace."
+  },
+  "hostHandoffCopyNote": "The snapshot includes .git, so the branch, index and uncommitted changes move too.",
+  "@hostHandoffCopyNote": {
+    "description": "Explains that the workspace snapshot preserves git state."
+  },
+  "hostHandoffAction": "Move chat",
+  "@hostHandoffAction": {
+    "description": "Confirms moving a chat and its workspace to another host."
+  },
+  "hostHandoffDone": "Chat moved to {host}",
+  "@hostHandoffDone": {
+    "description": "Confirmation after a chat was moved to another host.",
+    "placeholders": {
+      "host": {
+        "type": "String",
+        "example": "prod-server"
+      }
+    }
+  },
+  "hostHandoffSameHost": "Choose another host",
+  "@hostHandoffSameHost": {
+    "description": "The chat is already on the selected host."
+  },
+  "hostHandoffSourceMissing": "The source workspace is no longer available.",
+  "@hostHandoffSourceMissing": {
+    "description": "The source workspace path cannot be read."
+  },
+  "hostHandoffSourceNotDirectory": "The source workspace is not a folder.",
+  "@hostHandoffSourceNotDirectory": {
+    "description": "The source workspace path exists but is not a directory."
+  },
+  "hostHandoffTargetNotDirectory": "The target path is not a folder.",
+  "@hostHandoffTargetNotDirectory": {
+    "description": "The destination workspace path exists but is not a directory."
+  },
+  "hostHandoffTargetNotEmpty": "The target folder is not empty. Choose an empty folder.",
+  "@hostHandoffTargetNotEmpty": {
+    "description": "Refusal to overwrite an existing workspace on the target host."
+  },
+  "hostHandoffTargetUnsafe": "Choose a project folder, not the root or home directory.",
+  "@hostHandoffTargetUnsafe": {
+    "description": "Refusal to copy a workspace into a dangerous destination."
+  },
+  "hostHandoffLinkedWorktree": "Linked git worktrees are not supported. Use the main repository folder.",
+  "@hostHandoffLinkedWorktree": {
+    "description": "Explains why a linked git worktree cannot be transferred."
+  },
+  "hostHandoffTooLarge": "The workspace is too large to transfer.",
+  "@hostHandoffTooLarge": {
+    "description": "The workspace snapshot exceeded the transfer limit."
+  },
+  "hostHandoffRunning": "Stop the current turn before moving the chat.",
+  "@hostHandoffRunning": {
+    "description": "Cross-host handoff is unavailable while the agent is running."
+  },
+  "hostHandoffConflict": "The chat changed while the workspace was being copied. Try again.",
+  "@hostHandoffConflict": {
+    "description": "The chat was moved or changed concurrently during cross-host handoff."
+  },
+  "hostHandoffFailed": "Could not move the chat.",
+  "@hostHandoffFailed": {
+    "description": "Generic cross-host handoff failure."
+  },
+  "hostHandoffUnsupported": "This server cannot move a chat between hosts.",
+  "@hostHandoffUnsupported": {
+    "description": "The connected server is too old for cross-host handoff."
+  },
   "chatHandedOffTo": "Chat continued on {device}. Input is available there.",
   "@chatHandedOffTo": {
     "description": "Banner on the source screen after the chat was handed off and became read-only.",

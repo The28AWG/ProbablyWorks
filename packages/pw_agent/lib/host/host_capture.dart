@@ -24,12 +24,16 @@ class CapturedRun {
 
 /// Запуск короткой служебной команды (чтение файлов, mtime, skills) с полным захватом вывода.
 /// Не для длинных задач: они идут через CommandExecutor с логом и таймаутами.
+///
+/// [stdin] нужен операциям, которые получают содержимое снаружи: например,
+/// распаковке tar-снимка рабочей папки между хостами.
 Future<CapturedRun> captureRun(
   HostRuntime runtime,
   String command, {
   String? cwd,
+  Uint8List? stdin,
   Duration timeout = const Duration(seconds: 30),
-}) => _capture(runtime.run(command, cwd: cwd), timeout);
+}) => _capture(runtime.run(command, cwd: cwd, stdin: stdin), timeout);
 
 /// То же, что [captureRun], но для типизированной операции [HostOp]: строки команды нет.
 Future<CapturedRun> captureOp(

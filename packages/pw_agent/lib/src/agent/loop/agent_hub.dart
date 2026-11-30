@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:injectable/injectable.dart';
+import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_run_stopper.dart';
 import 'package:pw_agent/agent/attention/chat_attention_service.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
@@ -189,6 +190,35 @@ class AgentHub implements ChatRunStopper, SubagentHost {
     for (final session in _sessions.values)
       if (session.isRunning) session.chatId,
   };
+
+  /// Чаты, рабочая папка которых сейчас копируется на другой Host.
+  ///
+  /// Пока идёт перенос, новый ход писать в исходное дерево не должен: иначе
+  /// tar снимет смесь старых и новых файлов. Отдельный набор нужен потому,
+  /// что проверка `runningChatIds` в API — только снимок на момент запроса.
+  final Set<String> _handoffChatIds = {};
+
+  /// Идёт ли перенос рабочей папки этого чата.
+  bool isHandoffInProgress(String chatId) => _handoffChatIds.contains(chatId);
+
+  /// Выполняет перенос под запретом новых ходов для [chatId].
+  ///
+  /// Повторный перенос того же чата получает `409 chat_running`: два
+  /// параллельных копирования в одну цель могли бы перемешать файлы.
+  Future<T> runWithHandoff<T>(String chatId, Future<T> Function() body) async {
+    if (!_handoffChatIds.add(chatId)) {
+      throw const AgentApiException(
+        409,
+        'chat_running',
+        'the chat is already being handed off',
+      );
+    }
+    try {
+      return await body();
+    } finally {
+      _handoffChatIds.remove(chatId);
+    }
+  }
 
   /// Текущий снимок входящих.
   AttentionSnapshot get attentionSnapshot => attention.snapshot;

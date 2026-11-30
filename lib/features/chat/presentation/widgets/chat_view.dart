@@ -26,6 +26,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_timeline.
 import 'package:probably_works/features/chat/presentation/widgets/chat_welcome.dart';
 import 'package:probably_works/features/chat/presentation/widgets/companion_upload_dialog.dart';
 import 'package:probably_works/features/chat/presentation/widgets/guest_handoff_dialog.dart';
+import 'package:probably_works/features/chat/presentation/widgets/host_handoff_dialog.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/chats/presentation/fork_tasks_prompt.dart';
@@ -42,6 +43,7 @@ import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
@@ -1461,6 +1463,48 @@ class _ChatSettings extends StatelessWidget {
   final VoidCallback onPickModel;
   final VoidCallback onOpenContext;
 
+  /// Меняет хост. Если у чата есть рабочая папка, сначала предлагает перенести
+  /// её вместе с чатом: обычная смена хоста оставила бы файлы на старой машине.
+  Future<void> _changeHost(
+    BuildContext context,
+    ChatBloc bloc,
+    ChatState state,
+    String hostId,
+  ) async {
+    final chat = state.chat;
+    if (chat == null || hostId == chat.hostId || state.readOnly) return;
+    final target = state.hosts.where((host) => host.id == hostId).firstOrNull;
+    if (target == null) return;
+    final workspace = chat.workspace?.trim();
+    final canHandoff =
+        !state.unsaved &&
+        workspace != null &&
+        workspace.isNotEmpty &&
+        bloc.supportsHostHandoff;
+    if (!canHandoff) {
+      bloc.add(ChatHostChanged(hostId));
+      return;
+    }
+    final l10n = AppLocalizations.of(context);
+    final source = state.hosts
+        .where((host) => host.id == chat.hostId)
+        .firstOrNull;
+    final targetName = hostDisplayName(target, l10n);
+    final result = await showDialog<HostHandoffResult>(
+      context: context,
+      builder: (_) => HostHandoffDialog(
+        sourceHostName: source == null
+            ? chat.hostId
+            : hostDisplayName(source, l10n),
+        targetHostName: targetName,
+        check: (path) => bloc.previewHostHandoff(hostId, targetWorkspace: path),
+        transfer: (path) => bloc.handoffHost(hostId, targetWorkspace: path),
+      ),
+    );
+    if (result == null || !context.mounted) return;
+    AppSnackBar.show(context, l10n.hostHandoffDone(targetName));
+  }
+
   @override
   Widget build(BuildContext context) {
     final chat = state.chat;
@@ -1480,7 +1524,8 @@ class _ChatSettings extends StatelessWidget {
       builder: (context, runtime) => ChatMetaBar(
         hosts: state.hosts,
         hostId: chat.hostId,
-        onHostSelected: (id) => bloc.add(ChatHostChanged(id)),
+        onHostSelected: (id) =>
+            unawaited(_changeHost(context, bloc, state, id)),
         workspace: chat.workspace,
         onPickWorkspace: onPickWorkspace,
         modelLabel: _modelLabel(state.effectiveModelId, state.catalog),

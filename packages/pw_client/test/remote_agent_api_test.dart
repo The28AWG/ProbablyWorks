@@ -14,6 +14,7 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart' as guest_api;
+import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
@@ -25,6 +26,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -1578,6 +1580,32 @@ void main() {
     expect(sourceSnapshot.ownerOf('c1'), isNull);
     expect(sourceSnapshot.ownerOf('c2'), isNull);
     await remote.send('c2', 'back on the source');
+  });
+
+  test('moves a chat to another host with its workspace', () async {
+    await remote.refreshClientSessions();
+    expect(remote.supportsHostHandoff, isTrue);
+
+    final preview = await remote.previewHostHandoff(
+      'c1',
+      targetHostId: 'ssh1',
+      targetWorkspace: '/work/repo',
+    );
+    expect(preview.sourceHostId, 'local');
+    expect(preview.targetHostId, 'ssh1');
+    expect(preview.workspaceTransfer, isTrue);
+    expect(preview.canTransfer, isTrue);
+
+    final result = await remote.handoffHost(
+      'c1',
+      targetHostId: 'ssh1',
+      targetWorkspace: '/work/repo',
+      expectedRevision: 1,
+    );
+    expect(result.chat.hostId, 'ssh1');
+    expect(result.chat.workspace, '/work/repo');
+    expect(result.workspaceCopied, isTrue);
+    expect(result.bytes, 42);
   });
 
   test('reads and renames devices from the registry', () async {
@@ -3171,7 +3199,8 @@ final class _FakeAgent
         AttentionDigestApi,
         AttentionSnoozeApi,
         AttentionPauseApi,
-        SideChatsApi {
+        SideChatsApi,
+        HostHandoffApi {
   final changes = DomainChangeBus();
   final _attention = StreamController<AttentionSnapshot>.broadcast();
   final _attentionDue = StreamController<String>.broadcast();
@@ -3468,6 +3497,47 @@ final class _FakeAgent
 
   @override
   bool get supportsSideChats => true;
+
+  @override
+  bool get supportsHostHandoff => true;
+
+  @override
+  Future<HostHandoffPreview> previewHostHandoff(
+    String chatId, {
+    required String targetHostId,
+    String? targetWorkspace,
+  }) async => HostHandoffPreview(
+    chatId: chatId,
+    sourceHostId: 'local',
+    targetHostId: targetHostId,
+    sourceWorkspace: '/work/repo',
+    targetWorkspace: targetWorkspace ?? '/work/repo',
+    sourceExists: true,
+    targetExists: false,
+    targetEmpty: null,
+    workspaceTransfer: true,
+    maxBytes: 1024,
+  );
+
+  @override
+  Future<HostHandoffResult> handoffHost(
+    String chatId, {
+    required String targetHostId,
+    String? targetWorkspace,
+    int? expectedRevision,
+  }) async {
+    final moved = _chat.copyWith(
+      hostId: targetHostId,
+      workspace: targetWorkspace ?? '/work/repo',
+      projectId: 'p1',
+    );
+    return HostHandoffResult(
+      chat: moved,
+      workspaceCopied: true,
+      workspace: moved.workspace,
+      bytes: 42,
+    );
+  }
 
   @override
   Future<Chat?> createSideChat(

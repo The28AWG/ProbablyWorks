@@ -14,9 +14,11 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart';
+import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
@@ -117,6 +119,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatModelPinToggled>(_onModelPinToggled);
     on<ChatPolicyChanged>(_onPolicyChanged);
     on<ChatHostChanged>(_onHostChanged);
+    on<ChatHostHandoffApplied>(_onHostHandoffApplied);
     on<ChatWorkspaceChanged>(_onWorkspaceChanged);
     on<ChatWorkspaceTrusted>(_onTrusted);
     on<ChatRunStopRequested>(_onRunStop);
@@ -941,6 +944,26 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         // только текст.
         _saveDraft();
         await _refreshHandoffState();
+        return;
+      }
+      if (error is AgentApiException && error.code == 'chat_running') {
+        // Чат переносят на другой хост: текст не должен пропасть, но и
+        // запускать ход в исходной папке нельзя. Возвращаем черновик и
+        // показываем причину, не уходя в общий обработчик ошибок.
+        _composerText = event.text;
+        _composerMentions = event.mentions;
+        emit(
+          state.copyWith(
+            draft: event.text,
+            draftId: state.draftId + 1,
+            attachments: event.attachments,
+            mentions: event.mentions,
+            failure: error.userMessage,
+            failureModelMissing: false,
+            failureNewChatOffline: false,
+          ),
+        );
+        _saveDraft();
         return;
       }
       if (error is AgentApiException &&
@@ -2305,6 +2328,28 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     emit(state.copyWith(chat: updated, project: project, trustNeeded: false));
   }
 
+  /// Принимает уже выполненный сервером перенос на другой Host.
+  ///
+  /// Повторный `relocate` здесь не вызывается: сервер уже записал новую пару
+  /// «хост + папка» и, возможно, создал её. Остаётся показать актуальный чат и
+  /// проект, не дожидаясь следующего открытия экрана.
+  Future<void> _onHostHandoffApplied(
+    ChatHostHandoffApplied event,
+    Emitter<ChatState> emit,
+  ) async {
+    final chat = event.result.chat;
+    final project = await _hub.projectStore.forChat(chat.id);
+    if (isClosed || state.chatId != chat.id) return;
+    emit(
+      state.copyWith(
+        chat: chat,
+        project: project,
+        clearProject: project == null,
+        trustNeeded: false,
+      ),
+    );
+  }
+
   Future<void> _onWorkspaceChanged(
     ChatWorkspaceChanged event,
     Emitter<ChatState> emit,
@@ -2690,6 +2735,74 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   bool get supportsWorkspaceHandoff =>
       _handoffApi?.supportsHandoff == true &&
       _handoffApi?.supportsWorkspace == true;
+
+  HostHandoffApi? get _hostHandoffApi {
+    final Object hub = _hub;
+    return hub is HostHandoffApi ? hub : null;
+  }
+
+  /// Умеет ли подключённый агент переносить чат на другой Host с папкой.
+  ///
+  /// Старый демон этого не умеет: тогда смена хоста остаётся прежней и не
+  /// трогает рабочую папку. Встроенный агент объявляет возможность только
+  /// когда сервис переноса подключён в DI.
+  bool get supportsHostHandoff => _hostHandoffApi?.supportsHostHandoff ?? false;
+
+  /// Проверяет перенос на [targetHostId] без копирования файлов.
+  Future<HostHandoffPreview> previewHostHandoff(
+    String targetHostId, {
+    String? targetWorkspace,
+  }) {
+    final api = _hostHandoffApi;
+    final chatId = state.chatId;
+    if (api == null || chatId == null) {
+      throw const AgentApiException(
+        501,
+        'not_supported',
+        'host handoff is not available',
+      );
+    }
+    return api.previewHostHandoff(
+      chatId,
+      targetHostId: targetHostId,
+      targetWorkspace: targetWorkspace,
+    );
+  }
+
+  /// Выполняет перенос и обновляет состояние открытого чата.
+  ///
+  /// Ошибки не глотаются: диалог показывает код (`workspace_target_not_empty`,
+  /// `chat_running`), чтобы пользователь понимал, что именно поправить.
+  Future<HostHandoffResult> handoffHost(
+    String targetHostId, {
+    String? targetWorkspace,
+    int? expectedRevision,
+  }) async {
+    final api = _hostHandoffApi;
+    final chatId = state.chatId;
+    if (api == null || !api.supportsHostHandoff || chatId == null) {
+      throw const AgentApiException(
+        501,
+        'not_supported',
+        'host handoff is not available',
+      );
+    }
+    if (_session?.isRunning ?? false) {
+      throw const AgentApiException(
+        409,
+        'chat_running',
+        'the chat is still running',
+      );
+    }
+    final result = await api.handoffHost(
+      chatId,
+      targetHostId: targetHostId,
+      targetWorkspace: targetWorkspace,
+      expectedRevision: expectedRevision ?? state.chat?.revision,
+    );
+    if (!isClosed) add(ChatHostHandoffApplied(result));
+    return result;
+  }
 
   /// События handoff агента. Диалог экранов очищает по ним ожидание ответа,
   /// а встроенный агент отдаёт пустой поток.

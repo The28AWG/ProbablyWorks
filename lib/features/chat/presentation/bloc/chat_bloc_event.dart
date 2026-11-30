@@ -273,6 +273,20 @@ final class ChatHostChanged extends ChatEvent {
   List<Object?> get props => [hostId];
 }
 
+/// Перенос уже завершён сервером: блок принимает новый чат и проект.
+///
+/// Событие отдельное от [ChatHostChanged]: тот меняет только хост и не трогает
+/// рабочую папку, а здесь сервер уже скопировал файлы и записал новую пару
+/// «хост + папка». Повторный relocate записал бы чужой путь поверх.
+final class ChatHostHandoffApplied extends ChatEvent {
+  const ChatHostHandoffApplied(this.result);
+
+  final HostHandoffResult result;
+
+  @override
+  List<Object?> get props => [result.chat];
+}
+
 final class ChatWorkspaceChanged extends ChatEvent {
   const ChatWorkspaceChanged(this.workspace);
 

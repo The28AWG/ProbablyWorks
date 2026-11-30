@@ -996,6 +996,108 @@
   "@chatPresenceWorkspaceHandoffUnsupported": {
     "description": "Ошибка, когда целевой экран не поддерживает перенос рабочей области."
   },
+  "hostHandoffTitle": "Перенести чат на {target}?",
+  "@hostHandoffTitle": {
+    "description": "Заголовок диалога переноса чата между хостами.",
+    "placeholders": {
+      "target": {
+        "type": "String",
+        "example": "prod-server"
+      }
+    }
+  },
+  "hostHandoffBody": "История чата останется с вами. Файлы рабочей папки, ветка и незакоммиченные изменения будут скопированы с {source} на {target}.",
+  "@hostHandoffBody": {
+    "description": "Объясняет, что переносится вместе с чатом между хостами.",
+    "placeholders": {
+      "source": {
+        "type": "String",
+        "example": "Локальный"
+      },
+      "target": {
+        "type": "String",
+        "example": "prod-server"
+      }
+    }
+  },
+  "hostHandoffWorkspace": "Рабочая папка",
+  "@hostHandoffWorkspace": {
+    "description": "Подпись поля пути назначения рабочей папки."
+  },
+  "hostHandoffWorkspaceHint": "Путь на целевом хосте",
+  "@hostHandoffWorkspaceHint": {
+    "description": "Подсказка поля пути назначения."
+  },
+  "hostHandoffWorkspaceHelp": "Папки не должно быть или она должна быть пустой.",
+  "@hostHandoffWorkspaceHelp": {
+    "description": "Требование безопасности к целевой папке."
+  },
+  "hostHandoffCopyNote": "В снимок входит .git: ветка, индекс и незакоммиченные изменения тоже переедут.",
+  "@hostHandoffCopyNote": {
+    "description": "Объясняет, что снимок сохраняет состояние git."
+  },
+  "hostHandoffAction": "Перенести чат",
+  "@hostHandoffAction": {
+    "description": "Подтверждает перенос чата и рабочей папки на другой хост."
+  },
+  "hostHandoffDone": "Чат перенесён на {host}",
+  "@hostHandoffDone": {
+    "description": "Подтверждение после переноса чата на другой хост.",
+    "placeholders": {
+      "host": {
+        "type": "String",
+        "example": "prod-server"
+      }
+    }
+  },
+  "hostHandoffSameHost": "Выберите другой хост",
+  "@hostHandoffSameHost": {
+    "description": "Чат уже находится на выбранном хосте."
+  },
+  "hostHandoffSourceMissing": "Исходная рабочая папка больше недоступна.",
+  "@hostHandoffSourceMissing": {
+    "description": "Исходный путь рабочей папки не читается."
+  },
+  "hostHandoffSourceNotDirectory": "Исходная рабочая папка — не каталог.",
+  "@hostHandoffSourceNotDirectory": {
+    "description": "Исходный путь существует, но это не каталог."
+  },
+  "hostHandoffTargetNotDirectory": "Целевой путь — не каталог.",
+  "@hostHandoffTargetNotDirectory": {
+    "description": "Целевой путь существует, но это не каталог."
+  },
+  "hostHandoffTargetNotEmpty": "Целевая папка не пуста. Выберите пустую папку.",
+  "@hostHandoffTargetNotEmpty": {
+    "description": "Отказ перезаписывать существующую рабочую папку на целевом хосте."
+  },
+  "hostHandoffTargetUnsafe": "Выберите папку проекта, а не корень или домашний каталог.",
+  "@hostHandoffTargetUnsafe": {
+    "description": "Отказ копировать рабочую папку в опасное место."
+  },
+  "hostHandoffLinkedWorktree": "Связанные git worktree пока не поддерживаются. Используйте папку основного репозитория.",
+  "@hostHandoffLinkedWorktree": {
+    "description": "Объясняет, почему связанный git worktree нельзя перенести."
+  },
+  "hostHandoffTooLarge": "Рабочая папка слишком большая для переноса.",
+  "@hostHandoffTooLarge": {
+    "description": "Снимок рабочей папки превысил лимит переноса."
+  },
+  "hostHandoffRunning": "Остановите текущий ход, чтобы перенести чат.",
+  "@hostHandoffRunning": {
+    "description": "Перенос между хостами недоступен, пока работает агент."
+  },
+  "hostHandoffConflict": "Чат изменился во время копирования рабочей папки. Повторите попытку.",
+  "@hostHandoffConflict": {
+    "description": "Чат изменили или перенесли параллельно во время переноса между хостами."
+  },
+  "hostHandoffFailed": "Не удалось перенести чат.",
+  "@hostHandoffFailed": {
+    "description": "Общая ошибка переноса чата между хостами."
+  },
+  "hostHandoffUnsupported": "Этот сервер не умеет переносить чат между хостами.",
+  "@hostHandoffUnsupported": {
+    "description": "Подключённый сервер слишком старый для переноса между хостами."
+  },
   "chatHandedOffTo": "Чат продолжен на {device}. Ввод доступен там.",
   "@chatHandedOffTo": {
     "description": "Баннер на исходном экране после переноса: чат стал доступен только для чтения.",

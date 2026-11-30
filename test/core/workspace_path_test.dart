@@ -23,6 +23,23 @@ void main() {
     expect(normalizeWorkspacePath('', windows: false), '~');
   });
 
+  test(
+    'цель переноса не может быть корнем, диском или относительным путём',
+    () {
+      expect(isUnsafeWorkspaceTarget('/', windows: false), isTrue);
+      expect(isUnsafeWorkspaceTarget('~', windows: false), isTrue);
+      expect(isUnsafeWorkspaceTarget('repo', windows: false), isTrue);
+      expect(isUnsafeWorkspaceTarget('/srv/repo', windows: false), isFalse);
+      expect(isUnsafeWorkspaceTarget('~/repo', windows: false), isFalse);
+      expect(isUnsafeWorkspaceTarget(r'C:\', windows: true), isTrue);
+      expect(
+        isUnsafeWorkspaceTarget(r'C:\Users\me\..\..', windows: true),
+        isTrue,
+      );
+      expect(isUnsafeWorkspaceTarget(r'C:\Users\me', windows: true), isFalse);
+    },
+  );
+
   test('папка проекта не подменяет отсутствие выбора домом', () {
     final local = _host(HostKind.local);
     final remote = _host(HostKind.ssh);
