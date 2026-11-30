@@ -273,8 +273,15 @@ class ChatListCubit extends Cubit<ChatListState> {
       unawaited(_flushOutbox());
     });
     _statusSub = _api.statusChanges.listen((status) {
-      // При потере сервера не показываем устаревший список как живой.
-      if (status == AgentStatus.offline && !isClosed) {
+      // При потере сервера не показываем устаревший список как живой. Если
+      // транспорт умеет продолжить журнал, короткий обрыв не повод очищать
+      // экран: пропущенное придёт повтором, а снимок понадобится только после
+      // `reset` — его запросит обычная сверка при возвращении online.
+      final resumable = switch (_api) {
+        final StreamResumeApi resume => resume.canResumeStream,
+        _ => false,
+      };
+      if (status == AgentStatus.offline && !isClosed && !resumable) {
         emit(
           ChatListState(
             attentionSupported: state.attentionSupported,

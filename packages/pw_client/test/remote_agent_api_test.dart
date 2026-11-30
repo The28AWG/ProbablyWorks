@@ -1269,6 +1269,237 @@ void main() {
     },
   );
 
+  test('replays missed SSE events instead of re-reading snapshots', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final expiresAt = DateTime.now()
+        .toUtc()
+        .add(const Duration(minutes: 1))
+        .toIso8601String();
+    var eventsRequests = 0;
+    String? lastEventId;
+    final replayed = Completer<void>();
+    final keepingOpen = Completer<void>();
+    httpServer.listen((request) async {
+      final path = request.uri.path;
+      final response = request.response;
+      if (path == '/api/v1/client/handshake') {
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({
+            'sessionId': 's1',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'protocol': 1,
+            'expiresAt': expiresAt,
+            'heartbeatIntervalMs': 60000,
+            'presenceRevision': 1,
+            'supportsSseReplay': true,
+          }),
+        );
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/client/subscriptions') {
+        response.statusCode = HttpStatus.noContent;
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/client/sessions') {
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({'currentSessionId': 's1', 'sessions': <Object>[]}),
+        );
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/events') {
+        eventsRequests++;
+        if (eventsRequests > 1) {
+          response.headers.set('x-sse-replay', 'replayed');
+        }
+        response
+          ..bufferOutput = false
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          )
+          ..write(': connected\n\n');
+        if (eventsRequests == 1) {
+          response.write(
+            'id: instance-1:1\n'
+            'event: turnStarted\n'
+            'data: {"chatId":"c1","eventId":"instance-1:1","seq":1}\n\n',
+          );
+          await response.flush();
+          await response.close();
+          return;
+        }
+        lastEventId = request.headers.value('Last-Event-ID');
+        response.write(
+          'id: instance-1:2\n'
+          'event: turnFinished\n'
+          'data: {"chatId":"c1","end":"completed","eventId":"instance-1:2","seq":2}\n\n',
+        );
+        await response.flush();
+        if (!replayed.isCompleted) replayed.complete();
+        await keepingOpen.future;
+        await response.close();
+        return;
+      }
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+    });
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: 'token',
+      reconnectBaseDelay: const Duration(milliseconds: 20),
+      reconnectMaxDelay: const Duration(milliseconds: 40),
+      reconnectJitter: 0,
+    );
+    var reconnects = 0;
+    var resumes = 0;
+    final reconnectSub = api.reconnects.listen((_) => reconnects++);
+    final resumeSub = api.resumes.listen((_) => resumes++);
+    final seen = <String>[];
+    final eventsSub = api.events.listen((event) {
+      if (event is AgentTurnStarted) seen.add('started');
+      if (event is AgentTurnFinished) seen.add('finished');
+    });
+    addTearDown(() async {
+      await reconnectSub.cancel();
+      await resumeSub.cancel();
+      await eventsSub.cancel();
+      await api.dispose();
+      if (!keepingOpen.isCompleted) keepingOpen.complete();
+      await httpServer.close(force: true);
+    });
+
+    await api.startEvents();
+    await api.eventsReady.timeout(const Duration(seconds: 3));
+    await replayed.future.timeout(const Duration(seconds: 3));
+    // Событие из первого потока успело прийти до обрыва.
+    expect(seen, ['started']);
+    expect(lastEventId, 'instance-1:1');
+    expect(api.supportsSseReplay, isTrue);
+
+    // Повтор применил пропущенное событие без полного перечитывания чата.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(seen, ['started', 'finished']);
+    expect(api.runningChatIds, isEmpty);
+    expect(api.status, AgentStatus.online);
+    expect(reconnects, 0);
+    // Лёгкий сигнал даёт экрану шанс перечитать то, что не успело
+    // загрузиться до обрыва, не перезагружая остальное.
+    expect(resumes, 1);
+  });
+
+  test('reconciles when the server rejects SSE replay', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final expiresAt = DateTime.now()
+        .toUtc()
+        .add(const Duration(minutes: 1))
+        .toIso8601String();
+    var eventsRequests = 0;
+    var sessionsRequests = 0;
+    final resetSent = Completer<void>();
+    final keepingOpen = Completer<void>();
+    httpServer.listen((request) async {
+      final path = request.uri.path;
+      final response = request.response;
+      if (path == '/api/v1/client/handshake') {
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({
+            'sessionId': 's1',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'protocol': 1,
+            'expiresAt': expiresAt,
+            'heartbeatIntervalMs': 60000,
+            'presenceRevision': 1,
+            'supportsSseReplay': true,
+          }),
+        );
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/client/subscriptions') {
+        response.statusCode = HttpStatus.noContent;
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/client/sessions') {
+        sessionsRequests++;
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({'currentSessionId': 's1', 'sessions': <Object>[]}),
+        );
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/events') {
+        eventsRequests++;
+        if (eventsRequests > 1) {
+          response.headers.set('x-sse-replay', 'reset');
+        }
+        response
+          ..bufferOutput = false
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          )
+          ..write(': connected\n\n');
+        if (eventsRequests == 1) {
+          response.write(
+            'id: instance-1:1\n'
+            'event: turnStarted\n'
+            'data: {"chatId":"c1","eventId":"instance-1:1","seq":1}\n\n',
+          );
+          await response.flush();
+          await response.close();
+          return;
+        }
+        response.write(
+          'event: reset\n'
+          'data: {"reason":"expired","instanceId":"instance-1"}\n\n',
+        );
+        await response.flush();
+        if (!resetSent.isCompleted) resetSent.complete();
+        await keepingOpen.future;
+        await response.close();
+        return;
+      }
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+    });
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: 'token',
+      reconnectBaseDelay: const Duration(milliseconds: 20),
+      reconnectMaxDelay: const Duration(milliseconds: 40),
+      reconnectJitter: 0,
+    );
+    var reconnects = 0;
+    final reconnectSub = api.reconnects.listen((_) => reconnects++);
+    addTearDown(() async {
+      await reconnectSub.cancel();
+      await api.dispose();
+      if (!keepingOpen.isCompleted) keepingOpen.complete();
+      await httpServer.close(force: true);
+    });
+
+    await api.startEvents();
+    await api.eventsReady.timeout(const Duration(seconds: 3));
+    await resetSent.future.timeout(const Duration(seconds: 3));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(reconnects, greaterThanOrEqualTo(1));
+    expect(sessionsRequests, greaterThanOrEqualTo(1));
+  });
+
   test(
     'does not leak unhandled errors when the server is gone after a break',
     () async {

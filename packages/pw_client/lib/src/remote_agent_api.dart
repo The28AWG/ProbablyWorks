@@ -75,6 +75,7 @@ class RemoteAgentApi
         AgentSettingsApi,
         SettingsChangeSource,
         ChatReconnectApi,
+        StreamResumeApi,
         McpApi,
         PluginApi,
         SecurityAuditApi,
@@ -502,6 +503,21 @@ class RemoteAgentApi
   /// Старый демон не умеет маршрут, поэтому пункт меню скрыт.
   var _supportsGuestHandoff = false;
 
+  /// Поддерживает ли сервер продолжение SSE по `Last-Event-ID`.
+  ///
+  /// Признак — `supportsSseReplay` в рукопожатии или снимке присутствия.
+  /// Старый демон не понимает заголовок и всегда ждёт полного перечитывания,
+  /// поэтому клиент сохраняет прежнее поведение, пока поле не пришло.
+  var _supportsSseReplay = false;
+
+  /// Последний принятый номер SSE-события в текущем `instanceId`.
+  ///
+  /// Нужен как `Last-Event-ID` при переподключении. Сбрасывается при смене
+  /// экземпляра сервера: после перезапуска нумерация начинается заново, и
+  /// старый номер означал бы чужое событие. Дельты и снимок шага тоже
+  /// обновляют значение: сервер их не журналирует, но номер они занимают.
+  int? _lastEventSeq;
+
   /// Последний принятый снимок handoff.
   ///
   /// События обновляют его инкрементально, а `refreshHandoffs` заменяет
@@ -539,7 +555,21 @@ class RemoteAgentApi
   bool _supportsPause = false;
 
   final _reconnects = StreamController<void>.broadcast();
+
+  /// Поток продолжился с журнала без полной сверки.
+  ///
+  /// Отдельно от [reconnects]: подписчикам не нужно перечитывать уже
+  /// загруженные данные, но тот, кто не успел загрузить состояние до обрыва,
+  /// иначе не получит его из повторённых событий.
+  final _resumes = StreamController<void>.broadcast();
   bool _reconnectPending = false;
+
+  /// Нужно ли при ближайшей сверке будить открытый чат.
+  ///
+  /// `_notifyReconnect` и `_notifyResume` схлопываются в одну микрозадачу.
+  /// Тяжёлая сверка важнее лёгкой: если за это время случился настоящий
+  /// разрыв, чат должен перечитать снимок.
+  bool _reconnectHeavyPending = false;
 
   /// SSE-поток оборвался и ещё не восстановлен.
   ///
@@ -881,6 +911,15 @@ class RemoteAgentApi
   @override
   bool get supportsControl => _supportsControl;
 
+  /// Умеет ли сервер продолжать SSE с пропущенных событий.
+  ///
+  /// Не часть публичного интерфейса `AgentApi`: это транспортная деталь
+  /// клиента, но тесты и диагностика могут её прочитать.
+  bool get supportsSseReplay => _supportsSseReplay;
+
+  @override
+  bool get canResumeStream => _canReplayAfterBreak;
+
   @override
   Stream<SharedResource> get sharedStateChanges =>
       _stateChanges.stream.expand((area) {
@@ -897,6 +936,10 @@ class RemoteAgentApi
   /// чтобы догнать то, что случилось до нового потока.
   @override
   Stream<void> get reconnects => _reconnects.stream;
+
+  /// Поток догнал журнал без полной сверки.
+  @override
+  Stream<void> get resumes => _resumes.stream;
 
   /// Изменения настроек, включая пришедшие из другого окна.
   @override
@@ -940,6 +983,7 @@ class RemoteAgentApi
     if (json['supportsGuestHandoff'] == true) {
       _supportsGuestHandoff = true;
     }
+    if (json['supportsSseReplay'] == true) _supportsSseReplay = true;
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -1821,6 +1865,7 @@ class RemoteAgentApi
     if (json['supportsGuestHandoff'] == true) {
       _supportsGuestHandoff = true;
     }
+    if (json['supportsSseReplay'] == true) _supportsSseReplay = true;
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -1949,6 +1994,7 @@ class RemoteAgentApi
     await _attentionDue.close();
     await _pauseDigestDue.close();
     await _reconnects.close();
+    await _resumes.close();
     await _catalogChanges.close();
     await _runtimeChanges.close();
     await _localModelsChanges.close();
@@ -3382,7 +3428,11 @@ class RemoteAgentApi
         'sessionId is missing in handshake response',
       );
     }
+    final previousSessionId = _sessionId;
     _sessionId = sessionId;
+    // Новая сессия не наследует журнал старой: номера событий привязаны к
+    // представлению, а сервер уже не помнит, что именно оно успело увидеть.
+    if (previousSessionId != sessionId) _lastEventSeq = null;
     _sessionStore.write(sessionKey, sessionId);
     final resumeSecret = map['resumeSecret'];
     if (resumeSecret is String && resumeSecret.isNotEmpty) {
@@ -3413,6 +3463,7 @@ class RemoteAgentApi
     if (map['supportsGuestHandoff'] == true) {
       _supportsGuestHandoff = true;
     }
+    if (map['supportsSseReplay'] == true) _supportsSseReplay = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3484,6 +3535,10 @@ class RemoteAgentApi
     _supportsHostHandoff = false;
     _supportsCompanionUpload = false;
     _supportsGuestHandoff = false;
+    _supportsSseReplay = false;
+    // Номера SSE относятся к прошлому запуску: после смены instanceId
+    // `Last-Event-ID` с прежним числом означал бы чужое событие.
+    _lastEventSeq = null;
     _handoffSnapshot = const ClientHandoffSnapshot();
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
@@ -3611,14 +3666,23 @@ class RemoteAgentApi
 
   Uri _url(String path) => baseUri.resolve('/api/v1$path');
 
-  void _setStatus(AgentStatus status) {
+  /// Меняет статус и при возвращении из offline просит подписчиков сверить
+  /// снимки.
+  ///
+  /// [reconcileOnResume] `false` используется, когда SSE-сервер подтвердил
+  /// продолжение журнала: пропущенные события придут потоком, и полное
+  /// перечитывание было бы лишним. Старый сервер поля не присылает, поэтому
+  /// для него поведение не меняется.
+  void _setStatus(AgentStatus status, {bool reconcileOnResume = true}) {
     if (_disposed || _status == status) return;
     final wasOffline = _status == AgentStatus.offline;
     _status = status;
     if (!_statusChanges.isClosed) _statusChanges.add(status);
     // После offline списки могли быть очищены. Просим подписчиков
     // перечитать их, когда связь вернулась.
-    if (status == AgentStatus.online && wasOffline) _notifyReconnect();
+    if (status == AgentStatus.online && wasOffline && reconcileOnResume) {
+      _notifyReconnect();
+    }
   }
 
   /// Сообщает подписчикам, что нужно сверить снимки: связь восстановилась,
@@ -3628,15 +3692,30 @@ class RemoteAgentApi
   /// поднимает статус, повторное рукопожатие меняет `instanceId`, новый поток
   /// продолжает прерванный). Уведомление откладывается на микрозадачу и
   /// схлопывается, иначе подписчики получили бы два одинаковых обновления.
-  void _notifyReconnect() {
-    if (_disposed || _reconnectPending) return;
+  void _notifyReconnect() => _scheduleReconcile(heavy: true);
+
+  /// Мягкая сверка после подтверждённого продолжения журнала.
+  ///
+  /// Списки, которые экран очистил на время offline, перечитываются, а
+  /// открытый чат нет: пропущенные события придут повтором, и полный
+  /// `_reload` ему не нужен.
+  void _notifyResume() => _scheduleReconcile(heavy: false);
+
+  /// Ставит сверку в очередь, не теряя более тяжёлый запрос.
+  void _scheduleReconcile({required bool heavy}) {
+    if (_disposed) return;
+    _reconnectHeavyPending = _reconnectHeavyPending || heavy;
+    if (_reconnectPending) return;
     _reconnectPending = true;
     scheduleMicrotask(() {
       _reconnectPending = false;
+      final heavyNow = _reconnectHeavyPending;
+      _reconnectHeavyPending = false;
       if (_disposed) return;
       _flushStateAreas();
       if (!_stateChanges.isClosed) _stateChanges.add('reconnect');
-      if (!_reconnects.isClosed) _reconnects.add(null);
+      if (heavyNow && !_reconnects.isClosed) _reconnects.add(null);
+      if (!heavyNow && !_resumes.isClosed) _resumes.add(null);
       if (_sessionId == null) return;
       unawaited(_refreshSettingsFromRemote());
       unawaited(_refreshModelsFromRemote());
@@ -3683,12 +3762,20 @@ class RemoteAgentApi
   ///
   /// Повторные неудачные попытки переподключения не шлют сверку заново:
   /// подписчиков будит только первый переход в разрыв.
+  ///
+  /// Если сервер умеет продолжать журнал, сверка откладывается до исхода
+  /// переподключения: успешный replay догонит пропущенное без полного
+  /// перечитывания, а `reset` попросит его сам.
   void _markStreamBroken() {
     final wasBroken = _streamBroken;
     _streamBroken = true;
     _setStatus(AgentStatus.offline);
-    if (!wasBroken) _notifyReconnect();
+    if (!wasBroken && !_canReplayAfterBreak) _notifyReconnect();
   }
+
+  /// Есть ли чем продолжить поток после обрыва.
+  bool get _canReplayAfterBreak =>
+      _supportsSseReplay && _instanceId != null && _lastEventSeq != null;
 
   Future<void> _listen() async {
     while (!_disposed) {
@@ -3709,6 +3796,16 @@ class RemoteAgentApi
         final request = http.Request('GET', _url('/events'));
         request.headers['Authorization'] = 'Bearer $token';
         request.headers['Accept'] = 'text/event-stream';
+        // Продолжение журнала возможно только в рамках того же запуска
+        // сервера: номер из прошлого `instanceId` не значит ничего.
+        final lastSeq = _lastEventSeq;
+        final instanceId = _instanceId;
+        if (_supportsSseReplay &&
+            lastSeq != null &&
+            instanceId != null &&
+            instanceId.isNotEmpty) {
+          request.headers['Last-Event-ID'] = '$instanceId:$lastSeq';
+        }
         for (final entry in clientHeaders.entries) {
           request.headers[entry.key] = entry.value;
         }
@@ -3739,11 +3836,27 @@ class RemoteAgentApi
         }
         // Новый поток снимает запрет на online и сам сообщает о сверке:
         // статус мог остаться offline, а события между последним снимком и
-        // этим потоком уже потеряны.
+        // этим потоком уже потеряны. Если сервер подтвердил продолжение
+        // журнала, события не потеряны и полная сверка не нужна.
+        final replay = response.headers['x-sse-replay'];
+        final resumed = replay == 'replayed';
+        // Сброс мог прийти только заголовком, если поток оборвался до события
+        // `reset`. Новые номера начинаются раньше прежнего места, и старый
+        // high-water mark не должен отбросить их как повтор.
+        if (replay == 'reset') _lastEventSeq = null;
         final recovered = _streamBroken;
         _streamBroken = false;
-        _setStatus(AgentStatus.online);
-        if (recovered) _notifyReconnect();
+        // При подтверждённом продолжении список ресурсов всё равно нужно
+        // перечитать (часть экранов очистила его на offline), но открытый чат
+        // не перезагружаем: его состояние догоняют события журнала.
+        _setStatus(AgentStatus.online, reconcileOnResume: false);
+        if (recovered) {
+          if (resumed) {
+            _notifyResume();
+          } else {
+            _notifyReconnect();
+          }
+        }
         _reconnectDelay = reconnectBaseDelay;
         if (!_eventsReady.isCompleted) _eventsReady.complete();
         await _consume(response.stream);
@@ -3805,8 +3918,15 @@ class RemoteAgentApi
     return delay + Duration(milliseconds: jitter);
   }
 
+  /// Дочитывает SSE-поток и передаёт события в [_dispatch].
+  ///
+  /// Строка `id:` хранит `instanceId:seq`. Она нужна, чтобы отбросить повтор
+  /// после переподключения и запомнить место для следующего
+  /// `Last-Event-ID`. Старый сервер `id:` не присылает — тогда дедупликации
+  /// нет, и клиент ведёт себя как раньше.
   Future<void> _consume(Stream<List<int>> stream) async {
     String? event;
+    String? id;
     final data = StringBuffer();
     final lines = stream
         .transform(utf8.decoder)
@@ -3814,14 +3934,17 @@ class RemoteAgentApi
     await for (final line in lines) {
       if (line.isEmpty) {
         if (event != null && data.isNotEmpty) {
-          _dispatch(event, data.toString());
+          _dispatch(event, data.toString(), eventId: id);
         }
         event = null;
+        id = null;
         data.clear();
         continue;
       }
       if (line.startsWith(':')) continue;
-      if (line.startsWith('event:')) {
+      if (line.startsWith('id:')) {
+        id = line.replaceFirst('id:', '').trim();
+      } else if (line.startsWith('event:')) {
         event = line.replaceFirst('event:', '').trim();
       } else if (line.startsWith('data:')) {
         data.writeln(line.replaceFirst('data:', '').trimLeft());
@@ -3847,11 +3970,52 @@ class RemoteAgentApi
       _questionChats.containsValue(chatId) ||
       _editChats.containsValue(chatId);
 
-  void _dispatch(String event, String raw) {
+  /// Принимает событие, если оно новее последнего и из того же экземпляра.
+  ///
+  /// Повтор бывает не только при нашем переподключении: сервер мог успеть
+  /// записать событие в журнал и в живой поток. Дедупликация по `seq` не даёт
+  /// применить его дважды. Номер из чужого `instanceId` не трогает
+  /// [_lastEventSeq]: после смены сервера он не значит ничего.
+  bool _acceptSseEvent(Map<String, dynamic> json, String? eventId) {
+    final id =
+        eventId ??
+        (json['eventId'] is String ? json['eventId'] as String : null);
+    if (id == null || id.isEmpty) return true;
+    // Формат `instanceId:seq`. Другая форма означает чужой или будущий
+    // формат: не дедуплицируем, чтобы не отбросить полезное событие.
+    final parts = id.split(':');
+    if (parts.length != 2) return true;
+    final instance = parts.first;
+    final current = _instanceId;
+    if (current != null && instance != current) return true;
+    var seq = json['seq'] is num ? (json['seq'] as num).toInt() : null;
+    seq ??= int.tryParse(parts[1]);
+    if (seq == null) return true;
+    final last = _lastEventSeq;
+    if (last != null && seq <= last) return false;
+    _lastEventSeq = seq;
+    return true;
+  }
+
+  /// Разбирает одно SSE-событие.
+  ///
+  /// [eventId] приходит из строки `id:`. По нему клиент отбрасывает повтор,
+  /// если сервер прислал уже принятое событие, и запоминает место для
+  /// `Last-Event-ID`. Событие без `id:` (старый сервер или служебный `reset`)
+  /// обрабатывается как раньше.
+  void _dispatch(String event, String raw, {String? eventId}) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map) return;
     final json = Map<String, dynamic>.from(decoded);
+    if (!_acceptSseEvent(json, eventId)) return;
     switch (event) {
+      case 'reset':
+        // Сервер не смог продолжить журнал: снимки могли разойтись, а
+        // `reset` — единственный сигнал, который нельзя потерять. Сбрасываем
+        // номер: новые события могли начать нумерацию раньше последнего
+        // принятого, и без этого клиент отбросил бы их как повтор.
+        _lastEventSeq = null;
+        _notifyReconnect();
       case 'approval':
         final request = _approval(json);
         _approvalChats[request.id] = request.chatId;

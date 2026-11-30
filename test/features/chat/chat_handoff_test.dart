@@ -64,6 +64,21 @@ void main() {
     expect(bloc.state.handedOffHandoffId, isNull);
   });
 
+  test('a resumed stream reloads a chat that was not loaded', () async {
+    final hub = _HandoffHub();
+    addTearDown(hub.dispose);
+    final bloc = SeededChatBloc(_openChatState(), hub: hub);
+    addTearDown(bloc.close);
+
+    // Поток продолжился с журнала: загруженный чат догнали бы повторённые
+    // события, но этот снимок не успел прийти до обрыва, и без перечитывания
+    // экран остался бы пустым.
+    hub.resume();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(hub.chatReads, 1);
+  });
+
   test('an already released handoff still frees the chat', () async {
     final hub = _HandoffHub(
       cancelError: const AgentApiException(
@@ -218,12 +233,27 @@ final class _HandoffHub implements ChatReconnectApi, ClientHandoffApi {
   List<ClientHandoffOwnerView> active = const [];
 
   final _reconnects = StreamController<void>.broadcast();
+  final _resumes = StreamController<void>.broadcast();
+
+  /// Сколько раз блок пытался прочитать снимок чата.
+  var chatReads = 0;
 
   /// Имитирует восстановление SSE: блок обязан перечитать владельца чата.
   void reconnect() => _reconnects.add(null);
 
+  /// Имитирует продолжение потока с журнала без полной сверки.
+  void resume() => _resumes.add(null);
+
   /// Останавливает поток; вызывается из `tearDown` теста.
-  Future<void> dispose() => _reconnects.close();
+  Future<void> dispose() async {
+    await _reconnects.close();
+    await _resumes.close();
+  }
+
+  /// Считает чтения чата, но не отдаёт снимок: тест проверяет сам факт
+  /// перечитывания после продолжения потока.
+  @override
+  ChatStore get chatStore => _CountingChatStore(this);
 
   @override
   bool get supportsHandoff => true;
@@ -282,8 +312,29 @@ final class _HandoffHub implements ChatReconnectApi, ClientHandoffApi {
   @override
   Stream<void> get reconnects => _reconnects.stream;
 
+  @override
+  Stream<void> get resumes => _resumes.stream;
+
   // Остальное ChatApi этому блоку не нужно: чат уже загружен состоянием.
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('ChatApi is not available in this test');
+}
+
+/// Считает чтения чата и сразу сообщает, что снимка нет.
+final class _CountingChatStore implements ChatStore {
+  _CountingChatStore(this.hub);
+
+  final _HandoffHub hub;
+
+  @override
+  Future<Chat?> chat(String id) async {
+    hub.chatReads++;
+    // Снимок не нужен: тест проверяет только попытку перечитывания.
+    throw UnsupportedError('chat is not loaded in this test');
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('ChatStore is not available in this test');
 }

@@ -61,6 +61,7 @@ import 'package:pw_server/src/api/client_session.dart';
 import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/api/device_pairing.dart';
 import 'package:pw_server/src/api/guest_handoff.dart';
+import 'package:pw_server/src/api/sse_replay.dart';
 import 'package:pw_server/src/web/companion_page.dart';
 import 'package:pw_server/src/web/guest_handoff_page.dart';
 import 'package:pw_server/src/web/static_web.dart';
@@ -115,6 +116,7 @@ final class ApiServer {
        _companionStore = companionUploadStore ?? MemoryCompanionUploadStore(),
        _guestHandoffs = guestHandoffs ?? GuestHandoffRegistry(),
        _pairing = pairing ?? DevicePairingService(),
+       _journal = SseEventJournal(),
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
        assert(maxConcurrentRequests > 0),
        assert(requestTimeout > Duration.zero) {
@@ -455,19 +457,19 @@ final class ApiServer {
   HttpServer? _server;
   final _clients = <HttpResponse>{};
 
-  /// Сквозной номер SSE-события в рамках этого запуска сервера.
+  /// Журнал событий для повтора после обрыва.
   ///
-  /// Нужен клиенту, чтобы отличить повтор после обрыва от нового события.
-  /// Нумерация общая для всех потоков: одно доменное событие, записанное в
-  /// несколько SSE-подключений, остаётся одним и тем же действием.
-  int _eventSeq = 0;
+  /// Один на запуск сервера: он пополняется даже без подключённых окон, иначе
+  /// события, случившиеся во время разрыва, неоткуда было бы взять.
+  final SseEventJournal _journal;
+  StreamSubscription<Object>? _journalSub;
 
-  /// Идентификаторы уже отправленных событий по identity объекта.
+  /// Удалось ли подписаться на общий поток событий.
   ///
-  /// Доменный поток широковещательный: одно и то же событие получают все
-  /// подписчики. Expando сохраняет один `eventId` для всех соединений, а не
-  /// выдаёт каждому окну свой номер того же действия.
-  final _eventIds = Expando<String>('sseEventId');
+  /// Без этого журнал пуст, и продолжать его нельзя: лучше честный `reset`,
+  /// чем `replayed` без пропущенных событий.
+  var _journalReady = false;
+
   static final _random = Random.secure();
   static final _requestIdPattern = RegExp(r'^[A-Za-z0-9._:-]{1,64}$');
   final _stateEvents = StreamController<Object>.broadcast();
@@ -476,6 +478,26 @@ final class ApiServer {
   Future<int> start() async {
     if (_server != null) throw StateError('API server is already running');
     await _loadDevices();
+    // Журнал подписывается до приёма запросов: событие, пришедшее сразу после
+    // старта, должно получить номер до первого SSE-подключения. Урезанный
+    // бэкенд без потока событий журнал не получит; это не мешает остальным
+    // маршрутам и видно в логе.
+    _journal.clear();
+    _journalReady = false;
+    try {
+      _journalSub ??= _allEvents().listen(
+        _recordJournalEvent,
+        onError: (Object error, StackTrace stack) {
+          // Журнал больше не полный: продолжать его нельзя, пусть клиенты
+          // перечитывают снимки через `reset`.
+          _journalReady = false;
+          AppLog.root.warning('SSE journal stream failed', error, stack);
+        },
+      );
+      _journalReady = true;
+    } on Object catch (error, stack) {
+      AppLog.root.warning('SSE journal is unavailable', error, stack);
+    }
     final server = await HttpServer.bind(_address, _port);
     _server = server;
     server
@@ -493,6 +515,8 @@ final class ApiServer {
     await _sessionChangesSub.cancel();
     await _domainChangesSub?.cancel();
     await _settingsChangesSub?.cancel();
+    await _journalSub?.cancel();
+    _journalSub = null;
     _stateFlushTimer?.cancel();
     _stateFlushTimer = null;
     _pendingStateAreas.clear();
@@ -777,11 +801,12 @@ final class ApiServer {
       )
       ..set(
         'Access-Control-Allow-Headers',
-        'Authorization, Content-Type, x-request-id, '
+        'Authorization, Content-Type, x-request-id, Last-Event-ID, '
             'x-client-id, x-client-app, x-client-package, x-client-version, '
             'x-client-build, x-client-platform, x-client-name, '
             'x-client-session, x-handoff-grant',
       )
+      ..set('Access-Control-Expose-Headers', 'x-request-id, x-sse-replay')
       ..set('Access-Control-Max-Age', '600');
     if (request.method != 'OPTIONS') return false;
     response.statusCode = HttpStatus.noContent;
@@ -1547,6 +1572,9 @@ final class ApiServer {
       'ok': true,
       'protocol': clientProtocol,
       'instanceId': instanceId,
+      // Новый сервер продолжает SSE по `Last-Event-ID`, а не только
+      // перечитывает снимки. Старый клиент поле игнорирует.
+      'supportsSseReplay': true,
     });
     return Future<void>.value();
   }
@@ -1672,6 +1700,9 @@ final class ApiServer {
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
+      // Новый сервер продолжает SSE по `Last-Event-ID` и сообщает об этом
+      // заголовком `x-sse-replay`.
+      'supportsSseReplay': true,
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
       'supportsSideChats': _supportsSideChats,
@@ -1908,6 +1939,7 @@ final class ApiServer {
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
+      'supportsSseReplay': true,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
       'supportsHostHandoff': _supportsHostHandoff,
@@ -1949,6 +1981,7 @@ final class ApiServer {
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
+      'supportsSseReplay': true,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
       'supportsHostHandoff': _supportsHostHandoff,
@@ -2092,18 +2125,8 @@ final class ApiServer {
     );
   }
 
-  /// Следующий идентификатор SSE-события.
-  ///
-  /// Формат включает [instanceId]: после перезапуска номера начинаются
-  /// заново, и клиент не должен принять чужой `eventId` за продолжение.
-  String _nextEventId() => '$instanceId:${++_eventSeq}';
-
-  /// Идентификатор события, общий для всех SSE-подключений.
-  ///
-  /// Expando привязан к объекту: повторная запись того же события в другое
-  /// окно не создаёт новый номер. Для событий, собранных отдельно на каждое
-  /// подключение (дельты и снимок хода), номер выдаётся при записи.
-  String _eventIdOf(Object event) => _eventIds[event] ??= _nextEventId();
+  /// Идентификатор для уже выданного номера.
+  String _eventIdForSeq(int seq) => '$instanceId:$seq';
 
   /// Сопряжено ли представление, от которого пришёл запрос.
   ///
@@ -6696,9 +6719,18 @@ final class ApiServer {
   }
 
   /// SSE-поток всех событий или одного чата (`?chatId=`).
+  ///
+  /// Переподключение с `Last-Event-ID` (или `afterSeq`) продолжает журнал
+  /// этого окна: сервер отдаёт пропущенные события, а при смене `instanceId`
+  /// или устаревшем журнале — `reset` и свежие снимки. Заголовок
+  /// `x-sse-replay` сообщает клиенту, что именно произошло, ещё до первого
+  /// события в теле: по нему клиент решает, нужно ли перечитывать снимки.
   Future<void> _events(HttpRequest request, {String? chatId}) async {
     final response = request.response;
     final sessionId = request.headers.value(_clientSessionHeader);
+    final session = sessionId == null || sessionId.isEmpty
+        ? null
+        : _clientSessions.byId(sessionId);
     final filterChatId = chatId ?? request.uri.queryParameters['chatId'];
     if (filterChatId != null && await _backend.chat(filterChatId) == null) {
       throw AgentApiException(
@@ -6707,22 +6739,6 @@ final class ApiServer {
         'chat $filterChatId not found',
       );
     }
-    response
-      ..bufferOutput = false
-      ..statusCode = HttpStatus.ok
-      ..headers.contentType = ContentType(
-        'text',
-        'event-stream',
-        charset: 'utf-8',
-      )
-      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache')
-      ..headers.set(HttpHeaders.connectionHeader, 'keep-alive');
-    _clients.add(response);
-    if (sessionId != null && sessionId.isNotEmpty) {
-      _clientSessions.attach(sessionId, response);
-    }
-    response.write(': connected\n\n');
-    await response.flush();
     final currentSessionFingerprint = sessionId == null || sessionId.isEmpty
         ? null
         : ApiAccessLog.fingerprint(sessionId);
@@ -6738,6 +6754,29 @@ final class ApiServer {
       return _clientSessions.byId(sessionId)?.chatSubscriptions;
     }
 
+    /// Записывает событие в поток с готовым номером.
+    ///
+    /// Номер приходит из журнала: живое событие и его повтор должны иметь один
+    /// `id`. Для событий вне общего потока (снимок шага) номер выдаётся здесь.
+    void writeEntry({
+      required int seq,
+      required String event,
+      required Map<String, Object?> data,
+    }) {
+      final eventId = _eventIdForSeq(seq);
+      try {
+        response.write(
+          'id: $eventId\n'
+          'event: $event\n'
+          'data: ${jsonEncode({'eventId': eventId, 'seq': seq, ...data})}\n\n',
+        );
+      } on Object {
+        // DELETE сессии или обрыв клиента уже закрыли ответ. Новые события
+        // этому потоку не нужны, но общий поток не должен падать.
+      }
+    }
+
+    /// Собирает событие под это соединение и записывает его в поток.
     void writeEvent(Object event) {
       // Манифест читается на каждое событие: capabilities приходят в
       // рукопожатии и могут обновиться вместе с сессией, а поток живёт долго.
@@ -6748,17 +6787,11 @@ final class ApiServer {
         capabilities: _requestCapabilities(request),
         trusted: _requestSession(request)?.trusted,
       );
-      final eventId = _eventIdOf(event);
-      try {
-        response.write(
-          'id: $eventId\n'
-          'event: ${encoded.$1}\n'
-          'data: ${jsonEncode({'eventId': eventId, ...encoded.$2})}\n\n',
-        );
-      } on Object {
-        // DELETE сессии или обрыв клиента уже закрыли ответ. Новые события
-        // этому потоку не нужны, но общий поток не должен падать.
-      }
+      // Номер уже выдан общим журналом. Если события там нет (синтетическое
+      // состояние для списка чатов), выдаём новый, чтобы поток оставался
+      // монотонным.
+      final seq = _journal.seqOf(event) ?? _journal.nextSeq();
+      writeEntry(seq: seq, event: encoded.$1, data: encoded.$2);
     }
 
     // Дельты одного вида и чата склеиваются на коротком окне. Один токен —
@@ -6773,16 +6806,18 @@ final class ApiServer {
       final deltas = [...pendingDeltas.values];
       pendingDeltas.clear();
       for (final delta in deltas) {
-        final eventId = _nextEventId();
-        try {
-          response.write(
-            'id: $eventId\n'
-            'event: ${delta.event}\n'
-            'data: ${jsonEncode({'eventId': eventId, 'chatId': delta.chatId, 'text': delta.text.toString(), 'reset': delta.reset})}\n\n',
-          );
-        } on Object {
-          // Соединение закрыто: остальные дельты тоже не нужны.
-        }
+        // Дельты не журналируются: повтор отдал бы половину текста, а свежий
+        // `turnSnapshot` на переподключении даёт целую картину. Номер первой
+        // дельты сохраняет порядок относительно остальных событий.
+        writeEntry(
+          seq: delta.seq,
+          event: delta.event,
+          data: {
+            'chatId': delta.chatId,
+            'text': delta.text.toString(),
+            'reset': delta.reset,
+          },
+        );
       }
     }
 
@@ -6796,13 +6831,15 @@ final class ApiServer {
     void scheduleChatListChanged() {
       chatListTimer ??= Timer(const Duration(milliseconds: 50), () {
         chatListTimer = null;
+        // Событие списка получает новый номер. Сначала отдаём накопленные
+        // дельты, иначе клиент увидит больший `seq` и отбросит их как повтор.
+        flushDeltas();
         writeEvent(_StateChanged(SharedResource.chats.area));
       });
     }
 
-    // Подписку ставим после flush: runtime может прислать снимок сразу,
-    // а запись в ответ во время flush недопустима.
-    final subscription = _allEvents().listen((event) {
+    /// Обрабатывает одно доменное событие для этого соединения.
+    void forward(Object event) {
       if (event case _HandoffEvent(:final targetSessionId)) {
         // Запрос и его отказ адресованы конкретному представлению. Остальные
         // окна не должны видеть чужой баннер и не должны знать, куда
@@ -6835,6 +6872,7 @@ final class ApiServer {
           final current = pendingDeltas[key];
           if (current == null || event.reset) {
             pendingDeltas[key] = _PendingDelta(
+              _journal.seqOf(event) ?? _journal.nextSeq(),
               'textDelta',
               event.chatId,
               event.reset,
@@ -6850,6 +6888,7 @@ final class ApiServer {
           final current = pendingDeltas[key];
           if (current == null || event.reset) {
             pendingDeltas[key] = _PendingDelta(
+              _journal.seqOf(event) ?? _journal.nextSeq(),
               'reasoningDelta',
               event.chatId,
               event.reset,
@@ -6865,56 +6904,173 @@ final class ApiServer {
           flushDeltas();
           writeEvent(event);
       }
-    });
-    // Клиент, подключившийся посреди ответа, не получит уже отправленные
-    // дельты. Сразу отдаём снимок текущего шага.
-    final subscribedNow = subscriptions();
-    final snapshotChats = filterChatId != null
-        ? {filterChatId}
-        : subscribedNow == null
-        ? _backend.runningChatIds
-        : _backend.runningChatIds.where(subscribedNow.contains).toSet();
-    for (final snapshotChatId in snapshotChats) {
-      final session = _chatApi?.session(snapshotChatId);
-      final snapshot = session?.turnSnapshot;
-      if (snapshot == null || !snapshot.isRunning) continue;
-      try {
-        final eventId = _nextEventId();
-        response.write(
-          'id: $eventId\n'
-          'event: turnSnapshot\n'
-          'data: ${jsonEncode({'eventId': eventId, 'chatId': snapshotChatId, ..._turnSnapshotJson(snapshot)})}\n\n',
-        );
-      } on Object {
-        // Соединение уже закрыто.
-      }
-    }
-    var pinging = false;
-    Future<void> ping() async {
-      if (pinging) return;
-      pinging = true;
-      try {
-        response.write(': ping\n\n');
-        await response.flush();
-        // Поток жив: продлеваем сессию даже если heartbeat клиента
-        // заторможен браузером в фоновой вкладке.
-        if (sessionId != null && sessionId.isNotEmpty) {
-          _clientSessions.keepAlive(sessionId);
-        }
-      } on Object {
-        // Ответ закрыт: окончательную очистку сделает response.done.
-      } finally {
-        pinging = false;
-      }
     }
 
-    final heartbeat = Timer.periodic(_eventHeartbeat, (_) => unawaited(ping()));
+    // Подписку ставим до ответа и до flush: событие, пришедшее во время
+    // подготовки журнала, должно попасть в очередь, а не потеряться между
+    // снимком журнала и живым потоком. До окончания подготовки события
+    // копятся в [pendingEvents] и разбираются после повтора.
+    final pendingEvents = <Object>[];
+    var live = false;
+    final subscription = _allEvents().listen((event) {
+      if (live) {
+        forward(event);
+      } else {
+        pendingEvents.add(event);
+      }
+    });
+
+    // Подготовка и сам поток живут под одним `try`: ошибка на `flush` или
+    // при отдаче снимка не должна оставить подписку живой. Иначе `live`
+    // навсегда останется false, а `pendingEvents` будет копить все события
+    // до конца работы сервера.
+    Timer? heartbeat;
     try {
-      await response.done;
-    } on Object {
-      // Клиент закрыл соединение.
+      final replayPlan = session == null ? null : _sseReplayPlan(request);
+      final replayAccepted = replayPlan is SseReplayAvailable;
+
+      response
+        ..bufferOutput = false
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType(
+          'text',
+          'event-stream',
+          charset: 'utf-8',
+        )
+        ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache')
+        ..headers.set(HttpHeaders.connectionHeader, 'keep-alive');
+      if (replayPlan != null) {
+        response.headers.set(
+          'x-sse-replay',
+          replayAccepted ? 'replayed' : 'reset',
+        );
+      }
+      _clients.add(response);
+      if (session != null) {
+        _clientSessions.attach(session.id, response);
+      }
+      response.write(': connected\n\n');
+      // Сброс — не часть нумерованного журнала: у него нет `id:`, иначе клиент
+      // принял бы его за прогресс и не стал бы перечитывать снимки.
+      if (replayPlan case SseReplayReset(:final reason)) {
+        response.write(
+          'event: reset\n'
+          'data: ${jsonEncode({'reason': reason, 'instanceId': instanceId})}\n\n',
+        );
+      }
+      await response.flush();
+
+      var replayChatListChanged = false;
+      if (replayAccepted) {
+        // Фильтруем повтор теми же правилами, что и живой поток: подписки
+        // могли измениться, пока экран переподключался.
+        final subscribedNow = subscriptions();
+        for (final entry in replayPlan.entries) {
+          final event = entry.event;
+          if (event is AgentMessageAdded &&
+              subscribedNow != null &&
+              !subscribedNow.contains(event.chatId)) {
+            // В открытом чате сообщение нужно целиком, а списку достаточно
+            // лёгкого сигнала: он перечитает снимок.
+            replayChatListChanged = true;
+            continue;
+          }
+          if (!_replayEventVisible(
+            event,
+            sessionId,
+            filterChatId,
+            subscribedNow,
+          )) {
+            continue;
+          }
+          final encoded = _event(
+            event,
+            currentSessionFingerprint: currentSessionFingerprint,
+            currentSessionId: sessionId,
+            capabilities: _requestCapabilities(request),
+            trusted: _requestSession(request)?.trusted,
+          );
+          writeEntry(seq: entry.seq, event: encoded.$1, data: encoded.$2);
+        }
+      }
+
+      // Сначала повтор, потом всё, что пришло во время его подготовки: эти
+      // события уже получили номера в журнале и обязаны идти после него.
+      // Событие, попавшее и в журнал, и в очередь (подписка успела раньше
+      // снимка плана), не пишем второй раз.
+      final replayedSeqs = replayPlan is SseReplayAvailable
+          ? {for (final entry in replayPlan.entries) entry.seq}
+          : const <int>{};
+      live = true;
+      for (final event in pendingEvents) {
+        final seq = _journal.seqOf(event);
+        if (seq != null && replayedSeqs.contains(seq)) continue;
+        forward(event);
+      }
+      pendingEvents.clear();
+
+      // Лёгкий сигнал списку: номер выдаётся после очереди, чтобы не обогнать
+      // её и не заставить клиента отбросить более старые события как повтор.
+      if (replayChatListChanged) {
+        // Накопленные дельты получают меньший номер, поэтому уходят раньше
+        // синтетического события списка.
+        flushDeltas();
+        writeEvent(_StateChanged(SharedResource.chats.area));
+      }
+
+      // Клиент, подключившийся посреди ответа, не получит уже отправленные
+      // дельты. Сразу отдаём снимок текущего шага. Он идёт после повтора и
+      // очереди: свежее состояние важнее воспроизведённых фрагментов текста.
+      final snapshotSubscriptions = subscriptions();
+      final snapshotChats = filterChatId != null
+          ? {filterChatId}
+          : snapshotSubscriptions == null
+          ? _backend.runningChatIds
+          : _backend.runningChatIds
+                .where(snapshotSubscriptions.contains)
+                .toSet();
+      // Снимки получают новые номера. Сначала отдаём накопленные дельты, чтобы
+      // клиент не принял их за повтор из-за большего `seq` у снимка.
+      flushDeltas();
+      for (final snapshotChatId in snapshotChats) {
+        final chatSession = _chatApi?.session(snapshotChatId);
+        final snapshot = chatSession?.turnSnapshot;
+        if (snapshot == null || !snapshot.isRunning) continue;
+        // Снимок не журналируется: на следующем переподключении будет новый.
+        writeEntry(
+          seq: _journal.nextSeq(),
+          event: 'turnSnapshot',
+          data: {'chatId': snapshotChatId, ..._turnSnapshotJson(snapshot)},
+        );
+      }
+
+      var pinging = false;
+      Future<void> ping() async {
+        if (pinging) return;
+        pinging = true;
+        try {
+          response.write(': ping\n\n');
+          await response.flush();
+          // Поток жив: продлеваем сессию даже если heartbeat клиента
+          // заторможен браузером в фоновой вкладке.
+          if (sessionId != null && sessionId.isNotEmpty) {
+            _clientSessions.keepAlive(sessionId);
+          }
+        } on Object {
+          // Ответ закрыт: окончательную очистку сделает response.done.
+        } finally {
+          pinging = false;
+        }
+      }
+
+      heartbeat = Timer.periodic(_eventHeartbeat, (_) => unawaited(ping()));
+      try {
+        await response.done;
+      } on Object {
+        // Клиент закрыл соединение.
+      }
     } finally {
-      heartbeat.cancel();
+      heartbeat?.cancel();
       deltaTimer?.cancel();
       chatListTimer?.cancel();
       await subscription.cancel();
@@ -6923,6 +7079,90 @@ final class ApiServer {
         _clientSessions.detach(sessionId, response);
       }
     }
+  }
+
+  /// Решение о повторе по `Last-Event-ID` или `afterSeq`.
+  ///
+  /// `null` — клиент не просил продолжение: это обычное подключение, и
+  /// ответный заголовок ему не нужен. Неизвестный или чужой `instanceId`,
+  /// номер из будущего и вытесненный журнал дают `reset`: лучше перечитать
+  /// снимки, чем молча потерять событие.
+  SseReplayPlan? _sseReplayPlan(HttpRequest request) {
+    final header = request.headers.value('last-event-id');
+    final afterSeq = request.uri.queryParameters['afterSeq']?.trim();
+    if ((header == null || header.isEmpty) &&
+        (afterSeq == null || afterSeq.isEmpty)) {
+      return null;
+    }
+    String? requestedInstance;
+    int? requestedSeq;
+    if (header != null && header.isNotEmpty) {
+      // Формат `instanceId:seq`. `instanceId` — base64url без двоеточий,
+      // поэтому разделение по нему однозначно.
+      final parts = header.split(':');
+      if (parts.length != 2) {
+        // Голый номер без `instanceId` так же не отличает прошлый запуск от
+        // текущего, как `afterSeq` без него; лишние `:` тоже невалидны.
+        return const SseReplayReset('invalid');
+      }
+      requestedInstance = parts.first;
+      requestedSeq = int.tryParse(parts[1]);
+    } else {
+      requestedSeq = int.tryParse(afterSeq!);
+      requestedInstance = request.uri.queryParameters['instanceId'];
+      // Без `instanceId` номер из `afterSeq` не отличить от нумерации
+      // прошлого запуска: после рестарта сервер молча пропустил бы события
+      // нового экземпляра с меньшими номерами. Лучше честный сброс.
+      if (requestedInstance == null || requestedInstance.isEmpty) {
+        return const SseReplayReset('invalid');
+      }
+    }
+    if (requestedSeq == null) return const SseReplayReset('invalid');
+    if (requestedInstance != instanceId) {
+      return const SseReplayReset('instance_changed');
+    }
+    if (!_journalReady) return const SseReplayReset('unavailable');
+    return _journal.resumeFrom(requestedSeq);
+  }
+
+  /// Видно ли событие из журнала этому окну.
+  ///
+  /// Повтор идёт через те же правила, что живой поток: адресные handoff и
+  /// загрузки не должны попасть чужому экрану даже спустя время.
+  static bool _replayEventVisible(
+    Object event,
+    String? sessionId,
+    String? filterChatId,
+    Set<String>? subscriptions,
+  ) {
+    if (event case _HandoffEvent(:final targetSessionId)) {
+      if (targetSessionId != null && targetSessionId != sessionId) return false;
+    }
+    if (event case _CompanionEvent(:final targetSessionId)) {
+      if (targetSessionId != sessionId) return false;
+    }
+    if (event case _GuestHandoffEvent(:final targetSessionId)) {
+      if (targetSessionId != sessionId) return false;
+    }
+    if (!_matchesChat(event, filterChatId)) return false;
+    if (subscriptions != null && _isHeavyChatEvent(event)) {
+      final chatId = _eventChatId(event);
+      return chatId != null && subscriptions.contains(chatId);
+    }
+    return true;
+  }
+
+  /// Записывает событие из общего потока в журнал повтора.
+  ///
+  /// Дельты занимают номер, но не место: после переподключения клиент получает
+  /// свежий `turnSnapshot`, а не склеенный хвост текста.
+  void _recordJournalEvent(Object event) {
+    _journal.record(
+      event,
+      replayable: event is! AgentTextDelta && event is! AgentReasoningDelta,
+      chatId: _eventChatId(event),
+      heavy: _isHeavyChatEvent(event),
+    );
   }
 
   /// Склеивает журнал и карточки в один поток для SSE.
@@ -7922,6 +8162,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
+      'supportsSseReplay': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
@@ -8185,7 +8426,10 @@ final class _NotificationDigestDue {
 
 /// Накопленная дельта ответа до ближайшего flush.
 final class _PendingDelta {
-  _PendingDelta(this.event, this.chatId, this.reset, this.text);
+  _PendingDelta(this.seq, this.event, this.chatId, this.reset, this.text);
+
+  /// Номер первой дельты пачки: по нему клиент продолжит журнал после обрыва.
+  final int seq;
 
   /// Имя SSE-события: `textDelta` или `reasoningDelta`.
   final String event;

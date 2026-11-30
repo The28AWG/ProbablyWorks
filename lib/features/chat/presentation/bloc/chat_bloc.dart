@@ -187,6 +187,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       _reconnectSub = reconnect.reconnects.listen(
         (_) => add(const _Reconnect()),
       );
+      _resumeSub = reconnect.resumes.listen((_) {
+        // Поток догнал журнал: загруженный чат обновят повторённые события.
+        // Если снимок не успел прийти до обрыва, без перечитывания экран
+        // остался бы пустым — снимок в журнал не попадает.
+        if (!_chatLoaded) add(const _Reconnect());
+      });
     }
     _outboxSub = outbox?.changes.listen((_) => add(const _OutboxChanged()));
   }
@@ -316,6 +322,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   var _sharedWatching = false;
   StreamSubscription<ModelCatalogState>? _catalogSub;
   StreamSubscription<void>? _reconnectSub;
+  StreamSubscription<void>? _resumeSub;
+
+  /// Снимок открытого чата уже прочитан.
+  ///
+  /// Нужно короткому продолжению потока: повторенные события обновляют
+  /// загруженный чат, но не заменяют снимок, который не дошёл до обрыва.
+  var _chatLoaded = false;
   StreamSubscription<List<Host>>? _hostsSub;
   final _stepsSubs = <StreamSubscription<String?>>[];
   StreamSubscription<String?>? _pinsSub;
@@ -488,6 +501,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _handoffSub?.cancel();
     await _outboxSub?.cancel();
     await _reconnectSub?.cancel();
+    await _resumeSub?.cancel();
     await _catalogSub?.cancel();
     await _hostsSub?.cancel();
     // Закрытие чата сохраняет его черновик сразу, не дожидаясь задержки записи.
@@ -656,6 +670,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   Future<void> _onOpened(ChatOpened event, Emitter<ChatState> emit) async {
+    // До конца загрузки снимок не считается готовым: короткое продолжение
+    // потока не должно принимать его за уже прочитанный.
+    _chatLoaded = false;
     // Локальная очередь читается с устройства один раз: отложенное сообщение
     // должно появиться сразу, а не на кадр позже.
     await outbox?.loaded;
@@ -757,6 +774,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       ?state.effectiveModelId,
       ...state.pinnedModels,
     ]);
+    _chatLoaded = true;
   }
 
   /// Читает сохранённую позицию ленты, если она ещё в пределах истории.
@@ -900,6 +918,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         emit(state.copyWith(hosts: await _hostsOrEmpty()));
       }
       _watchShared();
+      // Новый черновик не ждёт снимка с сервера: перечитывать его на
+      // продолжении потока не нужно.
+      _chatLoaded = true;
       return;
     }
     final carried = from != null && !state.unsaved && !_drafts.of(from).isEmpty;
@@ -916,6 +937,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     if (carried) unawaited(_drafts.move(from, chatId));
     _watchShared();
     emit(_pushDraft(next, _drafts.of(chatId)));
+    // У нового черновика нет серверного снимка, который мог не дойти.
+    _chatLoaded = true;
   }
 
   Future<void> _onSubmitted(
@@ -2711,6 +2734,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       return;
     }
     if (isClosed || state.chatId != chatId) return;
+    _chatLoaded = true;
     final Chat? chat;
     try {
       chat = await _hub.chatStore.chat(chatId);

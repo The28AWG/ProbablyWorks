@@ -40,6 +40,38 @@ void main() {
     expect(cubit.state.chats, isEmpty);
   });
 
+  test('keeps the list when the transport can resume the stream', () async {
+    final statuses = StreamController<AgentStatus>.broadcast();
+    final chats = StreamController<List<Chat>>.broadcast();
+    final hosts = StreamController<List<Host>>.broadcast();
+    final api = _FakeAgent(statuses.stream, chats.stream, hosts.stream)
+      ..canResumeStream = true;
+    final cubit = ChatListCubit(api, ChatDraftStore.unbound());
+    addTearDown(() async {
+      await cubit.close();
+      await statuses.close();
+      await chats.close();
+      await hosts.close();
+    });
+
+    chats.add([
+      Chat(
+        id: 'c1',
+        hostId: 'local',
+        title: 'Chat',
+        createdAt: DateTime.utc(2026, 11, 13),
+        updatedAt: DateTime.utc(2026, 11, 13),
+      ),
+    ]);
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.chats.single.title, 'Chat');
+
+    // Короткий обрыв: журнал SSE догонит пропущенное, список не мигает пустым.
+    statuses.add(AgentStatus.offline);
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.chats, hasLength(1));
+  });
+
   test('reads the pending task count and survives a failure', () async {
     final statuses = StreamController<AgentStatus>.broadcast();
     final chats = StreamController<List<Chat>>.broadcast();
@@ -80,12 +112,15 @@ void main() {
   });
 }
 
-final class _FakeAgent implements AgentApi {
+final class _FakeAgent implements AgentApi, StreamResumeApi {
   _FakeAgent(this._statuses, this._chats, this._hosts);
 
   final Stream<AgentStatus> _statuses;
   final Stream<List<Chat>> _chats;
   final Stream<List<Host>> _hosts;
+
+  @override
+  bool canResumeStream = false;
 
   @override
   AgentStatus get status => AgentStatus.online;

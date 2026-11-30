@@ -162,6 +162,9 @@ final class _HostHandoffHub implements ChatReconnectApi, HostHandoffApi {
   Stream<void> get reconnects => _reconnects.stream;
 
   @override
+  Stream<void> get resumes => const Stream<void>.empty();
+
+  @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('ChatApi is not available in this test');
 }

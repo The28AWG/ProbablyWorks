@@ -217,6 +217,7 @@ PUT    /api/v1/policy-profiles/{id}
 DELETE /api/v1/policy-profiles/{id}
 
 GET    /api/v1/events?chatId=...      SSE по всем чатам или одному
+                                        (продолжение: Last-Event-ID или afterSeq)
 PUT    /api/v1/client/subscriptions   {"chatIds": ["..."]} — чаты с тяжёлыми событиями
 DELETE /api/v1/client/follow          выключить слежение за другим экраном
 ```
@@ -267,9 +268,10 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
 `supportsFollow` и
-`supportsSideChats`, `supportsHostHandoff`: клиент показывает передачу чата,
-перенос рабочей области, режим слежения, боковые ветки или перенос на другой
-`Host`, только если сервер их подтвердил. Дальше клиент передаёт
+`supportsSideChats`, `supportsHostHandoff`, `supportsSseReplay`: клиент
+показывает передачу чата, перенос рабочей области, режим слежения, боковые
+ветки, перенос на другой `Host` или продолжение SSE с пропущенных событий,
+только если сервер их подтвердил. Дальше клиент передаёт
 `X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
@@ -730,7 +732,9 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
 `companionUploadReceived`, `companionGrantClosed`,
 `guestHandoffApproved`, `guestHandoffClosed`,
-`attentionDue`, `notificationDigestDue`, `modelRuntime`. `modelRuntime` —
+`attentionDue`, `notificationDigestDue`, `modelRuntime`. `reset` — служебное
+событие без `id:`, сообщающее, что продолжение журнала невозможно.
+`modelRuntime` —
 глобальное состояние загрузки моделей, не привязанное к чату; оно приходит и в
 чат-фильтрованный SSE. `chatStatusChanged` несёт тот же снимок, что и
 `GET /attention`, с новой ревизией: окно обновляет бейдж и список решений без
@@ -742,8 +746,9 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 общей паузы уведомлений и несёт дайджест; окно показывает по нему одно
 системное уведомление.
 
-Каждое SSE-событие несёт `eventId` (в поле данных и в строке `id:`) и может
-нести `origin` — подпись действия: `actor` (`user`, `agent` или `system`),
+Каждое SSE-событие несёт `eventId` (в поле данных и в строке `id:`) и поле
+`seq` — сквозной номер в рамках `instanceId`. В данных событие может нести
+`origin` — подпись действия: `actor` (`user`, `agent` или `system`),
 `sessionFingerprint`, `deviceKey`, `clientId`, `deviceName` и `at`. Сервер
 строит origin пользовательского действия из сессии рукопожатия, а не из тела
 запроса. `origin` есть у `approvalResolved` (вместе с `action`),
@@ -751,6 +756,20 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 `turnFinished` при остановке хода и у элементов `queueChanged`; элемент
 очереди помнит устройство, с которого его поставили. Это подпись, а не
 разрешение: права по-прежнему проверяются до записи действия.
+
+Переподключение может продолжить журнал вместо полного перечитывания. Клиент
+присылает `Last-Event-ID: <instanceId>:<seq>` (стандартный заголовок SSE) или
+`GET /api/v1/events?afterSeq=<seq>&instanceId=<instanceId>`; сервер отвечает
+заголовком `x-sse-replay: replayed` и доставляет только события с большим
+`seq`. `afterSeq` без `instanceId` не принимается: после перезапуска сервера
+номер из прошлой нумерации молча пропустил бы события нового экземпляра. Если
+журнал уже не содержит нужного места, `instanceId` не совпал или номер
+некорректен, сервер ставит `x-sse-replay: reset`, присылает событие
+`reset` с причиной (`instance_changed`, `expired`, `unknown`, `invalid` или
+`unavailable`) и клиент перечитывает снимки. Дельты ответа в журнал не попадают: после
+переподключения клиент получает свежий `turnSnapshot`, а не склейку хвоста
+текста. Новый сервер объявляет поддержку полем `supportsSseReplay` в
+рукопожатии и снимке присутствия; старый клиент его игнорирует.
 
 `handoffRequested` приходит только целевому экрану и содержит `handoffId`,
 `chatId`, `chatTitle`, `fromSessionId`, `fromDeviceName`, `toSessionId`, `mode`,

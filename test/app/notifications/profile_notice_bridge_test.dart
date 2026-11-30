@@ -663,6 +663,9 @@ final class _FakeAgentApi
   Stream<void> get reconnects => _reconnects.stream;
 
   @override
+  Stream<void> get resumes => const Stream<void>.empty();
+
+  @override
   Future<Chat?> chat(String id) async => null;
 
   @override

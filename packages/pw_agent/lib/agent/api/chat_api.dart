@@ -70,6 +70,13 @@ abstract interface class ChatApi {
 /// тоже важен: часть событий могла не дойти до клиента.
 abstract interface class ChatReconnectApi implements ChatApi {
   Stream<void> get reconnects;
+
+  /// Поток продолжился с пропущенных событий без полной сверки.
+  ///
+  /// В отличие от [reconnects], уже загруженные данные перечитывать не нужно:
+  /// пропущенное придёт событиями журнала. Сигнал нужен тому, кто не успел
+  /// загрузить состояние до обрыва и не получит его из повтора.
+  Stream<void> get resumes;
 }
 
 abstract interface class ChatStore implements DraftPersistence {

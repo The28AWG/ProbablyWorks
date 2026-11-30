@@ -77,6 +77,17 @@ abstract interface class InteractionLookupApi {
   EditFileChangesRequest? pendingEditFileChangesRequest(String id);
 }
 
+/// Транспорт, умеющий продолжить поток с пропущенных событий.
+///
+/// Нужен экранам, чтобы не очищать уже показанные данные на коротком обрыве:
+/// если сервер подтвердил поддержку и у клиента есть место в журнале, список
+/// догонится событиями, а не полным перечитыванием. Расширяет [AgentApi], а не
+/// живёт отдельно, чтобы проверка типа не выглядела случайной.
+abstract interface class StreamResumeApi implements AgentApi {
+  /// Есть ли чем догнать пропущенное без полной сверки.
+  bool get canResumeStream;
+}
+
 abstract interface class AgentApi {
   /// Текущее состояние соединения. Локальный агент всегда online.
   AgentStatus get status;

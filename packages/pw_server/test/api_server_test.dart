@@ -4739,6 +4739,137 @@ void main() {
       expect(current['presenceRevision'], 2);
     });
 
+    test('handshake advertises SSE replay support', () async {
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+      expect(status, HttpStatus.ok);
+      expect((jsonDecode(body) as Map)['supportsSseReplay'], isTrue);
+    });
+
+    test('replays missed events from Last-Event-ID over SSE', () async {
+      Future<(HttpClientResponse, StreamIterator<String>)> openEvents({
+        String? lastEventId,
+      }) async {
+        final request = await client.getUrl(
+          Uri.parse('$sessionBase/api/v1/events'),
+        );
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+        request.headers.set('x-client-session', sessionId);
+        if (lastEventId != null) {
+          request.headers.set('Last-Event-ID', lastEventId);
+        }
+        final response = await request.close();
+        final lines = StreamIterator(
+          response
+              .transform(utf8.decoder)
+              .transform(const LineSplitter())
+              .timeout(const Duration(seconds: 3)),
+        );
+        return (response, lines);
+      }
+
+      final (firstResponse, firstLines) = await openEvents();
+      expect(await firstLines.moveNext(), isTrue);
+      expect(firstLines.current, ': connected');
+      backend.emit(const AgentTurnStarted('c1'));
+      final started = await _waitSseEvent(firstLines, 'turnStarted');
+      final startedSeq = started['seq'] as int;
+      final startedId = started['eventId'] as String;
+      expect(startedId, '$instanceId:$startedSeq');
+
+      // Обрыв: события ниже записываются в журнал без подключённого окна.
+      await firstLines.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      backend
+        ..emit(const AgentTurnFinished('c1', TurnEnd.completed))
+        ..emit(
+          AgentMessageAdded(
+            'c1',
+            ChatMessage(
+              id: 'm-replay',
+              chatId: 'c1',
+              seq: 2,
+              role: MessageRole.assistant,
+              createdAt: DateTime.utc(2026, 11, 24, 12, 1),
+              text: 'while you were away',
+            ),
+          ),
+        );
+
+      final (secondResponse, secondLines) = await openEvents(
+        lastEventId: startedId,
+      );
+      expect(secondResponse.headers.value('x-sse-replay'), 'replayed');
+      expect(await secondLines.moveNext(), isTrue);
+      expect(secondLines.current, ': connected');
+
+      final finished = await _waitSseEvent(secondLines, 'turnFinished');
+      final message = await _waitSseEvent(secondLines, 'messageAdded');
+      expect(finished['seq'], greaterThan(startedSeq));
+      expect(finished['eventId'], '$instanceId:${finished['seq']}');
+      expect(message['seq'], greaterThan(finished['seq'] as int));
+      expect((message['message'] as Map)['text'], 'while you were away');
+      await secondLines.cancel();
+      // firstResponse закрыт вместе с итератором; сервер уже отпустил поток.
+      expect(firstResponse.statusCode, HttpStatus.ok);
+    });
+
+    test('journals events without an open SSE connection', () async {
+      // Событие происходит, пока ни одно окно не подключено. Журнал сервера
+      // всё равно обязан его запомнить, иначе короткий обрыв нечего догонять.
+      backend.emit(const AgentTurnStarted('c1'));
+
+      final request = await client.getUrl(
+        Uri.parse(
+          '$sessionBase/api/v1/events?afterSeq=0&instanceId=$instanceId',
+        ),
+      );
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+      request.headers.set('x-client-session', sessionId);
+      final response = await request.close();
+      expect(response.headers.value('x-sse-replay'), 'replayed');
+      final lines = StreamIterator(
+        response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+      expect(lines.current, ': connected');
+      final started = await _waitSseEvent(lines, 'turnStarted');
+      expect(started['chatId'], 'c1');
+      await lines.cancel();
+    });
+
+    test('sends reset for a Last-Event-ID from another instance', () async {
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events'),
+      );
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+      request.headers.set('x-client-session', sessionId);
+      request.headers.set('Last-Event-ID', 'another-instance:5');
+      final response = await request.close();
+      expect(response.headers.value('x-sse-replay'), 'reset');
+      final lines = StreamIterator(
+        response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+      expect(lines.current, ': connected');
+      final reset = await _waitSseEvent(lines, 'reset');
+      expect(reset['reason'], 'instance_changed');
+      await lines.cancel();
+    });
+
     test('a non-finite presence revision is treated as missing', () async {
       // jsonEncode не воспроизводит бесконечность, а разбор тела получает её
       // из 1e400: без проверки toInt() бросает и запрос отвечает 500.
