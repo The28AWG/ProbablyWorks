@@ -10,6 +10,7 @@ import 'package:probably_works/app/router/app_router.dart';
 import 'package:probably_works/app/ui/undo_snack_bar_host.dart';
 import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
+import 'package:probably_works/features/agent/presentation/bloc/agent_overview_cubit.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/palette/presentation/command_palette_host.dart';
 import 'package:probably_works/features/projects/presentation/bloc/projects_cubit.dart';
@@ -67,6 +68,7 @@ class WorkspacePage extends StatelessWidget {
               outboxProfile: profile.id,
             ),
           ),
+          BlocProvider(create: (_) => AgentOverviewCubit(agentApi, chatApi)),
           BlocProvider(
             create: (_) => ProjectsCubit(
               service.projectsApiFor(profile),
@@ -122,6 +124,7 @@ class WorkspacePage extends StatelessWidget {
 List<PageRouteInfo> workspaceTabRoutes(AgentStatus status) => [
   const ChatsTabRoute(),
   const InboxRoute(),
+  const AgentRoute(),
   const ProjectsTabRoute(),
   const HostsRoute(),
   SettingsRoute(

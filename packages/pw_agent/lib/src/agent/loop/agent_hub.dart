@@ -6,6 +6,7 @@ import 'package:pw_agent/agent/api/chat_run_stopper.dart';
 import 'package:pw_agent/agent/attention/chat_attention_service.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
+import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -19,6 +20,7 @@ import 'package:pw_agent/agent/loop/chat_session.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/memory/project_memory_service.dart';
+import 'package:pw_agent/agent/overview/agent_overview_service.dart';
 import 'package:pw_agent/agent/plugins/plugin_service.dart';
 import 'package:pw_agent/agent/project/project_lifecycle.dart';
 import 'package:pw_agent/agent/schedule/scheduled_task.dart';
@@ -47,7 +49,11 @@ import 'package:uuid/uuid.dart';
 /// Сессии живут, пока работает приложение: фоновые команды доставляют результаты в свой чат.
 @singleton
 class AgentHub
-    implements ChatRunStopper, SubagentHost, QueuedPromptRestoreHost {
+    implements
+        ChatRunStopper,
+        SubagentHost,
+        QueuedPromptRestoreHost,
+        AgentOverviewLiveTurns {
   AgentHub(
     this.chats,
     this.settings,
@@ -107,6 +113,18 @@ class AgentHub
     chats,
     broker,
     notifier: notifier,
+  );
+
+  /// Пульт агента: активные ходы, очередь и решения по всем чатам.
+  ///
+  /// Ленивая инициализация: сервис подписывается на поток событий хаба и
+  /// список чатов только когда его впервые запросили.
+  late final AgentOverviewService overview = AgentOverviewService(
+    chats,
+    settings,
+    broker,
+    this,
+    events: _allEvents.stream,
   );
 
   final ActiveExecRegistry registry;
@@ -236,6 +254,36 @@ class AgentHub
       _handoffChatIds.remove(chatId);
     }
   }
+
+  /// Актуальный снимок пульта агента.
+  Future<AgentOverview> agentOverview() => overview.read();
+
+  /// Изменения пульта агента для окон и сервера.
+  Stream<AgentOverview> get agentOverviewChanges => overview.changes;
+
+  @override
+  Iterable<String> get activeChatIds => [
+    for (final session in _sessions.values)
+      if (session.isRunning ||
+          session.turnSnapshot.paused ||
+          session.queue.isNotEmpty)
+        session.chatId,
+  ];
+
+  @override
+  bool isRunning(String chatId) => _sessions[chatId]?.isRunning ?? false;
+
+  @override
+  bool isPaused(String chatId) =>
+      _sessions[chatId]?.turnSnapshot.paused ?? false;
+
+  @override
+  bool isPauseRequested(String chatId) =>
+      _sessions[chatId]?.turnSnapshot.pauseRequested ?? false;
+
+  @override
+  List<QueuedPrompt> queueOf(String chatId) =>
+      _sessions[chatId]?.queue ?? const [];
 
   /// Текущий снимок входящих.
   AttentionSnapshot get attentionSnapshot => attention.snapshot;

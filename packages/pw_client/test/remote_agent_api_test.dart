@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'package:plugin_api/plugin_api.dart' as plugins;
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/agent_overview_api.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_digest_api.dart';
@@ -23,6 +24,7 @@ import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
+import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -766,6 +768,45 @@ void main() {
     await remote.dismissAttention('c1');
     expect(backend.dismissedAttention, ['c1']);
   });
+
+  test('reads the agent overview and applies an SSE snapshot', () async {
+    backend.agentOverviewValue = _overviewSnapshot(revision: 2);
+    final loaded = await remote.agentOverview();
+    expect(loaded.revision, 2);
+    final item = loaded.items.single;
+    expect(item.chatId, 'c1');
+    expect(item.running, isTrue);
+    expect(item.queue.single.kind, QueuedPromptKind.queue);
+    expect(item.activeTool?.status, ToolRunStatus.running);
+    expect(item.dailyCostUsd, 0.42);
+
+    await remote.startEvents();
+    await remote.eventsReady;
+    final received = Completer<AgentOverview>();
+    final sub = remote.agentOverviewChanges.listen(received.complete);
+    addTearDown(sub.cancel);
+
+    backend.emitOverview(_overviewSnapshot(revision: 3));
+    final pushed = await received.future.timeout(const Duration(seconds: 3));
+    expect(pushed.revision, 3);
+  });
+
+  test(
+    'reading the overview does not push it to changes subscribers',
+    () async {
+      backend.agentOverviewValue = _overviewSnapshot(revision: 2);
+      final pushed = <AgentOverview>[];
+      final sub = remote.agentOverviewChanges.listen(pushed.add);
+      addTearDown(sub.cancel);
+
+      final loaded = await remote.agentOverview();
+      // Контроллер широковещательный и асинхронный: даём доставке шанс.
+      await Future<void>.delayed(Duration.zero);
+
+      expect(loaded.revision, 2);
+      expect(pushed, isEmpty);
+    },
+  );
 
   test('snoozes a chat and receives the due reminder', () async {
     final until = DateTime.utc(2026, 11, 28, 9);
@@ -3666,6 +3707,7 @@ final class _FakeAgent
         AgentApi,
         InteractionEventsApi,
         ApprovalLookupApi,
+        AgentOverviewApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -3676,6 +3718,8 @@ final class _FakeAgent
   final changes = DomainChangeBus();
   final _undo = StreamController<List<ActionUndo>>.broadcast();
   final undoActions = <ActionUndo>[];
+  final _agentOverview = StreamController<AgentOverview>.broadcast();
+  AgentOverview agentOverviewValue = AgentOverview.empty;
   final _attention = StreamController<AttentionSnapshot>.broadcast();
   final _attentionDue = StreamController<String>.broadcast();
   final _pauseDigest = StreamController<AttentionDigest>.broadcast();
@@ -3773,11 +3817,23 @@ final class _FakeAgent
     await _editChanges.close();
     await _resolutions.close();
     await _interactionDrafts.close();
+    await _agentOverview.close();
     await _attention.close();
     await _attentionDue.close();
     await _pauseDigest.close();
     await _undo.close();
     await changes.close();
+  }
+
+  @override
+  Future<AgentOverview> agentOverview() async => agentOverviewValue;
+
+  @override
+  Stream<AgentOverview> get agentOverviewChanges => _agentOverview.stream;
+
+  void emitOverview(AgentOverview value) {
+    agentOverviewValue = value;
+    _agentOverview.add(value);
   }
 
   @override
@@ -4910,3 +4966,38 @@ final class _FakeProjects implements ProjectsApi {
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('ProjectsApi is not used in this test');
 }
+
+AgentOverview _overviewSnapshot({required int revision}) => AgentOverview(
+  revision: revision,
+  items: [
+    AgentOverviewItem(
+      chatId: 'c1',
+      hostId: 'local',
+      title: 'Test chat',
+      running: true,
+      paused: false,
+      pauseRequested: false,
+      queue: const [
+        AgentOverviewQueueItem(
+          id: 'q1',
+          text: 'run the tests',
+          kind: QueuedPromptKind.queue,
+          isEvent: false,
+        ),
+      ],
+      pendingApprovals: 1,
+      pendingQuestions: 0,
+      pendingEditFileChanges: 0,
+      activeTool: AgentOverviewTool(
+        runId: 'r1',
+        name: 'run_command',
+        status: ToolRunStatus.running,
+        startedAt: DateTime.utc(2026, 11, 30),
+        command: 'flutter test',
+      ),
+      dailyCostUsd: 0.42,
+      dailyBudgetUsd: 5,
+      updatedAt: DateTime.utc(2026, 11, 30),
+    ),
+  ],
+);

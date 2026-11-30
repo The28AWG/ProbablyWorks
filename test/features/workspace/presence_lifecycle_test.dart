@@ -270,6 +270,11 @@ void main() {
     expect(api.last.activeChatId, 'c1');
     expect(api.last.activeArea, ClientWorkspaceArea.chats);
 
+    tabs.select(WorkspaceTab.agent);
+    await tester.pump();
+    expect(api.last.activeChatId, isNull);
+    expect(api.last.activeArea, ClientWorkspaceArea.agent);
+
     tabs.select(WorkspaceTab.projects);
     await tester.pump();
     expect(api.last.activeChatId, isNull);

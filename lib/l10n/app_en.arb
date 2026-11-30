@@ -70,6 +70,175 @@
   "@navInbox": {
     "description": "Navigation item that opens decisions and problems waiting for the user."
   },
+  "navAgent": "Agent",
+  "@navAgent": {
+    "description": "Navigation item that opens the mission control with running turns, queues and decisions."
+  },
+  "agentEmptyTitle": "Nothing is running",
+  "@agentEmptyTitle": {
+    "description": "Empty state title of the agent mission control."
+  },
+  "agentEmptyMessage": "Active turns, queued messages and decisions waiting for you will appear here.",
+  "@agentEmptyMessage": {
+    "description": "Empty state explanation of the agent mission control."
+  },
+  "agentUnavailableTitle": "Activity panel is unavailable",
+  "@agentUnavailableTitle": {
+    "description": "Title shown when the connected server has no agent overview route."
+  },
+  "agentUnavailable": "The connected agent does not support the activity panel.",
+  "@agentUnavailable": {
+    "description": "Shown when the connected server has no agent overview route."
+  },
+  "agentError": "Could not load agent activity.",
+  "@agentError": {
+    "description": "Error banner when the agent overview request failed."
+  },
+  "agentSummaryRunning": "{count, plural, =1{1 running} other{{count} running}}",
+  "@agentSummaryRunning": {
+    "description": "Number of chats with a running turn.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentSummaryWaiting": "{count, plural, =1{1 waiting for you} other{{count} waiting for you}}",
+  "@agentSummaryWaiting": {
+    "description": "Number of chats with decisions waiting for the user.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentSummaryQueued": "{count, plural, =1{1 queued message} other{{count} queued messages}}",
+  "@agentSummaryQueued": {
+    "description": "Number of messages in queues across all chats.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentPhaseWaiting": "Waiting for you",
+  "@agentPhaseWaiting": {
+    "description": "Status of a chat whose cards need a decision."
+  },
+  "agentPhaseRunning": "Running",
+  "@agentPhaseRunning": {
+    "description": "Status of a chat with a running turn."
+  },
+  "agentPhasePaused": "Paused",
+  "@agentPhasePaused": {
+    "description": "Status of a chat paused at a step boundary."
+  },
+  "agentPhaseQueued": "Queued",
+  "@agentPhaseQueued": {
+    "description": "Status of a chat that has only queued messages."
+  },
+  "agentPauseRequested": "Pausing at the next step…",
+  "@agentPauseRequested": {
+    "description": "Status of a chat where pause was requested and waits for the step boundary."
+  },
+  "agentToolNow": "Now: {tool}",
+  "@agentToolNow": {
+    "description": "Current tool of a running turn.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "agentToolWaitingApproval": "{tool} awaits approval",
+  "@agentToolWaitingApproval": {
+    "description": "Current tool that is blocked on an approval card.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "agentToolWaitingUser": "{tool} awaits an answer",
+  "@agentToolWaitingUser": {
+    "description": "Current tool that is blocked on a question card.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "agentPreparing": "Preparing the next step",
+  "@agentPreparing": {
+    "description": "Shown while the turn is running but no tool is active."
+  },
+  "agentQueueNext": "{count, plural, =1{1 message in queue} other{{count} messages in queue}}",
+  "@agentQueueNext": {
+    "description": "Queue size of one chat.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentDecisions": "{count, plural, =1{1 decision} other{{count} decisions}}",
+  "@agentDecisions": {
+    "description": "Number of cards waiting for the user in one chat.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentContext": "{used} / {limit}",
+  "@agentContext": {
+    "description": "Context usage of the last request in the agent mission control.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "agentCost": "{cost} today",
+  "@agentCost": {
+    "description": "Daily cost of a chat.",
+    "placeholders": {
+      "cost": {
+        "type": "String"
+      }
+    }
+  },
+  "agentCostBudget": "{cost} of {budget} today",
+  "@agentCostBudget": {
+    "description": "Daily cost of a chat with its budget.",
+    "placeholders": {
+      "cost": {
+        "type": "String"
+      },
+      "budget": {
+        "type": "String"
+      }
+    }
+  },
+  "agentShowDecisions": "Review in inbox",
+  "@agentShowDecisions": {
+    "description": "Button that opens the inbox to resolve cards of a chat."
+  },
+  "agentStopFailed": "Could not stop the turn.",
+  "@agentStopFailed": {
+    "description": "Snackbar when stopping a turn from the agent mission control failed."
+  },
+  "agentPauseFailed": "Could not pause the turn.",
+  "@agentPauseFailed": {
+    "description": "Snackbar when pausing a turn from the agent mission control failed."
+  },
+  "agentResumeFailed": "Could not continue the turn.",
+  "@agentResumeFailed": {
+    "description": "Snackbar when continuing a paused turn from the agent mission control failed."
+  },
   "inboxTitle": "Inbox",
   "@inboxTitle": {
     "description": "Title of the inbox with approvals, questions, failed turns and unread replies."

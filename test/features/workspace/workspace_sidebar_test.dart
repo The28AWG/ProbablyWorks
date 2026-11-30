@@ -259,6 +259,7 @@ Future<ChatListCubit> _pumpSidebar(
   void Function(WorkspaceTab tab)? onOpenTab,
   VoidCallback? onOpenInbox,
   int inboxCount = 0,
+  int runningCount = 0,
   bool showResizeHandle = false,
   _FakeApi? api,
   bool handoff = false,
@@ -285,6 +286,7 @@ Future<ChatListCubit> _pumpSidebar(
     onOpenTab: onOpenTab ?? _openedTabs.add,
     onOpenInbox: onOpenInbox,
     inboxCount: inboxCount,
+    runningCount: runningCount,
   );
   var resizeStarts = 0;
   final content = showResizeHandle
@@ -527,6 +529,25 @@ void main() {
     await tester.pump();
 
     expect(opened, [WorkspaceTab.settings]);
+  });
+
+  testWidgets('agent row shows running turns and opens the section', (
+    tester,
+  ) async {
+    final opened = <WorkspaceTab>[];
+    await _pumpSidebar(
+      tester,
+      chats: const [],
+      onOpenTab: opened.add,
+      runningCount: 2,
+    );
+
+    expect(find.text('Agent'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    await tester.tap(find.text('Agent'));
+    await tester.pump();
+
+    expect(opened, [WorkspaceTab.agent]);
   });
 
   testWidgets('inbox row shows pending decisions and opens the section', (

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:injectable/injectable.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/agent_overview_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_digest_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
@@ -14,6 +15,7 @@ import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/cleanup/chat_deletion_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
+import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -54,6 +56,7 @@ class LocalChatApi
     implements
         ChatApi,
         ClientSessionApi,
+        AgentOverviewApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -245,6 +248,12 @@ class LocalChatApi
   Set<String> get runningChatIds => _hub.runningChatIds;
 
   Set<String> get waitingChatIds => _hub.waitingChatIds;
+
+  @override
+  Future<AgentOverview> agentOverview() => _hub.agentOverview();
+
+  @override
+  Stream<AgentOverview> get agentOverviewChanges => _hub.agentOverviewChanges;
 
   @override
   Future<AttentionSnapshot> attention() async => _hub.attentionSnapshot;

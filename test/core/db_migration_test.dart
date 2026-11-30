@@ -1235,6 +1235,19 @@ void main() {
     expect(index.read<String>('name'), 'action_journal_expires');
   });
 
+  test('v38 → v39 adds the tool runs status index', () async {
+    final db = _openAtVersion(38);
+    addTearDown(db.close);
+
+    final index = await db
+        .customSelect(
+          'SELECT name FROM sqlite_master '
+          "WHERE type = 'index' AND name = 'tool_runs_status'",
+        )
+        .getSingle();
+    expect(index.read<String>('name'), 'tool_runs_status');
+  });
+
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
     final db = _openSharedV26();
     addTearDown(db.close);

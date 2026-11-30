@@ -7,7 +7,7 @@ import 'package:probably_works/app/router/app_router.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 
 /// Разделы оболочки. Порядок совпадает с вкладками [AutoTabsRouter].
-enum WorkspaceTab { chats, inbox, projects, hosts, settings }
+enum WorkspaceTab { chats, inbox, agent, projects, hosts, settings }
 
 /// Стек вкладки чатов. Вкладка создаётся при старте и живёт, пока открыта оболочка, поэтому стек есть всегда.
 StackRouter? _chatsStack(TabsRouter tabs) =>
@@ -163,6 +163,8 @@ void openWorkspace(BuildContext context, ClientWorkspace workspace) {
       if (chatId == null || chatId.isEmpty) openNewChat(context);
     case ClientWorkspaceArea.inbox:
       showWorkspaceTab(context, WorkspaceTab.inbox);
+    case ClientWorkspaceArea.agent:
+      showWorkspaceTab(context, WorkspaceTab.agent);
     case ClientWorkspaceArea.projects:
       final projectId = workspace.activeProjectId;
       if (projectId != null && projectId.isNotEmpty) {

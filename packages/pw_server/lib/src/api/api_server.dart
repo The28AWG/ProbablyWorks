@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/agent_overview_api.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_digest_api.dart';
@@ -29,6 +30,7 @@ import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
+import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -1401,6 +1403,8 @@ final class ApiServer {
         return _routeChats(request, rest);
       case 'attention':
         return _routeAttention(request, rest);
+      case 'agent':
+        return _routeAgent(request, rest);
       case 'approvals':
         if (rest.length == 2 &&
             rest[1] == 'decision' &&
@@ -4821,6 +4825,29 @@ final class ApiServer {
     );
   }
 
+  /// Пульт агента: активные ходы, очередь и решения по всем чатам.
+  ///
+  /// Отдельный маршрут, а не поле в `GET /chats`: старому клиенту не нужны
+  /// живые инструменты и расход, а новому экрану — перечитывать весь список
+  /// чатов ради одной строки.
+  Future<void> _routeAgent(HttpRequest request, List<String> rest) async {
+    if (rest.length == 1 &&
+        rest.first == 'overview' &&
+        request.method == 'GET') {
+      final snapshot = await _requireAgentOverviewApi().agentOverview();
+      return _json(
+        request.response,
+        HttpStatus.ok,
+        _agentOverviewJson(snapshot),
+      );
+    }
+    throw const AgentApiException(
+      HttpStatus.notFound,
+      'not_found',
+      'unknown agent endpoint',
+    );
+  }
+
   /// Срок из тела `PUT /attention/{chatId}/snooze` и `PUT /attention/pause`.
   ///
   /// Принимается ISO-8601 с часовым поясом или без: без пояса время считается
@@ -4905,6 +4932,16 @@ final class ApiServer {
       HttpStatus.notImplemented,
       'not_supported',
       'undo is not available',
+    );
+  }
+
+  AgentOverviewApi _requireAgentOverviewApi() {
+    final Object backend = _backend;
+    if (backend is AgentOverviewApi) return backend;
+    throw const AgentApiException(
+      HttpStatus.notImplemented,
+      'not_supported',
+      'agent overview API is not available',
     );
   }
 
@@ -7881,7 +7918,12 @@ final class ApiServer {
   void _recordJournalEvent(Object event) {
     _journal.record(
       event,
-      replayable: event is! AgentTextDelta && event is! AgentReasoningDelta,
+      // Снимок пульта перечитывается после переподключения: повторять все
+      // промежуточные состояния дороже, чем один `GET /agent/overview`.
+      replayable:
+          event is! AgentTextDelta &&
+          event is! AgentReasoningDelta &&
+          event is! AgentOverview,
       chatId: _eventChatId(event),
       heavy: _isHeavyChatEvent(event),
     );
@@ -7906,6 +7948,8 @@ final class ApiServer {
         backend.resolutions.listen(controller.add),
         backend.interactionDrafts.listen(controller.add),
       ],
+      if (backend is AgentOverviewApi)
+        backend.agentOverviewChanges.listen(controller.add),
       if (backend is AttentionApi)
         backend.attentionChanges.listen(controller.add),
       if (backend is UndoApi)
@@ -8382,6 +8426,58 @@ Map<String, Object?> _attentionJson(
   ],
 };
 
+/// Снимок пульта агента.
+///
+/// Форма плоская: экран показывает одну строку на чат, а не открывает чат
+/// целиком. Текст очереди уже обрезан доменом, чтобы SSE-событие не несло
+/// историю сообщений.
+Map<String, Object?> _agentOverviewJson(AgentOverview snapshot) => {
+  'revision': snapshot.revision,
+  'items': [
+    for (final item in snapshot.items)
+      {
+        'chatId': item.chatId,
+        'hostId': item.hostId,
+        'projectId': item.projectId,
+        'title': item.title,
+        'model': item.model,
+        'running': item.running,
+        'paused': item.paused,
+        'pauseRequested': item.pauseRequested,
+        'queue': [
+          for (final prompt in item.queue)
+            {
+              'id': prompt.id,
+              'text': prompt.text,
+              'kind': prompt.kind.name,
+              'isEvent': prompt.isEvent,
+            },
+        ],
+        'pendingApprovals': item.pendingApprovals,
+        'pendingQuestions': item.pendingQuestions,
+        'pendingEditFileChanges': item.pendingEditFileChanges,
+        'activeTool': item.activeTool == null
+            ? null
+            : {
+                'runId': item.activeTool!.runId,
+                'name': item.activeTool!.name,
+                'status': item.activeTool!.status.name,
+                'command': item.activeTool!.command,
+                'argsPreview': item.activeTool!.argsPreview,
+                'startedAt': item.activeTool!.startedAt
+                    .toUtc()
+                    .toIso8601String(),
+              },
+        'promptTokens': item.promptTokens,
+        'completionTokens': item.completionTokens,
+        'contextLength': item.contextLength,
+        'dailyCostUsd': item.dailyCostUsd,
+        'dailyBudgetUsd': item.dailyBudgetUsd,
+        'updatedAt': item.updatedAt.toUtc().toIso8601String(),
+      },
+  ],
+};
+
 /// Сроки напоминаний, которые только что наступили.
 ///
 /// Отдельно от `chatStatusChanged`: снимок уже вернул чат во входящие, а это
@@ -8672,6 +8768,7 @@ bool _matchesChat(Object event, String? chatId) {
   // глобальное состояние, а не событие конкретного чата.
   if (event is ModelRuntimeState ||
       event is LocalModelsState ||
+      event is AgentOverview ||
       event is AttentionSnapshot ||
       event is _ClientSessionsChanged ||
       event is _NotificationDigestDue) {
@@ -8978,6 +9075,7 @@ bool _requestedBySession(
       ],
     },
   ),
+  AgentOverview value => ('agentOverviewChanged', _agentOverviewJson(value)),
   AttentionSnapshot value => (
     'chatStatusChanged',
     // `own` считается для соединения: без него подпись «печатает …» в снимке

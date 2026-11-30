@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:plugin_api/plugin_api.dart' as plugins;
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/agent_overview_api.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_digest_api.dart';
@@ -28,6 +29,7 @@ import 'package:pw_agent/agent/api/state_events_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
+import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -96,6 +98,7 @@ class RemoteAgentApi
         GuestHandoffApi,
         DeviceTrustApi,
         DevicePushApi,
+        AgentOverviewApi,
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
@@ -549,6 +552,9 @@ class RemoteAgentApi
 
   final _guestHandoffChanges = StreamController<GuestHandoffUpdate>.broadcast();
 
+  final _agentOverviewChanges = StreamController<AgentOverview>.broadcast();
+  AgentOverview _agentOverview = AgentOverview.empty;
+
   final _attentionChanges = StreamController<AttentionSnapshot>.broadcast();
   AttentionSnapshot _attentionSnapshot = AttentionSnapshot.empty;
 
@@ -680,6 +686,34 @@ class RemoteAgentApi
 
   @override
   Set<String> get waitingChatIds => Set.unmodifiable(_waiting);
+
+  @override
+  Future<AgentOverview> agentOverview() async {
+    final json = await _get('/agent/overview');
+    final snapshot = _agentOverviewFrom(json);
+    // Ответ на запрос не рассылается в `agentOverviewChanges`: это не
+    // push-событие, и подписчик не должен принимать свой же запрос за чужое
+    // изменение. High-water ревизии всё равно поднимаем, чтобы запоздавшее
+    // SSE-событие не перетерло уже прочитанный снимок.
+    if (snapshot.revision >= _agentOverview.revision) {
+      _agentOverview = snapshot;
+    }
+    return snapshot;
+  }
+
+  @override
+  Stream<AgentOverview> get agentOverviewChanges =>
+      _agentOverviewChanges.stream;
+
+  /// Ответ `GET /agent/overview` мог прийти после SSE-события: без проверки
+  /// ревизии старый HTTP-ответ вернул бы уже снятый ход.
+  void _applyAgentOverview(AgentOverview snapshot) {
+    if (snapshot.revision < _agentOverview.revision) return;
+    _agentOverview = snapshot;
+    if (!_agentOverviewChanges.isClosed) {
+      _agentOverviewChanges.add(snapshot);
+    }
+  }
 
   @override
   Future<AttentionSnapshot> attention() async {
@@ -2069,6 +2103,7 @@ class RemoteAgentApi
     await _handoffChanges.close();
     await _closedGrants.close();
     await _guestHandoffChanges.close();
+    await _agentOverviewChanges.close();
     await _attentionChanges.close();
     await _attentionDue.close();
     await _undoChanges.close();
@@ -3657,6 +3692,9 @@ class RemoteAgentApi
     // каждый свежий `chatStatusChanged`, и входящие застыли бы до тех пор,
     // пока новая ревизия не перегонит старую.
     _attentionSnapshot = AttentionSnapshot.empty;
+    // Пульт тоже принадлежит прошлому экземпляру: его ревизия начинается с
+    // нуля, и старый снимок не должен перетирать новый.
+    _agentOverview = AgentOverview.empty;
     // Возможность откладывать относится к прошлому экземпляру: новый сервер
     // может быть старой версии, поэтому до первого снимка действие скрыто.
     _supportsSnooze = false;
@@ -4393,6 +4431,8 @@ class RemoteAgentApi
             revision: _int(json, 'revision'),
           ),
         );
+      case 'agentOverviewChanged':
+        _applyAgentOverview(_agentOverviewFrom(json));
       case 'chatStatusChanged':
         // Новый сервер присылает `snoozed` в каждом снимке. Отсутствие поля
         // у старого демона не должно сбрасывать уже известную возможность:
@@ -5299,6 +5339,77 @@ Host _host(Map<String, dynamic> json) => Host(
       _date(json['updatedAt']) ??
       DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
 );
+
+AgentOverview _agentOverviewFrom(Map<String, dynamic> json) => AgentOverview(
+  revision: _int(json, 'revision'),
+  items: [
+    for (final item in (json['items'] as List? ?? const []))
+      if (item is Map) _agentOverviewItem(Map<String, dynamic>.from(item)),
+  ],
+);
+
+AgentOverviewItem _agentOverviewItem(Map<String, dynamic> json) {
+  final tool = json['activeTool'];
+  return AgentOverviewItem(
+    chatId: _string(json, 'chatId'),
+    hostId: _string(json, 'hostId'),
+    projectId: json['projectId'] as String?,
+    title: '${json['title'] ?? ''}',
+    model: json['model'] as String?,
+    running: json['running'] == true,
+    paused: json['paused'] == true,
+    pauseRequested: json['pauseRequested'] == true,
+    queue: [
+      for (final prompt in (json['queue'] as List? ?? const []))
+        if (prompt is Map)
+          _agentOverviewQueueItem(Map<String, dynamic>.from(prompt)),
+    ],
+    pendingApprovals: _int(json, 'pendingApprovals'),
+    pendingQuestions: _int(json, 'pendingQuestions'),
+    pendingEditFileChanges: _int(json, 'pendingEditFileChanges'),
+    activeTool: tool is Map
+        ? _agentOverviewTool(Map<String, dynamic>.from(tool))
+        : null,
+    promptTokens: _nullableInt(json['promptTokens']),
+    completionTokens: _nullableInt(json['completionTokens']),
+    contextLength: _nullableInt(json['contextLength']),
+    dailyCostUsd: json['dailyCostUsd'] is num
+        ? (json['dailyCostUsd'] as num).toDouble()
+        : null,
+    dailyBudgetUsd: json['dailyBudgetUsd'] is num
+        ? (json['dailyBudgetUsd'] as num).toDouble()
+        : null,
+    updatedAt: _time(json, 'updatedAt'),
+  );
+}
+
+AgentOverviewQueueItem _agentOverviewQueueItem(Map<String, dynamic> json) {
+  final kind = json['kind'];
+  return AgentOverviewQueueItem(
+    id: _string(json, 'id'),
+    text: '${json['text'] ?? ''}',
+    kind: kind is String
+        ? QueuedPromptKind.values.asNameMap()[kind] ?? QueuedPromptKind.steer
+        : QueuedPromptKind.steer,
+    isEvent: json['isEvent'] == true,
+  );
+}
+
+AgentOverviewTool _agentOverviewTool(Map<String, dynamic> json) {
+  final status = json['status'];
+  return AgentOverviewTool(
+    runId: _string(json, 'runId'),
+    name: _string(json, 'name'),
+    status: status is String
+        ? ToolRunStatus.values.asNameMap()[status] ?? ToolRunStatus.running
+        : ToolRunStatus.running,
+    command: json['command'] as String?,
+    argsPreview: json['argsPreview'] as String?,
+    startedAt: _time(json, 'startedAt'),
+  );
+}
+
+int? _nullableInt(Object? value) => value is num ? value.toInt() : null;
 
 AttentionSnapshot _attentionSnapshotFrom(Map<String, dynamic> json) =>
     AttentionSnapshot(

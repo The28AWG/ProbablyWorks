@@ -42,7 +42,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 38;
+  static const currentSchemaVersion = 39;
 
   static const _uuid = Uuid();
 
@@ -59,6 +59,7 @@ class AppDatabase extends _$AppDatabase {
       await _createSearchIndex();
       await _createScheduledTasksIndex();
       await _createActionJournalIndex();
+      await _createToolRunsStatusIndex();
     },
     onUpgrade: (m, from, to) async {
       // v2: таймаут подключения и результат последней проверки Host.
@@ -300,6 +301,13 @@ class AppDatabase extends _$AppDatabase {
         }
         await _createActionJournalIndex();
       }
+      // Версия 39: индекс по статусу запусков инструментов. Пульт агента
+      // выбирает активные запуски на каждое событие; без индекса это полный
+      // проход по всей истории `tool_runs`. Очень старые тестовые базы могут
+      // не иметь таблицы, тогда индексу нечего индексировать.
+      if (from < 39 && await _hasTable('tool_runs')) {
+        await _createToolRunsStatusIndex();
+      }
     },
   );
 
@@ -346,6 +354,15 @@ class AppDatabase extends _$AppDatabase {
       'ON action_journal_entries (expires_at)',
     );
   }
+
+  /// Индекс по статусу запусков инструментов.
+  ///
+  /// Пульт агента пересобирается на события ходов и выбирает активные запуски
+  /// по статусу. `createTable` не создаёт индекс из аннотации [ToolRuns],
+  /// поэтому новые базы и миграция вызывают его явно.
+  Future<void> _createToolRunsStatusIndex() => customStatement(
+    'CREATE INDEX IF NOT EXISTS tool_runs_status ON tool_runs(status)',
+  );
 
   /// Пересоздаёт FTS-индекс из сохранённых сообщений.
   ///

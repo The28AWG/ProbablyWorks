@@ -70,6 +70,175 @@
   "@navInbox": {
     "description": "Пункт навигации, открывающий решения и проблемы, ждущие пользователя."
   },
+  "navAgent": "Агент",
+  "@navAgent": {
+    "description": "Пункт навигации, открывающий пульт с активными ходами, очередями и решениями."
+  },
+  "agentEmptyTitle": "Ничего не выполняется",
+  "@agentEmptyTitle": {
+    "description": "Заголовок пустого состояния пульта агента."
+  },
+  "agentEmptyMessage": "Здесь появятся активные ходы, очередь и решения, которые ждут вас.",
+  "@agentEmptyMessage": {
+    "description": "Пояснение пустого состояния пульта агента."
+  },
+  "agentUnavailableTitle": "Пульт недоступен",
+  "@agentUnavailableTitle": {
+    "description": "Заголовок, когда у подключённого сервера нет маршрута пульта."
+  },
+  "agentUnavailable": "Подключённый агент не поддерживает пульт.",
+  "@agentUnavailable": {
+    "description": "Показывается, когда у подключённого сервера нет маршрута пульта."
+  },
+  "agentError": "Не удалось загрузить состояние агента.",
+  "@agentError": {
+    "description": "Ошибка запроса снимка пульта агента."
+  },
+  "agentSummaryRunning": "{count, plural, one{{count} выполняется} few{{count} выполняются} many{{count} выполняются} other{{count} выполняется}}",
+  "@agentSummaryRunning": {
+    "description": "Сколько чатов выполняет ход.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentSummaryWaiting": "{count, plural, one{{count} ждёт вас} few{{count} ждут вас} many{{count} ждут вас} other{{count} ждёт вас}}",
+  "@agentSummaryWaiting": {
+    "description": "Сколько чатов ждёт решения пользователя.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentSummaryQueued": "{count, plural, one{{count} сообщение в очереди} few{{count} сообщения в очереди} many{{count} сообщений в очереди} other{{count} сообщения в очереди}}",
+  "@agentSummaryQueued": {
+    "description": "Сколько сообщений лежит в очередях всех чатов.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentPhaseWaiting": "Ждёт вас",
+  "@agentPhaseWaiting": {
+    "description": "Статус чата, карточки которого ждут решения."
+  },
+  "agentPhaseRunning": "Выполняется",
+  "@agentPhaseRunning": {
+    "description": "Статус чата с идущим ходом."
+  },
+  "agentPhasePaused": "На паузе",
+  "@agentPhasePaused": {
+    "description": "Статус чата, приостановленного на границе шага."
+  },
+  "agentPhaseQueued": "В очереди",
+  "@agentPhaseQueued": {
+    "description": "Статус чата, у которого есть только очередь."
+  },
+  "agentPauseRequested": "Пауза на следующем шаге…",
+  "@agentPauseRequested": {
+    "description": "Статус чата, где пауза запрошена и ждёт границы шага."
+  },
+  "agentToolNow": "Сейчас: {tool}",
+  "@agentToolNow": {
+    "description": "Текущий инструмент идущего хода.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "agentToolWaitingApproval": "{tool} ждёт подтверждения",
+  "@agentToolWaitingApproval": {
+    "description": "Текущий инструмент, остановленный карточкой подтверждения.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "agentToolWaitingUser": "{tool} ждёт ответа",
+  "@agentToolWaitingUser": {
+    "description": "Текущий инструмент, остановленный вопросом агента.",
+    "placeholders": {
+      "tool": {
+        "type": "String"
+      }
+    }
+  },
+  "agentPreparing": "Готовит следующий шаг",
+  "@agentPreparing": {
+    "description": "Показывается, пока ход идёт, но активного инструмента нет."
+  },
+  "agentQueueNext": "{count, plural, one{{count} сообщение в очереди} few{{count} сообщения в очереди} many{{count} сообщений в очереди} other{{count} сообщения в очереди}}",
+  "@agentQueueNext": {
+    "description": "Размер очереди одного чата.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentDecisions": "{count, plural, one{{count} решение} few{{count} решения} many{{count} решений} other{{count} решения}}",
+  "@agentDecisions": {
+    "description": "Сколько карточек ждёт пользователя в одном чате.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "agentContext": "{used} / {limit}",
+  "@agentContext": {
+    "description": "Заполнение контекста последнего запроса на пульте агента.",
+    "placeholders": {
+      "used": {
+        "type": "String"
+      },
+      "limit": {
+        "type": "String"
+      }
+    }
+  },
+  "agentCost": "{cost} за сегодня",
+  "@agentCost": {
+    "description": "Расход чата за сегодня.",
+    "placeholders": {
+      "cost": {
+        "type": "String"
+      }
+    }
+  },
+  "agentCostBudget": "{cost} из {budget} за сегодня",
+  "@agentCostBudget": {
+    "description": "Расход чата за сегодня с дневным лимитом.",
+    "placeholders": {
+      "cost": {
+        "type": "String"
+      },
+      "budget": {
+        "type": "String"
+      }
+    }
+  },
+  "agentShowDecisions": "Открыть входящие",
+  "@agentShowDecisions": {
+    "description": "Кнопка, открывающая входящие для решений по чату."
+  },
+  "agentStopFailed": "Не удалось остановить ход.",
+  "@agentStopFailed": {
+    "description": "Снекбар, когда остановка хода с пульта не удалась."
+  },
+  "agentPauseFailed": "Не удалось поставить ход на паузу.",
+  "@agentPauseFailed": {
+    "description": "Снекбар, когда пауза с пульта не удалась."
+  },
+  "agentResumeFailed": "Не удалось продолжить ход.",
+  "@agentResumeFailed": {
+    "description": "Снекбар, когда продолжение хода с пульта не удалось."
+  },
   "inboxTitle": "Входящие",
   "@inboxTitle": {
     "description": "Заголовок входящих с подтверждениями, вопросами, упавшими ходами и непрочитанным."

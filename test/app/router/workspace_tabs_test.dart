@@ -11,6 +11,7 @@ void main() {
     expect(routes, hasLength(WorkspaceTab.values.length));
     expect(routes[WorkspaceTab.chats.index], isA<ChatsTabRoute>());
     expect(routes[WorkspaceTab.inbox.index], isA<InboxRoute>());
+    expect(routes[WorkspaceTab.agent.index], isA<AgentRoute>());
     expect(routes[WorkspaceTab.projects.index], isA<ProjectsTabRoute>());
     expect(routes[WorkspaceTab.hosts.index], isA<HostsRoute>());
     expect(routes[WorkspaceTab.settings.index], isA<SettingsRoute>());

@@ -32,6 +32,7 @@ class AppRouter extends RootStackRouter {
           ],
         ),
         AutoRoute(page: InboxRoute.page, path: 'inbox'),
+        AutoRoute(page: AgentRoute.page, path: 'agent'),
         AutoRoute(
           page: ProjectsTabRoute.page,
           path: 'projects',

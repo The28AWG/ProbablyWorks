@@ -146,6 +146,8 @@ PUT    /api/v1/attention/pause             {"until": "2026-11-28T08:00:00Z", "re
 DELETE /api/v1/attention/pause             включить уведомления раньше срока
 DELETE /api/v1/attention/{chatId}    убрать проблемное завершение хода
 
+GET    /api/v1/agent/overview        пульт: активные ходы, очередь, решения и расход
+
 GET    /api/v1/chats/{id}/messages
 POST   /api/v1/chats/{id}/messages   {"text": "...", "sendNow": false, "kind": "steer|queue", "clientMessageId": "..."}
 GET    /api/v1/chats/{id}/runs
@@ -777,6 +779,22 @@ snooze_in_past`, неизвестный чат — `404 chat_not_found`. По н
 демонов: клиент просто не показывает карточку, если получил `501
 not_supported`.
 
+`GET /agent/overview` возвращает пульт агента: `revision` и `items`. У каждого
+чата есть `chatId`, `hostId`, `projectId`, `title`, `model`, `running`,
+`paused`, `pauseRequested`, `queue`, `pendingApprovals`,
+`pendingQuestions`, `pendingEditFileChanges`, `activeTool`, `promptTokens`,
+`completionTokens`, `contextLength`, `dailyCostUsd`, `dailyBudgetUsd` и
+`updatedAt`. В снимок попадают только чаты, у которых есть идущий или
+приостановленный ход, очередь, ожидающая карточка или активный запуск
+инструмента; обычный непрочитанный чат остаётся в списке чатов и во
+«Входящих». `activeTool` содержит `runId`, `name`, `status`, `command`,
+`argsPreview` и `startedAt`. Текст элементов очереди обрезан: пульт показывает,
+что ждёт хода, а полный текст и вложения открываются в чате. `revision`
+монотонна, поэтому запоздавший ответ HTTP не возвращает уже снятый ход.
+Изменения приходят SSE-событием `agentOverviewChanged` с тем же телом. Снимок
+не журналируется для повтора: после переподключения клиент перечитывает
+`GET /agent/overview`, а не собирает промежуточные состояния.
+
 SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, `textDelta`,
 `undoChanged`,
 `reasoningDelta`, `turnSnapshot`, `runChanged`, `runClaimChanged`,
@@ -786,7 +804,8 @@ SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, 
 `approvalResolved`, `approvalDraftChanged`, `question`,
 `questionResolved`, `questionDraftChanged`, `editFileChanges`,
 `editFileChangesResolved`,
-`chatStatusChanged`, `clientSessionsChanged`, `handoffRequested`,
+`agentOverviewChanged`, `chatStatusChanged`, `clientSessionsChanged`,
+`handoffRequested`,
 `handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
 `companionUploadReceived`, `companionGrantClosed`,
 `guestHandoffApproved`, `guestHandoffClosed`,

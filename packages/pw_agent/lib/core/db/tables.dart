@@ -507,6 +507,7 @@ class Messages extends Table {
 }
 
 @DataClassName('ToolRunRow')
+@TableIndex(name: 'tool_runs_status', columns: {#status})
 class ToolRuns extends Table {
   TextColumn get id => text()();
   TextColumn get chatId =>

@@ -65,6 +65,9 @@ abstract final class AppLayout {
   /// Страницы настроек и хостов.
   static const double pageMaxWidth = 720;
 
+  /// Пульт агента: таблица строк шире обычной страницы, но не на весь монитор.
+  static const double tableMaxWidth = 1100;
+
   /// Ширина боковой панели по умолчанию: навигация и список чатов.
   static const double sidebarWidth = 280;
 

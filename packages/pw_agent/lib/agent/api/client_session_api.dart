@@ -306,6 +306,7 @@ abstract interface class ClientSessionApi {
 enum ClientWorkspaceArea {
   chats,
   inbox,
+  agent,
   projects,
   hosts,
   settings;

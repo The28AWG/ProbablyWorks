@@ -20,6 +20,7 @@ class WorkspaceSidebar extends StatelessWidget {
     required this.onNewChat,
     required this.onOpenTab,
     this.inboxCount = 0,
+    this.runningCount = 0,
     this.onOpenInbox,
     super.key,
   });
@@ -44,6 +45,9 @@ class WorkspaceSidebar extends StatelessWidget {
 
   /// Сколько решений ждёт пользователя. Ноль скрывает бейдж.
   final int inboxCount;
+
+  /// Сколько чатов выполняет ход. Ноль скрывает бейдж пульта.
+  final int runningCount;
 
   /// Открыть входящие. Null скрывает пункт: так панель можно
   /// использовать в изолированной тестовой раскладке без экрана входящих.
@@ -104,6 +108,19 @@ class WorkspaceSidebar extends StatelessWidget {
                 onTap: onOpenInbox!,
               ),
             ),
+          Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.sm,
+              vertical: AppSpacing.xs,
+            ),
+            child: _SidebarRow(
+              icon: Icons.radar_outlined,
+              label: l10n.navAgent,
+              badgeCount: runningCount,
+              selected: activeTab == WorkspaceTab.agent,
+              onTap: () => onOpenTab(WorkspaceTab.agent),
+            ),
+          ),
           Expanded(
             child: ChatListPanel(
               onOpen: onOpenChat,
@@ -161,6 +178,7 @@ class WorkspaceRail extends StatelessWidget {
     required this.onOpenTab,
     this.presence,
     this.inboxCount = 0,
+    this.runningCount = 0,
     this.onOpenInbox,
     super.key,
   });
@@ -183,6 +201,9 @@ class WorkspaceRail extends StatelessWidget {
 
   /// Сколько решений ждёт пользователя. Ноль скрывает бейдж.
   final int inboxCount;
+
+  /// Сколько чатов выполняет ход. Ноль скрывает бейдж пульта.
+  final int runningCount;
 
   /// Открыть входящие. Null скрывает иконку в изолированной раскладке.
   final VoidCallback? onOpenInbox;
@@ -219,6 +240,16 @@ class WorkspaceRail extends StatelessWidget {
                 isSelected: activeTab == WorkspaceTab.inbox,
                 onPressed: onOpenInbox,
               ),
+            IconButton(
+              tooltip: l10n.navAgent,
+              icon: Badge.count(
+                count: runningCount,
+                isLabelVisible: runningCount > 0,
+                child: const Icon(Icons.radar_outlined),
+              ),
+              isSelected: activeTab == WorkspaceTab.agent,
+              onPressed: () => onOpenTab(WorkspaceTab.agent),
+            ),
             ?presence,
             const Spacer(),
             IconButton(

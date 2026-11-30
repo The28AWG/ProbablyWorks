@@ -305,6 +305,7 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
       switch (WorkspaceTab.values[tabs.activeIndex]) {
         WorkspaceTab.chats => ClientWorkspaceArea.chats,
         WorkspaceTab.inbox => ClientWorkspaceArea.inbox,
+        WorkspaceTab.agent => ClientWorkspaceArea.agent,
         WorkspaceTab.projects => ClientWorkspaceArea.projects,
         WorkspaceTab.hosts => ClientWorkspaceArea.hosts,
         WorkspaceTab.settings => ClientWorkspaceArea.settings,

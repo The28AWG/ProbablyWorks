@@ -22,6 +22,7 @@ String _areaLabel(AppLocalizations l10n, ClientWorkspaceArea area) =>
     switch (area) {
       ClientWorkspaceArea.chats => l10n.workspaceChatsTitle,
       ClientWorkspaceArea.inbox => l10n.navInbox,
+      ClientWorkspaceArea.agent => l10n.navAgent,
       ClientWorkspaceArea.projects => l10n.navProjects,
       ClientWorkspaceArea.hosts => l10n.navHosts,
       ClientWorkspaceArea.settings => l10n.navSettings,

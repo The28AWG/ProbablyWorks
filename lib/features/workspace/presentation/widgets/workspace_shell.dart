@@ -437,6 +437,9 @@ class _RailSlot extends StatelessWidget {
     inboxCount: context.select<ChatListCubit, int>(
       (cubit) => cubit.state.actionableCount,
     ),
+    runningCount: context.select<ChatListCubit, int>(
+      (cubit) => cubit.state.runningIds.length,
+    ),
     presence: WorkspacePresenceRail(selectedChatId: selectedChatId),
   );
 }
@@ -466,6 +469,9 @@ class _ShellSidebar extends StatelessWidget {
     onOpenInbox: () => _openInbox(context),
     inboxCount: context.select<ChatListCubit, int>(
       (cubit) => cubit.state.actionableCount,
+    ),
+    runningCount: context.select<ChatListCubit, int>(
+      (cubit) => cubit.state.runningIds.length,
     ),
   );
 
