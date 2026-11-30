@@ -114,6 +114,7 @@ POST   /api/v1/chats                 {"hostId": "local"}
 GET    /api/v1/chats/{id}
 PUT    /api/v1/chats/{id}
 PATCH  /api/v1/chats/{id}            точечные метаданные и expectedRevision
+DELETE /api/v1/chats/{id}            удалить чат и его субагентов
 GET    /api/v1/chats/{id}/host-handoff?targetHostId=...  проверка переноса
 POST   /api/v1/chats/{id}/host-handoff {"targetHostId":"...","targetWorkspace":"..."}
 
@@ -132,6 +133,10 @@ PUT    /api/v1/chats/{id}/draft            {"text": "...", "attachments": [...],
 PUT    /api/v1/chats/{id}/message-edits    {"edits": {...}, "revision": 1}
 PUT    /api/v1/chats/{id}/read             {"seq": 42, "expectedRevision": 3}
 GET    /api/v1/chats/{id}/session    очередь, ревизия, turnSnapshot и пауза
+GET    /api/v1/chats/{id}/usage      расход по чату
+PUT    /api/v1/chats/{id}/budget     дневной лимит чата
+GET    /api/v1/chats/{id}/project    проект чата
+GET    /api/v1/chats/{id}/scheduled-tasks  сколько задач ещё не сработало
 PATCH  /api/v1/chats/{id}/queue/{itemId}   {"expectedRevision": 3, "position": 0}
 DELETE /api/v1/chats/{id}/queue/{itemId}?expectedRevision=3&undoable=false
        (undoable=false — правка: элемент вернётся в поле ввода, а не в журнал undo)
@@ -222,6 +227,18 @@ POST   /api/v1/models/remember                {"ids": ["..."]}
 GET    /api/v1/models/runtime
 POST   /api/v1/models/runtime/load            {"model": "llamacpp:..."}
 POST   /api/v1/models/runtime/unload          {"model": "llamacpp:..."}
+GET    /api/v1/models/files
+POST   /api/v1/models/files/install
+POST   /api/v1/models/files/import            {"path": "..."}
+POST   /api/v1/models/files/cancel            {"id": "..."}
+POST   /api/v1/models/files/clear
+PUT    /api/v1/models/files/auto-unload       {"minutes": 30}
+PATCH  /api/v1/models/files/{id}
+DELETE /api/v1/models/files/{id}
+
+GET    /api/v1/data/usage
+POST   /api/v1/data/history/clear             {"olderThanDays": 30}
+POST   /api/v1/data/settings/reset
 
 GET    /api/v1/security/audit
 GET    /api/v1/plugins
@@ -245,12 +262,14 @@ GET    /api/v1/mcp/export
 
 GET    /api/v1/projects
 GET    /api/v1/projects/counts
+GET    /api/v1/projects/lookup?hostId=...&workspace=...
+GET    /api/v1/projects/{id}/mentions?q=...
 PUT    /api/v1/projects/{id}
+PATCH  /api/v1/projects/{id}
 DELETE /api/v1/projects/{id}
 GET    /api/v1/projects/{id}/chats
-GET    /api/v1/projects/{id}/facts
-POST   /api/v1/projects/{id}/facts
-DELETE /api/v1/projects/{id}/facts/{factId}
+GET    /api/v1/projects/{id}/memory
+POST   /api/v1/projects/{id}/memory            {"instruction": "..."}
 GET    /api/v1/projects/{id}/skills
 PUT    /api/v1/projects/{id}/skills/{name}
 POST   /api/v1/projects/{id}/trust
@@ -830,7 +849,8 @@ SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, 
 `handoffAccepted`, `handoffDeclined`, `handoffCancelled`, `handoffEnded`,
 `companionUploadReceived`, `companionGrantClosed`,
 `guestHandoffApproved`, `guestHandoffClosed`,
-`attentionDue`, `notificationDigestDue`, `modelRuntime`. `reset` — служебное
+`attentionDue`, `notificationDigestDue`, `modelRuntime`, `localModels`.
+`reset` — служебное
 событие без `id:`, сообщающее, что продолжение журнала невозможно.
 `modelRuntime` —
 глобальное состояние загрузки моделей, не привязанное к чату; оно приходит и в
