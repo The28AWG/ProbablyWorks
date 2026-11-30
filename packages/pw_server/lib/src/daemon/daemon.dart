@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/plugins/plugin_registry.dart';
 import 'package:pw_agent/agent/project/project_lifecycle.dart';
@@ -179,6 +180,9 @@ Future<int> runDaemon(List<String> args) async {
     web: web,
     allowedOrigins: options.allowedOrigins.toSet(),
     clientSessions: clientSessions,
+    // Тот же реестр, что видит инструмент `request_device` в агенте: запрос
+    // создаётся моделью, а доставляется и подтверждается через сервер.
+    deviceRequests: getIt<DeviceRequestService>(),
     clientDevices: getIt<ClientDeviceRepository>(),
     devicePush: getIt<DevicePushRepository>(),
     devicePushApi: getIt<DevicePushApi>(),
@@ -240,6 +244,10 @@ Future<int> runDaemon(List<String> args) async {
   }
   scheduler.stop();
   await server.stop();
+  // Сервер не владеет реестром запросов: его создаёт DI для встроенного
+  // агента. Останавливаем таймер явно, иначе periodic timer не даст процессу
+  // завершиться после первого запроса к устройству.
+  getIt<DeviceRequestService>().dispose();
   // Освобождаем нативные модели до закрытия БД и выхода процесса.
   if (getIt.isRegistered<LocalModelsService>()) {
     await getIt<LocalModelsService>().shutdown();

@@ -10,6 +10,7 @@ import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.
 import 'package:probably_works/features/inbox/presentation/widgets/attention_digest_host.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
+import 'package:probably_works/features/workspace/presentation/widgets/device_request_banner.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/follow_host.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/handoff_request_banner.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/sidebar_resize_handle.dart';
@@ -320,6 +321,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                           children: [
                             const AttentionDigestHost(),
                             const HandoffRequestHost(),
+                            const DeviceRequestHost(),
                             const FollowHost(),
                             if (activeTab == WorkspaceTab.chats)
                               const WorkspaceChatsBar(),

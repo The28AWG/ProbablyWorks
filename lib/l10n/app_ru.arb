@@ -1284,6 +1284,56 @@
   "@chatHandoffDeclineFailed": {
     "description": "Ошибка отказа от переноса, например если запрос уже истёк."
   },
+  "deviceRequestOpenDiff": "Агент просит открыть diff",
+  "@deviceRequestOpenDiff": {
+    "description": "Заголовок запроса агента открыть diff, если своего заголовка нет."
+  },
+  "deviceRequestOpenFile": "Агент просит открыть файл",
+  "@deviceRequestOpenFile": {
+    "description": "Заголовок запроса агента открыть файл, если своего заголовка нет."
+  },
+  "deviceRequestScreenshot": "Агент просит снимок экрана",
+  "@deviceRequestScreenshot": {
+    "description": "Заголовок запроса агента сделать снимок, если своего заголовка нет."
+  },
+  "deviceRequestConfirm": "Агент просит подтвердить действие",
+  "@deviceRequestConfirm": {
+    "description": "Заголовок запроса агента подтвердить действие, если своего заголовка нет."
+  },
+  "deviceRequestOpenTerminal": "Агент просит открыть терминал",
+  "@deviceRequestOpenTerminal": {
+    "description": "Заголовок запроса агента открыть терминал, если своего заголовка нет."
+  },
+  "deviceRequestMessage": "Запрос для устройства «{device}». Решение принимается здесь.",
+  "@deviceRequestMessage": {
+    "description": "Текст под карточкой запроса агента к устройству.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      }
+    }
+  },
+  "deviceRequestTrustedNote": "Опасное действие: нужно устройство с правом подтверждать опасные действия.",
+  "@deviceRequestTrustedNote": {
+    "description": "Предупреждение под опасным запросом агента к устройству."
+  },
+  "deviceRequestAccept": "Подтвердить",
+  "@deviceRequestAccept": {
+    "description": "Подтвердить запрос агента на этом устройстве."
+  },
+  "deviceRequestDecline": "Отклонить",
+  "@deviceRequestDecline": {
+    "description": "Отклонить запрос агента на этом устройстве."
+  },
+  "deviceRequestAcceptFailed": "Не удалось подтвердить запрос",
+  "@deviceRequestAcceptFailed": {
+    "description": "Ошибка подтверждения запроса, например если он уже истёк."
+  },
+  "deviceRequestDeclineFailed": "Не удалось отклонить запрос",
+  "@deviceRequestDeclineFailed": {
+    "description": "Ошибка отказа от запроса, например если он уже истёк."
+  },
   "workspaceHandoffRequestTitle": "Рабочая область с другого устройства?",
   "@workspaceHandoffRequestTitle": {
     "description": "Заголовок баннера, который предлагает восстановить рабочую область целиком."

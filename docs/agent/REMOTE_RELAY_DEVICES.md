@@ -344,7 +344,7 @@ NotificationDelivery {
 
 | Идея | Что даёт relay | На агенте | На клиенте |
 |---|---|---|---|
-| E1. Запрос к устройству | Wake/транспорт | `deviceRequest`, capability | Карточка «открой diff» |
+| E1. Запрос к устройству | Адресная доставка события | Реализовано: `deviceRequest`, capability, trusted + approval policy | Реализовано: карточка «открой diff» и решение пользователя |
 | E2. Context deposit | Транспорт/direct | Приём контекста в draft | Share/upload |
 | E3. Голосовой пульт | Signaling/direct | Команды, approval | WebRTC/voice |
 | E4. Durable turn | Транспорт | Чекпоинт хода | Восстановление |

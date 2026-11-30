@@ -3888,6 +3888,69 @@ void main() {
       expect(jsonDecode(body), containsPair('instanceId', instanceId));
     });
 
+    test(
+      'a destructive request is rejected for a trusted safe-policy device',
+      () async {
+        const headers = {
+          'x-client-id': 'policy-install',
+          'x-client-app': 'ProbablyWorks',
+          'x-client-package': 'probably_works',
+          'x-client-version': '1.0.0',
+          'x-client-build': '1',
+          'x-client-platform': 'linux',
+        };
+        final (handshakeStatus, handshakeBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: headers,
+          body: {
+            'protocol': 1,
+            'capabilities': {'approvalActions': true, 'diffView': true},
+          },
+        );
+        expect(handshakeStatus, HttpStatus.ok);
+        final handshake = jsonDecode(handshakeBody) as Map;
+        final policySession = handshake['sessionId'] as String;
+        // В реестре и адресации используется clientId, а не deviceId сессии.
+        final policyDevice = 'policy-install';
+
+        // Сопряжение по коду даёт trusted + политику safe: устройство видит
+        // карточки, но не должно подтверждать опасный шаг.
+        await _pairSelf(
+          client,
+          sessionBase,
+          token: _token,
+          session: policySession,
+          deviceHeaders: headers,
+        );
+        expect(deviceStore.devices[policyDevice]?.trusted, isTrue);
+        expect(
+          deviceStore.devices[policyDevice]?.approvalPolicy,
+          DeviceApprovalPolicy.safe,
+        );
+
+        final (status, body) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/device-requests',
+          token: _token,
+          session: policySession,
+          body: {'action': 'confirm', 'deviceId': policyDevice},
+        );
+
+        expect(status, HttpStatus.forbidden);
+        expect(body, contains('device_destructive_forbidden'));
+        expect(
+          sessionServer.deviceRequests.pendingForDevice(policyDevice),
+          isEmpty,
+        );
+      },
+    );
+
     test('actions carry the device origin from the request session', () async {
       // Безопасная запись требует политики не ниже safe: самопарение даёт её.
       await _pairSelf(

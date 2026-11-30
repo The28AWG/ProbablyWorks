@@ -38,6 +38,7 @@ import 'agent/api/security_audit_api.dart' as _i796;
 import 'agent/cleanup/chat_deletion_service.dart' as _i1027;
 import 'agent/context/context_builder.dart' as _i654;
 import 'agent/context/context_compactor.dart' as _i894;
+import 'agent/devices/device_request_service.dart' as _i819;
 import 'agent/exec/active_exec_registry.dart' as _i1048;
 import 'agent/exec/command_executor.dart' as _i993;
 import 'agent/exec/exec_log_store.dart' as _i473;
@@ -122,6 +123,9 @@ extension GetItInjectableX on _i174.GetIt {
     gh.singleton<_i589.InteractionBroker>(() => _i589.InteractionBroker());
     gh.singleton<_i206.DomainChangeBus>(() => _i206.DomainChangeBus());
     gh.lazySingleton<_i654.ContextBuilder>(() => _i654.ContextBuilder());
+    gh.lazySingleton<_i819.DeviceRequestService>(
+      () => _i819.DeviceRequestService(),
+    );
     gh.lazySingleton<_i423.WorkspaceCopier>(
       () => agentCoreModule.workspaceCopier(),
     );
@@ -425,6 +429,7 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i518.ProjectRepository>(),
         gh<_i214.TurnChangesetService>(),
         gh<_i453.ScheduledTaskRepository>(),
+        gh<_i819.DeviceRequestService>(),
       ),
     );
     gh.lazySingleton<_i298.PluginService>(

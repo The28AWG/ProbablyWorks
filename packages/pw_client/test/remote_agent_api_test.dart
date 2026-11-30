@@ -14,6 +14,7 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/device_request_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart' as guest_api;
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
@@ -31,6 +32,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/domain/device_request.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -3705,6 +3707,109 @@ void main() {
     expect((await updated).revision, 1);
   });
 
+  test(
+    'a server restart does not freeze the device request snapshot',
+    () async {
+      var instance = 'instance-1';
+      var revision = 5;
+      var sessionId = 's1';
+      var pending = <Map<String, Object?>>[
+        {
+          'requestId': 'r1',
+          'action': 'openDiff',
+          'targetCapability': 'diffView',
+          'deviceId': 'device-1',
+          'deviceName': 'Work Mac',
+          'chatId': 'c1',
+          'title': '',
+          'payload': {'path': 'lib/main.dart'},
+          'destructive': false,
+          'status': 'pending',
+          'createdAt': '2026-12-01T12:00:00.000Z',
+          'expiresAt': '2026-12-01T12:02:00.000Z',
+        },
+      ];
+      final expiresAt = DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 1))
+          .toIso8601String();
+
+      final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      httpServer.listen((request) async {
+        await request.drain<void>();
+        final response = request.response;
+        response.headers.contentType = ContentType.json;
+        switch (request.uri.path) {
+          case '/api/v1/client/handshake':
+            response.write(
+              jsonEncode({
+                'sessionId': sessionId,
+                'instanceId': instance,
+                'deviceId': 'device-1',
+                'protocol': 1,
+                'expiresAt': expiresAt,
+                'heartbeatIntervalMs': 60000,
+              }),
+            );
+          case '/api/v1/client/device-requests':
+            if (request.headers.value('x-client-session') != sessionId) {
+              response
+                ..statusCode = HttpStatus.badRequest
+                ..write(
+                  jsonEncode({
+                    'error': {
+                      'code': 'session_required',
+                      'message': 'session is required',
+                    },
+                    'requestId': 'test',
+                  }),
+                );
+            } else {
+              response.write(
+                jsonEncode({
+                  'revision': revision,
+                  'supportsDeviceRequests': true,
+                  'pending': pending,
+                }),
+              );
+            }
+          case '/api/v1/health':
+            response.write(
+              jsonEncode({'ok': true, 'version': '1', 'instanceId': instance}),
+            );
+          default:
+            response.statusCode = HttpStatus.notFound;
+        }
+        await response.close();
+      });
+      addTearDown(() => httpServer.close(force: true));
+
+      final api = RemoteAgentApi(
+        baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+        token: _token,
+      );
+      addTearDown(api.dispose);
+
+      final before = await api.refreshDeviceRequests();
+      expect(before.revision, 5);
+      expect(before.pending.single.id, 'r1');
+      expect(api.supportsDeviceRequests, isTrue);
+
+      // Перезапуск сервера: новый экземпляр начинает ревизию заново, запросов
+      // в памяти нового сервера нет. Старый pending не должен всплыть.
+      instance = 'instance-2';
+      revision = 0;
+      sessionId = 's2';
+      pending = [];
+      expect(await api.checkConnection(), isTrue);
+      expect(api.instanceId, 'instance-2');
+
+      final after = await api.refreshDeviceRequests();
+      expect(after.revision, 0);
+      expect(after.pending, isEmpty);
+    },
+  );
+
   test('dispose keeps a session stored by another instance', () async {
     final store = MemoryClientSessionStore();
     final releaseDelete = Completer<void>();
@@ -3757,6 +3862,44 @@ void main() {
     await disposal;
 
     expect(store.read('profile-1'), 's2');
+  });
+
+  test('receives and accepts an addressed device request', () async {
+    final capable = RemoteAgentApi(
+      baseUri: remote.baseUri,
+      token: _token,
+      capabilities: DeviceCapabilities.desktop,
+    );
+    addTearDown(capable.dispose);
+    await capable.startEvents();
+    await capable.eventsReady.timeout(const Duration(seconds: 2));
+    final sessions = await capable.refreshClientSessions();
+    final current = sessions.firstWhere((session) => session.current);
+    final requested = Completer<DeviceRequested>();
+    final sub = capable.deviceRequestEvents.listen((event) {
+      if (event is DeviceRequested && !requested.isCompleted) {
+        requested.complete(event);
+      }
+    });
+    addTearDown(sub.cancel);
+    final start = server.deviceRequests.request(
+      action: DeviceRequestAction.openDiff,
+      deviceKey: current.deviceKey,
+      title: 'Open the diff',
+    );
+
+    final event = await requested.future.timeout(const Duration(seconds: 2));
+    expect(event.request.id, start.request.id);
+    expect(event.request.action, DeviceRequestAction.openDiff);
+
+    await capable.acceptDeviceRequest(
+      start.request.id,
+      result: const {'opened': true},
+    );
+    final outcome = await start.outcome;
+    expect(outcome.accepted, isTrue);
+    expect(outcome.result, {'opened': true});
+    expect(capable.supportsDeviceRequests, isTrue);
   });
 }
 

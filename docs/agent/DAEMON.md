@@ -73,6 +73,10 @@ POST   /api/v1/client/handoff      попросить другой экран п
 POST   /api/v1/client/handoff/{id}/accept  подтвердить перенос
 POST   /api/v1/client/handoff/{id}/decline отклонить перенос
 DELETE /api/v1/client/handoff/{id} отменить запрос или передачу
+GET    /api/v1/client/device-requests  снимок запросов агента этому устройству
+POST   /api/v1/client/device-requests  создать адресный запрос агента к устройству
+POST   /api/v1/client/device-requests/{id}/accept  подтвердить запрос на устройстве
+POST   /api/v1/client/device-requests/{id}/decline отклонить запрос на устройстве
 GET    /api/v1/client/devices        реестр устройств: имя и последняя активность
 PATCH  /api/v1/client/devices/{id}   переименовать устройство
 PUT    /api/v1/client/devices/{id}/approval-policy  политика подтверждений устройства
@@ -335,11 +339,13 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities` и
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
 `supportsFollow`, `supportsMonitor`, `supportsSideChats`,
 `supportsHostHandoff`, `supportsSseReplay`, `supportsUndo`,
-`supportsRunControl`, `supportsCapabilitiesUpdate`: клиент показывает передачу
+`supportsRunControl`, `supportsCapabilitiesUpdate`, `supportsDeviceRequests`:
+клиент показывает передачу
 чата, перенос рабочей
 области, режим слежения, доску состояния, боковые ветки, перенос на другой
-`Host`, продолжение SSE с пропущенных событий, отмену действий или живой
-терминал запуска с lease, только если сервер их подтвердил. Дальше клиент
+`Host`, продолжение SSE с пропущенных событий, отмену действий, живой
+терминал запуска с lease или адресные запросы к устройству, только если сервер
+их подтвердил. Дальше клиент
 передаёт `X-Client-Session: <sessionId>` на всех запросах, включая SSE.
 
 `mode` — необязательный режим представления: `interactive` (по умолчанию)
@@ -581,6 +587,36 @@ device_store_unavailable`; это не отзыв ключа, и клиент с
   `sessionId` наружу не отдаются, только fingerprint. Handoff не останавливает
   ход агента: целевой экран догоняет `turnSnapshot`, как при обычном открытии
   чата.
+- Запрос агента к устройству. `POST /client/device-requests` с `{"action":
+  "openDiff", "deviceId": "…", "chatId": "…", "title": "…", "payload": {...},
+  "requestId": "…", "expiresInMs": 120000}` создаёт адресный запрос.
+  Действия закрыты: `openDiff`/`openFile` требуют `diffView`, `screenshot` —
+  `camera`, `confirm` — `approvalActions`, `openTerminal` — `terminal`;
+  `confirm` и `openTerminal` destructive и уходят только устройству, чья
+  сохранённая политика подтверждений разрешает destructive. Без `deviceId`
+  сервер выбирает живое устройство с нужной возможностью, предпочитая основное
+  и текущее внимание. Повтор с тем же `requestId` (или тем же адресатом,
+  действием, чатом и payload) возвращает первый запрос. Ответ — `202` с
+  `request.revision`, `requestId`, `action`, `targetCapability`, `deviceId`,
+  `payload`, `origin`, `expiresAt` и `status`.
+  Устройство получает адресное SSE `deviceRequested`; снимок
+  `GET /client/device-requests` возвращает только его ожидающие запросы и
+  `supportsDeviceRequests: true`. Подтверждение `POST
+  /client/device-requests/{id}/accept` с `{"result": {...}}` и отказ `POST
+  …/decline` с `{"reason": "…"}` возвращают итог; `deviceRequestResolved`
+  приходит тому же устройству. Отказ доступен с любого экрана устройства,
+  подтверждение — только с экрана, который объявил возможность, а destructive
+  ещё и с доверенного. Чужая установка получает `403
+  device_request_wrong_device`, неизвестная возможность — `409
+  device_capability_not_supported`, офлайн — `409 device_offline`, нет
+  подходящего устройства — `409 no_capable_device`, destructive без доверия
+  — `403 device_not_trusted`, destructive при политике `safe` —
+  `403 device_destructive_forbidden`. Запрос живёт две минуты, снимается при
+  удалении чата и исчезновении последнего экрана устройства, а срок и отмена
+  завершают ожидание агента. Встроенные инструменты `device_list` и
+  `request_device` вызывают тот же сервис и ждут решения. `accepted` в
+  инструменте означает решение пользователя, а не доказательство, что клиент
+  открыл diff или сделал снимок.
 - Гостевой доступ по QR. `POST /client/handoff/guest` с `{"chatId": "…",
   "scope": "read"|"approve"}` открывает ссылку на один чат для экрана без
   `clientId` и без клиентской сессии. Ответ содержит `secret`, `path: "/handoff"`

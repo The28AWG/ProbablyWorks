@@ -133,5 +133,80 @@ abstract final class SelfToolCatalog {
         'required': ['key', 'value'],
       },
     ),
+    LlmToolSpec(
+      name: ToolNames.deviceList,
+      description:
+          'List live ProbablyWorks screens and devices: id, name, trust, '
+          'whether the device may approve destructive actions, and the '
+          'capabilities each device declared. Use it before request_device when '
+          'the user names a device or asks what this device can show.',
+      parameters: {'type': 'object', 'properties': <String, dynamic>{}},
+    ),
+    LlmToolSpec(
+      name: ToolNames.requestDevice,
+      description:
+          'Ask a specific device to do something through the user. This is a '
+          'proposal, not a remote command: the device shows a card, and the user '
+          'confirms or declines. The tool waits for that decision and returns it. '
+          'accepted means the user approved the request on that device; it does '
+          'not prove the client opened the file, took the screenshot or ran the '
+          'action. Use it to show a diff on the desktop, ask for a screenshot, '
+          'or ask a trusted device to confirm an action. '
+          'Destructive actions (confirm, openTerminal) go only to a device whose '
+          'approval policy allows destructive confirmations.',
+      parameters: {
+        'type': 'object',
+        'properties': {
+          'action': {
+            'type': 'string',
+            'enum': [
+              'openDiff',
+              'openFile',
+              'screenshot',
+              'confirm',
+              'openTerminal',
+            ],
+          },
+          'device': {
+            'type': 'string',
+            'description':
+                'Optional device id or a part of its name from device_list. '
+                'Omit to let the server choose a capable device.',
+          },
+          'chatId': {
+            'type': 'string',
+            'description':
+                'Chat the request belongs to. Defaults to the current chat.',
+          },
+          'title': {
+            'type': 'string',
+            'description': 'Short card heading, in the user language.',
+          },
+          'path': {
+            'type': 'string',
+            'description': 'Optional file path for openDiff or openFile.',
+          },
+          'url': {
+            'type': 'string',
+            'description': 'Optional URL the device should show.',
+          },
+          'summary': {
+            'type': 'string',
+            'description': 'Optional one-line explanation shown on the device.',
+          },
+          'diff': {
+            'type': 'string',
+            'description':
+                'Optional unified diff for openDiff. The device shows it in '
+                'the card; keep it small (the payload limit is 4096 chars).',
+          },
+          'expiresInSeconds': {
+            'type': 'integer',
+            'description': 'How long to wait for the answer (5..600 seconds).',
+          },
+        },
+        'required': ['action'],
+      },
+    ),
   ];
 }

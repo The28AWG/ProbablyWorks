@@ -6,7 +6,11 @@ import 'dart:typed_data';
 
 import 'package:characters/characters.dart';
 import 'package:injectable/injectable.dart';
+import 'package:pw_agent/agent/devices/device_request_service.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_agent/agent/domain/device_request.dart';
 import 'package:pw_agent/agent/exec/command_executor.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/policy/policy_engine.dart';
@@ -51,6 +55,7 @@ part 'tool_executor_read.dart';
 part 'tool_executor_host.dart';
 part 'tool_executor_run.dart';
 part 'tool_executor_self.dart';
+part 'tool_executor_device.dart';
 part 'tool_executor_exec.dart';
 part 'tool_executor_helpers.dart';
 
@@ -105,6 +110,7 @@ class ToolExecutor {
     this._projects,
     this._changesets,
     this._scheduledTasks,
+    this._deviceRequests,
   ) : _registry = ToolRegistry() {
     assert(() {
       final declared = {
@@ -134,6 +140,7 @@ class ToolExecutor {
   final ProjectRepository _projects;
   final TurnChangesetService _changesets;
   final ScheduledTaskRepository _scheduledTasks;
+  final DeviceRequestService _deviceRequests;
   final ToolRegistry _registry;
 
   /// Инструменты состояния вынесены из исполнителя: policy, подтверждения и
@@ -197,6 +204,8 @@ class ToolExecutor {
     ToolNames.hostDiagnose: _selfTool,
     ToolNames.settingsRead: _selfTool,
     ToolNames.settingsUpdate: _selfTool,
+    ToolNames.deviceList: _deviceList,
+    ToolNames.requestDevice: _requestDevice,
   };
 
   /// Продолжение после карточки. Для остальных имён подтверждённого
@@ -248,6 +257,8 @@ class ToolExecutor {
     ToolNames.hostDiagnose,
     ToolNames.settingsRead,
     ToolNames.settingsUpdate,
+    ToolNames.deviceList,
+    ToolNames.requestDevice,
   };
 
   /// Подключает внешний источник инструментов. Дубликаты имён запрещены.

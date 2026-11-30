@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_api/plugin_api.dart';
 import 'package:probably_works/test_support/pipe_pty_launcher.dart';
+import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/exec/active_exec_registry.dart';
 import 'package:pw_agent/agent/exec/command_executor.dart';
@@ -224,6 +225,7 @@ void main() {
       ProjectRepository(db),
       turnChangesets,
       ScheduledTaskRepository(db),
+      DeviceRequestService(),
     );
 
     final now = DateTime.now();

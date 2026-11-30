@@ -17,6 +17,7 @@ import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
+import 'package:pw_agent/agent/api/device_request_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
@@ -94,6 +95,7 @@ class RemoteAgentApi
         ClientSessionApi,
         ClientDevicesApi,
         ClientHandoffApi,
+        ClientDeviceRequestsApi,
         HostHandoffApi,
         CompanionUploadApi,
         GuestHandoffApi,
@@ -639,6 +641,18 @@ class RemoteAgentApi
 
   final _handoffChanges = StreamController<ClientHandoffEvent>.broadcast();
 
+  /// Последний снимок запросов агента к этому устройству.
+  ///
+  /// Хранится, чтобы после переподключения или открытия оболочки карточка не
+  /// зависела от того, успело ли прийти событие.
+  DeviceRequestSnapshot _deviceRequestSnapshot = const DeviceRequestSnapshot();
+
+  final _deviceRequestChanges =
+      StreamController<DeviceRequestEvent>.broadcast();
+
+  /// Поддерживает ли сервер адресные запросы к устройству.
+  var _supportsDeviceRequests = false;
+
   final _closedGrants = StreamController<CompanionGrantClosed>.broadcast();
 
   final _guestHandoffChanges = StreamController<GuestHandoffUpdate>.broadcast();
@@ -1177,6 +1191,9 @@ class RemoteAgentApi
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (json['supportsRunControl'] == true) _supportsRunControl = true;
+    if (json['supportsDeviceRequests'] == true) {
+      _supportsDeviceRequests = true;
+    }
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -1665,6 +1682,109 @@ class RemoteAgentApi
   static bool _isMissingHandoffRoute(AgentApiException error) =>
       error.code == 'not_supported' ||
       (error.status == 404 && error.code == 'not_found');
+
+  @override
+  bool get supportsDeviceRequests => _supportsDeviceRequests;
+
+  @override
+  Stream<DeviceRequestEvent> get deviceRequestEvents =>
+      _deviceRequestChanges.stream;
+
+  /// Читает снимок запросов этого устройства.
+  ///
+  /// Устаревший ответ не возвращается вызывающему: события и HTTP-ответы идут
+  /// вперемешку, и уже закрытый запрос не должен снова появиться карточкой.
+  @override
+  Future<DeviceRequestSnapshot> refreshDeviceRequests() async {
+    try {
+      final json = await _get('/client/device-requests');
+      _supportsDeviceRequests =
+          json['supportsDeviceRequests'] == true || _supportsDeviceRequests;
+      final revision = _int(json, 'revision');
+      final pending = <DeviceRequestView>[];
+      final raw = json['pending'];
+      if (raw is List) {
+        for (final item in raw) {
+          final request = DeviceRequestView.fromJson(item, revision: revision);
+          if (request == null) continue;
+          pending.add(request);
+        }
+      }
+      final snapshot = DeviceRequestSnapshot(
+        pending: pending,
+        revision: revision,
+      );
+      if (snapshot.revision >= _deviceRequestSnapshot.revision) {
+        _deviceRequestSnapshot = snapshot;
+      }
+      return _deviceRequestSnapshot;
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsDeviceRequests = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> acceptDeviceRequest(
+    String requestId, {
+    Map<String, Object?> result = const {},
+  }) async {
+    try {
+      await _send(
+        'POST',
+        '/client/device-requests/${Uri.encodeComponent(requestId)}/accept',
+        body: {'result': result},
+      );
+      _supportsDeviceRequests = true;
+      await _refreshDeviceRequestsQuietly();
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsDeviceRequests = false;
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> declineDeviceRequest(String requestId, {String? reason}) async {
+    try {
+      await _send(
+        'POST',
+        '/client/device-requests/${Uri.encodeComponent(requestId)}/decline',
+        body: {'reason': ?reason},
+      );
+      _supportsDeviceRequests = true;
+      await _refreshDeviceRequestsQuietly();
+    } on AgentApiException catch (error) {
+      if (_isMissingHandoffRoute(error)) _supportsDeviceRequests = false;
+      rethrow;
+    }
+  }
+
+  Future<void> _refreshDeviceRequestsQuietly() async {
+    try {
+      await refreshDeviceRequests();
+    } on Object {
+      // Следующее событие или переподключение повторит попытку.
+    }
+  }
+
+  /// Обновляет снимок по SSE и рассылает событие подписчикам.
+  void _applyDeviceRequestEvent(DeviceRequestEvent event) {
+    if (event.revision < _deviceRequestSnapshot.revision) return;
+    final pending = [..._deviceRequestSnapshot.pending];
+    switch (event) {
+      case DeviceRequested():
+        pending
+          ..removeWhere((item) => item.id == event.request.id)
+          ..add(event.request);
+      case DeviceRequestResolved():
+        pending.removeWhere((item) => item.id == event.request.id);
+    }
+    _deviceRequestSnapshot = DeviceRequestSnapshot(
+      pending: pending,
+      revision: event.revision,
+    );
+    if (!_deviceRequestChanges.isClosed) _deviceRequestChanges.add(event);
+  }
 
   @override
   Future<List<ClientDeviceView>> refreshClientDevices() async {
@@ -2207,6 +2327,9 @@ class RemoteAgentApi
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (json['supportsRunControl'] == true) _supportsRunControl = true;
+    if (json['supportsDeviceRequests'] == true) {
+      _supportsDeviceRequests = true;
+    }
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -2342,6 +2465,7 @@ class RemoteAgentApi
     await _trustChanges.close();
     await _pairingEvents.close();
     await _handoffChanges.close();
+    await _deviceRequestChanges.close();
     await _closedGrants.close();
     await _guestHandoffChanges.close();
     await _agentOverviewChanges.close();
@@ -3902,6 +4026,9 @@ class RemoteAgentApi
       _supportsApprovalPolicy = true;
     }
     if (map['supportsRunControl'] == true) _supportsRunControl = true;
+    if (map['supportsDeviceRequests'] == true) {
+      _supportsDeviceRequests = true;
+    }
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3989,6 +4116,11 @@ class RemoteAgentApi
     // `Last-Event-ID` с прежним числом означал бы чужое событие.
     _lastEventSeq = null;
     _handoffSnapshot = const ClientHandoffSnapshot();
+    // Запросы к устройству тоже живут в памяти сервера. Ревизия нового
+    // экземпляра начинается с нуля: без сброса старый pending-снимок
+    // возвращался бы из refresh, а новые события отбрасывались как устаревшие.
+    _deviceRequestSnapshot = const DeviceRequestSnapshot();
+    _supportsDeviceRequests = false;
     _clientDevices = const [];
     _applyTrustState(const DeviceTrustState());
     _notifyReconnect();
@@ -4655,6 +4787,28 @@ class RemoteAgentApi
               ),
             );
           }
+        }
+      case 'deviceRequested':
+        final request = DeviceRequestView.fromJson(
+          json,
+          revision: _int(json, 'revision'),
+        );
+        if (request != null) {
+          _supportsDeviceRequests = true;
+          _applyDeviceRequestEvent(
+            DeviceRequested(request, revision: request.revision),
+          );
+        }
+      case 'deviceRequestResolved':
+        final request = DeviceRequestView.fromJson(
+          json,
+          revision: _int(json, 'revision'),
+        );
+        if (request != null) {
+          _supportsDeviceRequests = true;
+          _applyDeviceRequestEvent(
+            DeviceRequestResolved(request, revision: request.revision),
+          );
         }
       case 'handoffRequested':
         _applyHandoffEvent(

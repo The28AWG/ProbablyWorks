@@ -47,6 +47,8 @@ abstract final class ToolNames {
   static const hostDiagnose = 'host_diagnose';
   static const settingsRead = 'settings_read';
   static const settingsUpdate = 'settings_update';
+  static const deviceList = 'device_list';
+  static const requestDevice = 'request_device';
 }
 
 /// Описания инструментов для модели. Пути — относительно workspace, если не абсолютные.

@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
+import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -244,6 +245,7 @@ void main() {
       ProjectRepository(db),
       turnChangesets,
       ScheduledTaskRepository(db),
+      DeviceRequestService(),
     );
     final compactor = ContextCompactor(chats, llm, builder);
     final mcp = McpService(

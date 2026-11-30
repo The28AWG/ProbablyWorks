@@ -1284,6 +1284,56 @@
   "@chatHandoffDeclineFailed": {
     "description": "Error when declining a chat handoff failed, for example because the request expired."
   },
+  "deviceRequestOpenDiff": "The agent asks to open a diff",
+  "@deviceRequestOpenDiff": {
+    "description": "Default heading of an agent device request for opening a diff."
+  },
+  "deviceRequestOpenFile": "The agent asks to open a file",
+  "@deviceRequestOpenFile": {
+    "description": "Default heading of an agent device request for opening a file."
+  },
+  "deviceRequestScreenshot": "The agent asks for a screenshot",
+  "@deviceRequestScreenshot": {
+    "description": "Default heading of an agent device request for taking a screenshot."
+  },
+  "deviceRequestConfirm": "The agent asks you to confirm",
+  "@deviceRequestConfirm": {
+    "description": "Default heading of an agent device request for confirming an action."
+  },
+  "deviceRequestOpenTerminal": "The agent asks to open a terminal",
+  "@deviceRequestOpenTerminal": {
+    "description": "Default heading of an agent device request for opening a terminal."
+  },
+  "deviceRequestMessage": "This request is for {device}. It waits for your decision here.",
+  "@deviceRequestMessage": {
+    "description": "Text under an agent device request card.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      }
+    }
+  },
+  "deviceRequestTrustedNote": "This action is destructive and requires a device allowed to approve it.",
+  "@deviceRequestTrustedNote": {
+    "description": "Warning under a destructive agent device request."
+  },
+  "deviceRequestAccept": "Confirm",
+  "@deviceRequestAccept": {
+    "description": "Accepts an agent device request on this device."
+  },
+  "deviceRequestDecline": "Decline",
+  "@deviceRequestDecline": {
+    "description": "Declines an agent device request on this device."
+  },
+  "deviceRequestAcceptFailed": "Could not confirm the request",
+  "@deviceRequestAcceptFailed": {
+    "description": "Error when confirming an agent device request failed, for example because it expired."
+  },
+  "deviceRequestDeclineFailed": "Could not decline the request",
+  "@deviceRequestDeclineFailed": {
+    "description": "Error when declining an agent device request failed, for example because it expired."
+  },
   "workspaceHandoffRequestTitle": "Workspace from another device?",
   "@workspaceHandoffRequestTitle": {
     "description": "Title of the banner that asks the target screen to restore a whole workspace."

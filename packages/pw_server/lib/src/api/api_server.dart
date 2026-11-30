@@ -28,6 +28,7 @@ import 'package:pw_agent/agent/api/run_terminal_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
+import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/agent_overview.dart';
@@ -37,6 +38,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/domain/device_request.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
@@ -103,6 +105,7 @@ final class ApiServer {
     ApiRateLimiter? rateLimiter,
     ClientSessionRegistry? clientSessions,
     ClientHandoffRegistry? handoffs,
+    DeviceRequestService? deviceRequests,
     CompanionUploadRegistry? companionUploads,
     CompanionUploadStore? companionUploadStore,
     GuestHandoffRegistry? guestHandoffs,
@@ -122,6 +125,8 @@ final class ApiServer {
        _rateLimiter = rateLimiter ?? ApiRateLimiter(),
        _clientSessions = clientSessions ?? ClientSessionRegistry(),
        _handoffs = handoffs ?? ClientHandoffRegistry(),
+       _deviceRequests = deviceRequests ?? DeviceRequestService(),
+       _ownsDeviceRequests = deviceRequests == null,
        _companionUploads = companionUploads ?? CompanionUploadRegistry(),
        _companionStore = companionUploadStore ?? MemoryCompanionUploadStore(),
        _guestHandoffs = guestHandoffs ?? GuestHandoffRegistry(),
@@ -159,6 +164,27 @@ final class ApiServer {
         );
       }
     };
+    // Запросы к устройствам ищут адресата по живым сессиям и реестру.
+    // Резолвер остаётся в сервере: сервис не должен знать про HTTP-слой.
+    _deviceRequests
+      ..resolveTarget = _resolveDeviceRequestTarget
+      ..listTargets = _liveDeviceRequestTargets;
+    // Запрос ушёл устройству или закрылся: событие адресовано только этому
+    // устройству, поэтому данные собираются один раз, а доставку решает SSE.
+    _deviceRequestSub = _deviceRequests.changes.listen((change) {
+      if (_stateEvents.isClosed) return;
+      _stateEvents.add(
+        _DeviceRequestEvent(
+          name: change.kind == DeviceRequestChangeKind.requested
+              ? 'deviceRequested'
+              : 'deviceRequestResolved',
+          requestId: change.request.id,
+          targetDeviceKey: change.request.deviceKey,
+          chatId: change.request.chatId,
+          data: {...change.request.toJson(), 'revision': change.revision},
+        ),
+      );
+    });
     // Истёкшее или вытесненное окно загрузки больше не примет файл. Рабочий
     // экран убирает диалог с QR, чтобы пользователь не фотографировал в
     // мёртвую ссылку.
@@ -215,6 +241,11 @@ final class ApiServer {
       // подтверждения от закрытого экрана.
       final cleanup = _handoffs.cleanupSession(session.id);
       _emitHandoffCleanup(cleanup, reason: 'session_gone');
+      // Запрос к устройству адресован всем его экранам. Пока жив хотя бы
+      // один, карточка остаётся; после последнего подтверждать некому.
+      if (!_clientSessions.hasLiveDevice(key)) {
+        _deviceRequests.cleanupDevice(key, reason: 'session_gone');
+      }
       // Окно загрузки принадлежит рабочему экрану: после его закрытия QR не
       // должен продолжать писать в черновик.
       for (final window in _companionUploads.cleanupSession(session.id)) {
@@ -442,6 +473,23 @@ final class ApiServer {
   /// Реестр handoff-записей. Живёт в памяти вместе с сессиями.
   final ClientHandoffRegistry _handoffs;
 
+  /// Запросы агента к конкретным устройствам.
+  ///
+  /// Живут рядом с сессиями: адресованы живому устройству, а результат
+  /// возвращается агенту через будущее сервиса. Сервер только выбирает
+  /// адресата по манифесту и проверяет доверие.
+  final DeviceRequestService _deviceRequests;
+
+  /// Создан ли реестр запросов самим сервером.
+  ///
+  /// Демон передаёт общий `getIt`-синглтон, которым пользуется ещё и
+  /// `ToolExecutor`. Закрывать чужой сервис при остановке сервера нельзя:
+  /// встроенный агент остался бы с закрытым потоком и незавершёнными futures.
+  final bool _ownsDeviceRequests;
+
+  /// Открытый доступ к реестру запросов для встроенного агента и тестов.
+  DeviceRequestService get deviceRequests => _deviceRequests;
+
   /// Короткоживущие окна «Добавить с телефона».
   final CompanionUploadRegistry _companionUploads;
 
@@ -461,6 +509,7 @@ final class ApiServer {
   /// `127.0.0.1` телефону недоступен.
   final String? companionBaseUrl;
   late final StreamSubscription<void> _sessionChangesSub;
+  late final StreamSubscription<DeviceRequestChange> _deviceRequestSub;
   late final StreamSubscription<SharedResource>? _domainChangesSub;
   StreamSubscription<void>? _settingsChangesSub;
 
@@ -555,6 +604,7 @@ final class ApiServer {
     }
     _clients.clear();
     await _sessionChangesSub.cancel();
+    await _deviceRequestSub.cancel();
     await _domainChangesSub?.cancel();
     await _settingsChangesSub?.cancel();
     await _journalSub?.cancel();
@@ -565,6 +615,7 @@ final class ApiServer {
     _pendingChatChanges.clear();
     _clientSessions.dispose();
     _handoffs.dispose();
+    if (_ownsDeviceRequests) _deviceRequests.dispose();
     _companionUploads.dispose();
     _companionStore.dispose();
     _guestHandoffs.dispose();
@@ -1651,6 +1702,24 @@ final class ApiServer {
         request.method == 'DELETE') {
       return _cancelHandoff(request, rest[1]);
     }
+    if (rest.length == 1 &&
+        rest.first == 'device-requests' &&
+        request.method == 'GET') {
+      return _listDeviceRequests(request);
+    }
+    if (rest.length == 1 &&
+        rest.first == 'device-requests' &&
+        request.method == 'POST') {
+      return _createDeviceRequest(request);
+    }
+    if (rest.length == 3 && rest.first == 'device-requests') {
+      if (rest[2] == 'accept' && request.method == 'POST') {
+        return _acceptDeviceRequest(request, rest[1]);
+      }
+      if (rest[2] == 'decline' && request.method == 'POST') {
+        return _declineDeviceRequest(request, rest[1]);
+      }
+    }
     if (rest.length == 2 &&
         rest.first == 'companion' &&
         rest[1] == 'grants' &&
@@ -1686,6 +1755,9 @@ final class ApiServer {
       'supportsSseReplay': true,
       'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
+      // Новый сервер умеет адресный запрос агента к конкретному устройству.
+      // Старый клиент поле не читает и карточку не показывает.
+      'supportsDeviceRequests': true,
       'supportsMonitor': true,
     });
     return Future<void>.value();
@@ -1856,6 +1928,9 @@ final class ApiServer {
       'supportsSseReplay': true,
       'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
+      // Новый сервер умеет адресный запрос агента к конкретному устройству.
+      // Старый клиент поле не читает и карточку не показывает.
+      'supportsDeviceRequests': true,
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
       'supportsSideChats': _supportsSideChats,
@@ -2196,6 +2271,9 @@ final class ApiServer {
       'supportsSseReplay': true,
       'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
+      // Новый сервер умеет адресный запрос агента к конкретному устройству.
+      // Старый клиент поле не читает и карточку не показывает.
+      'supportsDeviceRequests': true,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
       'supportsHostHandoff': _supportsHostHandoff,
@@ -2244,6 +2322,9 @@ final class ApiServer {
       'supportsSseReplay': true,
       'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
+      // Новый сервер умеет адресный запрос агента к конкретному устройству.
+      // Старый клиент поле не читает и карточку не показывает.
+      'supportsDeviceRequests': true,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
       'supportsHostHandoff': _supportsHostHandoff,
@@ -4465,6 +4546,330 @@ final class ApiServer {
     return Future<void>.value();
   }
 
+  /// Снимок запросов, адресованных устройству текущего экрана.
+  Future<void> _listDeviceRequests(HttpRequest request) {
+    final session = _requireHandoffSession(request);
+    final deviceKey = ClientSessionRegistry.deviceKeyOf(session);
+    _json(request.response, HttpStatus.ok, {
+      'revision': _deviceRequests.revision,
+      'supportsDeviceRequests': true,
+      'pending': [
+        for (final item in _deviceRequests.pendingForDevice(deviceKey))
+          {...item.toJson(), 'revision': _deviceRequests.revision},
+      ],
+    });
+    return Future<void>.value();
+  }
+
+  /// Создаёт адресный запрос агента к устройству.
+  ///
+  /// Маршрут нужен агентским интеграциям и контрактным тестам: встроенный
+  /// инструмент модели вызывает тот же сервис напрямую. Возможность выбирает
+  /// сервер по манифесту, а риск действия — по его имени, а не по телу
+  /// запроса.
+  Future<void> _createDeviceRequest(HttpRequest request) async {
+    final session = _requireHandoffSession(request);
+    _requireNotFollowing(session);
+    final body = await _body(request);
+    final action = DeviceRequestAction.parse(body['action']);
+    if (action == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_device_request_action',
+        'action must be a known device action',
+      );
+    }
+    final declared = body['targetCapability'] == null
+        ? null
+        : DeviceRequestCapability.parse(body['targetCapability']);
+    if (declared == null && body['targetCapability'] != null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_device_capability',
+        'targetCapability must be a known capability',
+      );
+    }
+    final chatId = _optionalString(body, 'chatId');
+    if (chatId != null) {
+      _requireChatOwner(request, chatId);
+      final chat = await _backend.chat(chatId);
+      if (chat == null) {
+        throw AgentApiException(
+          HttpStatus.notFound,
+          'chat_not_found',
+          'chat $chatId not found',
+        );
+      }
+    }
+    final ttl = _deviceRequestTtl(body['expiresInMs']);
+    try {
+      final start = _deviceRequests.request(
+        action: action,
+        origin: ActionOrigin(
+          actor: ActionActor.agent,
+          sessionFingerprint: ApiAccessLog.fingerprint(session.id),
+          deviceKey: ClientSessionRegistry.deviceKeyOf(session),
+          clientId: session.clientId,
+          deviceName: _deviceNameFor(session),
+          at: _clientSessions.now,
+        ),
+        requestId: _optionalString(body, 'requestId'),
+        deviceKey: _optionalString(body, 'deviceId'),
+        deviceHint:
+            _optionalString(body, 'device') ??
+            _optionalString(body, 'deviceName'),
+        chatId: chatId,
+        title: _optionalString(body, 'title'),
+        payload: _deviceRequestMap(body['payload']),
+        expiresIn: ttl,
+        declaredCapability: declared,
+      );
+      _json(request.response, HttpStatus.accepted, {
+        'revision': _deviceRequests.revision,
+        'request': {
+          ...start.request.toJson(),
+          'revision': _deviceRequests.revision,
+        },
+      });
+    } on DeviceRequestException catch (error, stack) {
+      Error.throwWithStackTrace(_deviceRequestFailure(error), stack);
+    }
+  }
+
+  /// Подтверждает запрос с экрана адресованного устройства.
+  Future<void> _acceptDeviceRequest(HttpRequest request, String id) async {
+    final session = _requireHandoffSession(request);
+    // Следящий экран — наблюдатель, а не второй пульт: подтверждение меняет
+    // состояние запроса и может дать агенту право продолжить опасный шаг.
+    _requireNotFollowing(session);
+    final body = await _body(request);
+    final deviceKey = ClientSessionRegistry.deviceKeyOf(session);
+    try {
+      final outcome = _deviceRequests.accept(
+        id,
+        deviceKey: deviceKey,
+        capabilities:
+            _deviceRequestCapabilitiesFor(deviceKey) ?? session.capabilities,
+        trusted: _isDeviceTrustedNow(session, deviceKey),
+        mayApproveDestructive: _approvalPolicyFor(session)
+            .allowsDestructiveApprovals,
+        result: _deviceRequestMap(body['result']),
+        reason: _optionalString(body, 'reason'),
+      );
+      _json(request.response, HttpStatus.ok, {
+        'revision': _deviceRequests.revision,
+        'request': {
+          ...outcome.request.toJson(),
+          'revision': _deviceRequests.revision,
+        },
+      });
+    } on DeviceRequestException catch (error, stack) {
+      Error.throwWithStackTrace(_deviceRequestFailure(error), stack);
+    }
+  }
+
+  /// Отклоняет запрос. Отказ доступен с любого экрана устройства.
+  Future<void> _declineDeviceRequest(HttpRequest request, String id) async {
+    final session = _requireHandoffSession(request);
+    final body = await _body(request);
+    final deviceKey = ClientSessionRegistry.deviceKeyOf(session);
+    try {
+      final outcome = _deviceRequests.decline(
+        id,
+        deviceKey: deviceKey,
+        reason: _optionalString(body, 'reason'),
+      );
+      _json(request.response, HttpStatus.ok, {
+        'revision': _deviceRequests.revision,
+        'request': {
+          ...outcome.request.toJson(),
+          'revision': _deviceRequests.revision,
+        },
+      });
+    } on DeviceRequestException catch (error, stack) {
+      Error.throwWithStackTrace(_deviceRequestFailure(error), stack);
+    }
+  }
+
+  /// Переводит доменную причину в HTTP-ошибку.
+  AgentApiException _deviceRequestFailure(DeviceRequestException error) {
+    final (status, code) = switch (error.problem) {
+      DeviceRequestProblem.invalidAction => (
+        HttpStatus.badRequest,
+        'bad_device_request_action',
+      ),
+      DeviceRequestProblem.noCapableDevice => (
+        HttpStatus.conflict,
+        'no_capable_device',
+      ),
+      DeviceRequestProblem.deviceNotFound => (
+        HttpStatus.notFound,
+        'device_not_found',
+      ),
+      DeviceRequestProblem.deviceOffline => (
+        HttpStatus.conflict,
+        'device_offline',
+      ),
+      DeviceRequestProblem.capabilityUnsupported => (
+        HttpStatus.conflict,
+        'device_capability_not_supported',
+      ),
+      DeviceRequestProblem.untrustedDevice => (
+        HttpStatus.forbidden,
+        'device_not_trusted',
+      ),
+      DeviceRequestProblem.destructiveForbidden => (
+        HttpStatus.forbidden,
+        'device_destructive_forbidden',
+      ),
+      DeviceRequestProblem.alreadyResolved => (
+        HttpStatus.conflict,
+        'device_request_unavailable',
+      ),
+      DeviceRequestProblem.payloadTooLarge => (
+        HttpStatus.requestEntityTooLarge,
+        'device_request_payload_too_large',
+      ),
+      DeviceRequestProblem.wrongDevice => (
+        HttpStatus.forbidden,
+        'device_request_wrong_device',
+      ),
+    };
+    final detail = error.detail.isEmpty ? error.problem.name : error.detail;
+    return AgentApiException(status, code, detail);
+  }
+
+  /// Ищет живое устройство под запрос.
+  DeviceRequestTargetResult _resolveDeviceRequestTarget(
+    DeviceRequestTargetQuery query,
+  ) {
+    final targets = _liveDeviceRequestTargets();
+    final key = query.deviceKey?.trim() ?? '';
+    if (key.isNotEmpty) {
+      for (final target in targets) {
+        if (target.deviceKey != key) continue;
+        if (!target.supports(query.capability)) {
+          return const DeviceRequestTargetResult.failure(
+            DeviceRequestProblem.capabilityUnsupported,
+          );
+        }
+        return DeviceRequestTargetResult.found(target);
+      }
+      // Устройство могло быть известно раньше и просто закрыть все окна.
+      final known =
+          _deviceCache.containsKey(key) ||
+          _clientSessions.list().any(
+            (session) => ClientSessionRegistry.deviceKeyOf(session) == key,
+          );
+      return DeviceRequestTargetResult.failure(
+        known
+            ? DeviceRequestProblem.deviceOffline
+            : DeviceRequestProblem.deviceNotFound,
+      );
+    }
+    final hint = query.deviceHint?.trim().toLowerCase() ?? '';
+    final filtered = hint.isEmpty
+        ? targets
+        : [
+            for (final target in targets)
+              if (target.deviceKey.toLowerCase().contains(hint) ||
+                  target.deviceName.toLowerCase().contains(hint))
+                target,
+          ];
+    for (final target in filtered) {
+      if (target.supports(query.capability)) {
+        return DeviceRequestTargetResult.found(target);
+      }
+    }
+    if (filtered.isNotEmpty) {
+      return const DeviceRequestTargetResult.failure(
+        DeviceRequestProblem.capabilityUnsupported,
+      );
+    }
+    return const DeviceRequestTargetResult.failure(
+      DeviceRequestProblem.noCapableDevice,
+    );
+  }
+
+  /// Живые устройства без досок состояния.
+  ///
+  /// Монитор только читает и не может подтвердить запрос, поэтому адресатом
+  /// он не становится. Порядок ставит основное устройство и текущее внимание
+  /// вперёд: запрос без явного адресата должен попасть туда, где пользователь
+  /// действительно работает.
+  List<DeviceRequestTarget> _liveDeviceRequestTargets() {
+    final at = _clientSessions.now;
+    final preferred =
+        _clientSessions.controlDeviceKey ??
+        _clientSessions.attentionDeviceKeyAt(at);
+    final byKey = <String, DeviceRequestTarget>{};
+    for (final session in _clientSessions.list()) {
+      if (session.isMonitor || session.isExpiredAt(at)) continue;
+      final key = ClientSessionRegistry.deviceKeyOf(session);
+      if (key.isEmpty) continue;
+      final existing = byKey[key];
+      final capabilities =
+          _deviceRequestCapabilitiesFor(key) ?? session.capabilities;
+      final trusted = _isDeviceTrustedNow(session, key);
+      byKey[key] = DeviceRequestTarget(
+        deviceKey: key,
+        deviceName: _deviceNameFor(session),
+        // Манифест одного окна не должен скрывать возможность соседнего:
+        // effectiveCapabilitiesOfDevice уже объединяет живые экраны.
+        capabilities: capabilities ?? existing?.capabilities,
+        trusted: trusted || (existing?.trusted ?? false),
+        // Trusted — это сопряжение, а не право на опасные действия. Второй
+        // флаг читает сохранённую политику устройства; без него код,
+        // сопряжённый по коду, получил бы destructive-запрос с политикой safe.
+        mayApproveDestructive:
+            _approvalPolicyFor(session).allowsDestructiveApprovals ||
+            (existing?.mayApproveDestructive ?? false),
+      );
+    }
+    return [...byKey.values]..sort((a, b) {
+      final aPreferred = a.deviceKey == preferred ? 0 : 1;
+      final bPreferred = b.deviceKey == preferred ? 0 : 1;
+      if (aPreferred != bPreferred) return aPreferred - bPreferred;
+      return a.deviceName.compareTo(b.deviceName);
+    });
+  }
+
+  /// Доверие конкретного представления или записи устройства.
+  bool _isDeviceTrustedNow(ClientSession session, String deviceKey) =>
+      session.trusted || (_deviceCache[deviceKey]?.trusted ?? false);
+
+  /// Возможности живых экранов устройства без досок состояния.
+  ///
+  /// Монитор не может подтвердить запрос, поэтому его `diffView` не должен
+  /// делать устройство адресатом: иначе карточка пришла бы телефону, который
+  /// эту поверхность не показывает. `combine` сохраняет прежний OR по окнам и
+  /// возвращает `null`, если манифеста не было ни у одного экрана.
+  DeviceCapabilities? _deviceRequestCapabilitiesFor(String deviceKey) {
+    final at = _clientSessions.now;
+    final manifests = <DeviceCapabilities?>[];
+    for (final session in _clientSessions.list()) {
+      if (session.isMonitor || session.isExpiredAt(at)) continue;
+      if (ClientSessionRegistry.deviceKeyOf(session) != deviceKey) continue;
+      manifests.add(session.capabilities);
+    }
+    return DeviceCapabilities.combine(manifests);
+  }
+
+  /// Ограничивает срок запроса разумным окном.
+  Duration? _deviceRequestTtl(Object? raw) {
+    if (raw is! num || !raw.isFinite || raw <= 0) return null;
+    return Duration(milliseconds: raw.toInt());
+  }
+
+  /// JSON-объект из тела запроса.
+  Map<String, Object?> _deviceRequestMap(Object? raw) {
+    if (raw is! Map) return const {};
+    return {
+      for (final entry in raw.entries)
+        if (entry.key is String) entry.key as String: entry.value,
+    };
+  }
+
   /// Сессия, от имени которой пришёл запрос handoff.
   ClientSession _requireHandoffSession(HttpRequest request) {
     final session = _requestSession(request);
@@ -5415,6 +5820,9 @@ final class ApiServer {
             _handoffs.cleanupChat(chatId),
             reason: 'chat_deleted',
           );
+          // Открывать diff в удалённом чате некуда: запрос снимается, а агент
+          // получает отмену вместо ожидания до срока.
+          _deviceRequests.cleanupChat(chatId, reason: 'chat_deleted');
           for (final window in _companionUploads.cleanupChat(chatId)) {
             _emitCompanionEvent(
               name: 'companionGrantClosed',
@@ -7887,6 +8295,12 @@ final class ApiServer {
     final currentSessionFingerprint = sessionId == null || sessionId.isEmpty
         ? null
         : ApiAccessLog.fingerprint(sessionId);
+    final currentSession = sessionId == null || sessionId.isEmpty
+        ? null
+        : _clientSessions.byId(sessionId);
+    final currentDeviceKey = currentSession == null
+        ? null
+        : ClientSessionRegistry.deviceKeyOf(currentSession);
 
     /// Тяжёлые события нужны только открытым чатам этого экрана.
     ///
@@ -8010,6 +8424,11 @@ final class ApiServer {
       if (event case _GuestHandoffEvent(:final targetSessionId)) {
         // Состояние гостевой ссылки видит только исходное устройство.
         if (targetSessionId != sessionId) return;
+      }
+      if (event case _DeviceRequestEvent(:final targetDeviceKey)) {
+        // Запрос адресован устройству, а не вкладке: карточку показывает любое
+        // его окно, но не соседняя установка.
+        if (targetDeviceKey != currentDeviceKey) return;
       }
       if (!_matchesChat(event, filterChatId)) return;
       final subscribed = subscriptions();
@@ -8135,6 +8554,7 @@ final class ApiServer {
           if (!_replayEventVisible(
             event,
             sessionId,
+            currentDeviceKey,
             filterChatId,
             subscribedNow,
           )) {
@@ -8298,6 +8718,7 @@ final class ApiServer {
   static bool _replayEventVisible(
     Object event,
     String? sessionId,
+    String? deviceKey,
     String? filterChatId,
     Set<String>? subscriptions,
   ) {
@@ -8309,6 +8730,9 @@ final class ApiServer {
     }
     if (event case _GuestHandoffEvent(:final targetSessionId)) {
       if (targetSessionId != sessionId) return false;
+    }
+    if (event case _DeviceRequestEvent(:final targetDeviceKey)) {
+      if (targetDeviceKey != deviceKey) return false;
     }
     if (!_matchesChat(event, filterChatId)) return false;
     if (subscriptions != null && _isHeavyChatEvent(event)) {
@@ -9197,6 +9621,7 @@ bool _matchesChat(Object event, String? chatId) {
       event is AgentOverview ||
       event is AttentionSnapshot ||
       event is _ClientSessionsChanged ||
+      event is _DeviceRequestEvent ||
       event is _NotificationDigestDue) {
     return true;
   }
@@ -9237,6 +9662,7 @@ String? _eventChatId(Object event) => switch (event) {
   _RunClaimChanged value => value.chatId,
   _CompanionEvent value => value.chatId,
   _GuestHandoffEvent value => value.chatId,
+  _DeviceRequestEvent value => value.chatId,
   _ => null,
 };
 
@@ -9477,6 +9903,7 @@ bool _requestedBySession(
       'supportsSseReplay': true,
       'supportsUndo': supportsUndo,
       'supportsRunControl': true,
+      'supportsDeviceRequests': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
@@ -9543,6 +9970,11 @@ bool _requestedBySession(
   ),
   _CompanionEvent value => (value.name, value.data),
   _GuestHandoffEvent value => (value.name, value.data),
+  _DeviceRequestEvent value => switch (value.name) {
+    'deviceRequested' => ('deviceRequested', value.data),
+    'deviceRequestResolved' => ('deviceRequestResolved', value.data),
+    final name => (name, value.data),
+  },
   _HandoffEvent value => (
     value.name,
     value.name == 'handoffAccepted'
@@ -9747,6 +10179,27 @@ final class _HandoffEvent {
   final String chatId;
   final Map<String, Object?> data;
   final String? targetSessionId;
+}
+
+/// Запрос агента к конкретному устройству.
+///
+/// В отличие от handoff адресован не представлению, а устройству: карточку
+/// может показать любое его окно, и reload не должен терять запрос. Поэтому
+/// доставка сравнивает ключ устройства, а не `sessionId`.
+final class _DeviceRequestEvent {
+  const _DeviceRequestEvent({
+    required this.name,
+    required this.requestId,
+    required this.targetDeviceKey,
+    required this.data,
+    this.chatId,
+  });
+
+  final String name;
+  final String requestId;
+  final String targetDeviceKey;
+  final Map<String, Object?> data;
+  final String? chatId;
 }
 
 /// Запуск изменился, вместе с текущим lease терминала.

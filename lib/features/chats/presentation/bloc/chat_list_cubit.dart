@@ -13,6 +13,7 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/device_request_api.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -41,6 +42,7 @@ class ChatListState extends Equatable {
     this.digest,
     this.incomingHandoffs = const [],
     this.handoffOwners = const {},
+    this.incomingDeviceRequests = const [],
   });
 
   final List<Chat> chats;
@@ -120,6 +122,17 @@ class ChatListState extends Equatable {
   ClientHandoffRequestView? get incomingHandoff =>
       incomingHandoffs.isEmpty ? null : incomingHandoffs.first;
 
+  /// Запросы агента к этому устройству, которые ждут решения.
+  ///
+  /// Оболочка показывает первый карточкой, как handoff: агент может попросить
+  /// открыть diff или подтвердить действие, пока пользователь смотрит другой
+  /// раздел. Запрос адресован устройству, поэтому его видит любое его окно.
+  final List<DeviceRequestView> incomingDeviceRequests;
+
+  /// Первый запрос агента к устройству для карточки оболочки.
+  DeviceRequestView? get incomingDeviceRequest =>
+      incomingDeviceRequests.isEmpty ? null : incomingDeviceRequests.first;
+
   /// Владелец [chatId] или `null`, если чат никому не передан.
   ClientHandoffOwnerView? handoffOwnerOf(String chatId) =>
       handoffOwners[chatId];
@@ -171,6 +184,7 @@ class ChatListState extends Equatable {
     bool clearDigest = false,
     List<ClientHandoffRequestView>? incomingHandoffs,
     Map<String, ClientHandoffOwnerView>? handoffOwners,
+    List<DeviceRequestView>? incomingDeviceRequests,
   }) => ChatListState(
     chats: chats ?? this.chats,
     hosts: hosts ?? this.hosts,
@@ -188,6 +202,8 @@ class ChatListState extends Equatable {
     digest: clearDigest ? null : (digest ?? this.digest),
     incomingHandoffs: incomingHandoffs ?? this.incomingHandoffs,
     handoffOwners: handoffOwners ?? this.handoffOwners,
+    incomingDeviceRequests:
+        incomingDeviceRequests ?? this.incomingDeviceRequests,
   );
 
   @override
@@ -206,6 +222,7 @@ class ChatListState extends Equatable {
     digest,
     incomingHandoffs,
     handoffOwners,
+    incomingDeviceRequests,
   ];
 }
 
@@ -261,6 +278,14 @@ class ChatListCubit extends Cubit<ChatListState> {
     _handoffApi = handoffs;
     _handoffSub = handoffs?.handoffEvents.listen(_onHandoffEvent);
     if (handoffs != null) unawaited(refreshHandoffs());
+    // Запрос агента к устройству — тоже транзакция с карточкой. Снимок
+    // читается сразу: событие могло прийти, пока экран был закрыт.
+    final deviceRequests = api is ClientDeviceRequestsApi ? api : null;
+    _deviceRequestsApi = deviceRequests;
+    _deviceRequestSub = deviceRequests?.deviceRequestEvents.listen(
+      _onDeviceRequestEvent,
+    );
+    if (deviceRequests != null) unawaited(refreshDeviceRequests());
     _attentionApi = api is AttentionApi ? api : null;
     _digestApi = api is AttentionDigestApi ? api : null;
     _snoozeApi = api is AttentionSnoozeApi ? api : null;
@@ -284,6 +309,8 @@ class ChatListCubit extends Cubit<ChatListState> {
       unawaited(refreshAttention(force: true));
       _handoffRevision = -1;
       unawaited(refreshHandoffs(force: true));
+      _deviceRequestRevision = -1;
+      unawaited(refreshDeviceRequests(force: true));
       unawaited(_flushOutbox());
     });
     _statusSub = _api.statusChanges.listen((status) {
@@ -307,6 +334,8 @@ class ChatListCubit extends Cubit<ChatListState> {
         unawaited(refreshAttention(force: true));
         _handoffRevision = -1;
         unawaited(refreshHandoffs(force: true));
+        _deviceRequestRevision = -1;
+        unawaited(refreshDeviceRequests(force: true));
         unawaited(_flushOutbox());
       }
     });
@@ -372,12 +401,18 @@ class ChatListCubit extends Cubit<ChatListState> {
   StreamSubscription<List<ClientSessionView>>? _presenceSub;
   ClientHandoffApi? _handoffApi;
   StreamSubscription<ClientHandoffEvent>? _handoffSub;
+  ClientDeviceRequestsApi? _deviceRequestsApi;
+  StreamSubscription<DeviceRequestEvent>? _deviceRequestSub;
   StreamSubscription<AttentionSnapshot>? _attentionSub;
   StreamSubscription<void>? _reconnectSub;
 
   /// Ревизия снимка handoff. События и ответы приходят вперемешку: устаревший
   /// снимок не должен вернуть уже принятый запрос.
   int _handoffRevision = -1;
+
+  /// Ревизия снимка запросов к устройству. События и HTTP-ответы приходят
+  /// вперемешку: устаревший снимок не должен вернуть закрытую карточку.
+  int _deviceRequestRevision = -1;
 
   /// Последняя ревизия манифеста текущего экрана.
   ///
@@ -736,6 +771,10 @@ class ChatListCubit extends Cubit<ChatListState> {
   /// Умеет ли подключённый сервер передачу чата.
   bool get supportsHandoff => _handoffApi?.supportsHandoff ?? false;
 
+  /// Умеет ли подключённый сервер адресные запросы к устройству.
+  bool get supportsDeviceRequests =>
+      _deviceRequestsApi?.supportsDeviceRequests ?? false;
+
   /// Умеет ли сервер переносить рабочую область целиком.
   ///
   /// Область — отдельная возможность: старый демон умеет только один чат,
@@ -836,6 +875,97 @@ class ChatListCubit extends Cubit<ChatListState> {
     } on Object {
       // Старый сервер, сеть или обрыв: следующее событие и переподключение
       // повторят попытку. Список чатов продолжает работать.
+    }
+  }
+
+  /// Перечитывает снимок запросов к этому устройству.
+  ///
+  /// [force] нужен после перезапуска сервера: ревизия начинается заново.
+  Future<void> refreshDeviceRequests({bool force = false}) async {
+    final api = _deviceRequestsApi;
+    if (api == null) return;
+    try {
+      final snapshot = await api.refreshDeviceRequests();
+      if (isClosed) return;
+      _applyDeviceRequestSnapshot(snapshot, force: force);
+    } on Object {
+      // Если сервер перезапустился на версию без маршрута, старые карточки
+      // больше некому подтвердить: состояние очищается, а не висит до срока.
+      if (!api.supportsDeviceRequests && !isClosed) {
+        emit(state.copyWith(incomingDeviceRequests: const []));
+      }
+      // Сеть или обрыв: следующее событие повторит попытку.
+    }
+  }
+
+  /// Применяет снимок запросов, отбрасывая устаревший ответ.
+  void _applyDeviceRequestSnapshot(
+    DeviceRequestSnapshot snapshot, {
+    bool force = false,
+  }) {
+    if (!force && snapshot.revision < _deviceRequestRevision) return;
+    _deviceRequestRevision = snapshot.revision;
+    emit(state.copyWith(incomingDeviceRequests: snapshot.pending));
+  }
+
+  /// Обновляет карточку по событию запроса.
+  void _onDeviceRequestEvent(DeviceRequestEvent event) {
+    if (isClosed) return;
+    if (event.revision < _deviceRequestRevision) return;
+    _deviceRequestRevision = event.revision;
+    final pending = [...state.incomingDeviceRequests];
+    switch (event) {
+      case DeviceRequested():
+        pending
+          ..removeWhere((item) => item.id == event.request.id)
+          ..add(event.request);
+      case DeviceRequestResolved():
+        pending.removeWhere((item) => item.id == event.request.id);
+    }
+    emit(state.copyWith(incomingDeviceRequests: pending));
+  }
+
+  /// Подтверждает запрос агента на этом устройстве.
+  ///
+  /// Возвращает `false`, если карточка уже истекла или сервер отклонил
+  /// решение: карточка остаётся и позволяет повторить или отказать.
+  Future<bool> acceptDeviceRequest(
+    String requestId, {
+    Map<String, Object?> result = const {},
+  }) async {
+    final api = _deviceRequestsApi;
+    if (api == null) return false;
+    try {
+      await api.acceptDeviceRequest(requestId, result: result);
+      if (!isClosed) {
+        final next = [
+          for (final item in state.incomingDeviceRequests)
+            if (item.id != requestId) item,
+        ];
+        emit(state.copyWith(incomingDeviceRequests: next));
+      }
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// Отклоняет запрос агента. Отказ доступен с любого экрана устройства.
+  Future<bool> declineDeviceRequest(String requestId) async {
+    final api = _deviceRequestsApi;
+    if (api == null) return false;
+    try {
+      await api.declineDeviceRequest(requestId);
+      if (!isClosed) {
+        final next = [
+          for (final item in state.incomingDeviceRequests)
+            if (item.id != requestId) item,
+        ];
+        emit(state.copyWith(incomingDeviceRequests: next));
+      }
+      return true;
+    } on Object {
+      return false;
     }
   }
 
@@ -1105,6 +1235,7 @@ class ChatListCubit extends Cubit<ChatListState> {
     await _statusSub.cancel();
     await _presenceSub?.cancel();
     await _handoffSub?.cancel();
+    await _deviceRequestSub?.cancel();
     await _attentionSub?.cancel();
     await _reconnectSub?.cancel();
     return super.close();

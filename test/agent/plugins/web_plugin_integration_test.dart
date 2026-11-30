@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:plugin_api/plugin_api.dart';
 import 'package:plugin_web_core/plugin_web_core.dart';
 import 'package:probably_works/test_support/pipe_pty_launcher.dart';
+import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/exec/active_exec_registry.dart';
 import 'package:pw_agent/agent/exec/command_executor.dart';
@@ -17,6 +18,7 @@ import 'package:pw_agent/agent/policy/policy_engine.dart';
 import 'package:pw_agent/agent/schedule/scheduled_task_repository.dart';
 import 'package:pw_agent/agent/state/session_state_service.dart';
 import 'package:pw_agent/agent/tools/self_tool_handler.dart';
+
 import 'package:pw_agent/agent/tools/tool_executor.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_service.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_store.dart';
@@ -131,6 +133,7 @@ void main() {
       ProjectRepository(db),
       TurnChangesetService(TurnChangesetStore(tmp)),
       ScheduledTaskRepository(db),
+      DeviceRequestService(),
     );
 
     final now = DateTime.now();
