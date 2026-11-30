@@ -4941,6 +4941,11 @@ final class ApiServer {
             );
             return _json(request.response, HttpStatus.noContent, {});
           }
+          if (rest.length == 3 &&
+              rest[2] == 'pause' &&
+              request.method == 'POST') {
+            return _pauseTurn(request, chatId);
+          }
         case 'scheduled-tasks':
           if (rest.length == 2 && request.method == 'GET') {
             return _scheduledTaskCount(request, chatId);
@@ -6412,6 +6417,8 @@ final class ApiServer {
       'isRunning': session.isRunning,
       'queueRevision': session.queueRevision,
       'queue': [for (final item in session.queue) _queueJson(item)],
+      'paused': session.turnSnapshot.paused,
+      'pauseRequested': session.turnSnapshot.pauseRequested,
       'turnSnapshot': _turnSnapshotJson(session.turnSnapshot),
     });
     return Future<void>.value();
@@ -6420,6 +6427,22 @@ final class ApiServer {
   Future<void> _continueTurn(HttpRequest request, String chatId) async {
     await _session(chatId).continueAfterStepLimit();
     _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Просит поставить ход на паузу на границе шага.
+  ///
+  /// Маршрут не ждёт самого шага: HTTP отвечает сразу, а `turnFinished` с
+  /// `end: paused` придёт по SSE. Повторный запрос и пауза без хода безопасны;
+  /// `pauseRequested` в ответе показывает, принят ли запрос на самом деле, —
+  /// иначе клиент ждал бы паузу, которой не будет.
+  Future<void> _pauseTurn(HttpRequest request, String chatId) async {
+    final origin = _actionOrigin(request);
+    final session = _session(chatId);
+    await session.pause(origin: origin);
+    _json(request.response, HttpStatus.accepted, {
+      'pauseRequested': session.turnSnapshot.pauseRequested,
+      'origin': origin.toJson(),
+    });
   }
 
   Future<void> _editMessage(
@@ -6539,6 +6562,12 @@ final class ApiServer {
       chatId,
       text,
       sendNow: body['sendNow'] == true,
+      kind: switch (body['kind']) {
+        'queue' => QueuedPromptKind.queue,
+        // Неизвестное и отсутствующее значение — прежнее поведение: старый
+        // клиент ставит сообщение в очередь текущего хода.
+        _ => QueuedPromptKind.steer,
+      },
       attachments: attachments,
       mentions: _mentions(body['mentions']),
       clientMessageId: clientMessageId,
@@ -7793,12 +7822,15 @@ Map<String, Object?> _turnSnapshotJson(TurnSnapshot snapshot) => {
   'text': snapshot.text,
   'reasoning': snapshot.reasoning,
   'isRunning': snapshot.isRunning,
+  'paused': snapshot.paused,
+  'pauseRequested': snapshot.pauseRequested,
 };
 
 Map<String, Object?> _queueJson(QueuedPrompt item) => {
   'id': item.id,
   'text': item.text,
   'isEvent': item.isEvent,
+  'kind': item.kind.name,
   'note': item.note,
   if (item.origin != null) 'origin': item.origin!.toJson(),
   'attachments': [
@@ -8028,6 +8060,10 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   bool? trusted,
 }) => switch (event) {
   AgentTurnStarted value => ('turnStarted', {'chatId': value.chatId}),
+  AgentPauseChanged value => (
+    'pauseChanged',
+    {'chatId': value.chatId, 'requested': value.requested},
+  ),
   AgentTurnFinished value => (
     'turnFinished',
     {
@@ -8055,6 +8091,8 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'text': value.text,
       'reasoning': value.reasoning,
       'isRunning': value.isRunning,
+      'paused': value.paused,
+      'pauseRequested': value.pauseRequested,
     },
   ),
   AgentRunChanged value => (

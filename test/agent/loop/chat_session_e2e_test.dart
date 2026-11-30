@@ -1561,6 +1561,194 @@ void main() {
   );
 
   test(
+    'steering joins the current turn and queue waits for the final answer',
+    () async {
+      final chatId = await createChat(mode: PolicyMode.ask);
+      final session = hub.session(chatId);
+      final requested = Completer<ApprovalRequest>();
+      final approvals = broker.approvalRequests.listen((request) {
+        if (!requested.isCompleted) requested.complete(request);
+      });
+      addTearDown(approvals.cancel);
+      llm.script
+        ..add([
+          LlmCompleted(
+            toolCalls: [
+              _call(
+                'c1',
+                ToolNames.runCommand,
+                jsonEncode({'command': 'printf held'}),
+              ),
+            ],
+          ),
+        ])
+        ..add([const LlmTextDelta('steered answer'), const LlmCompleted()])
+        ..add([const LlmTextDelta('next turn answer'), const LlmCompleted()]);
+
+      final finished = session.events.firstWhere(
+        (event) => event is AgentTurnFinished,
+      );
+      await session.submit('start');
+      final approval = await requested.future;
+
+      await session.submit('steer now', kind: QueuedPromptKind.steer);
+      await session.submit('later', kind: QueuedPromptKind.queue);
+      expect(
+        [for (final item in session.queue) item.kind],
+        [QueuedPromptKind.steer, QueuedPromptKind.queue],
+      );
+
+      broker.resolveApproval(approval.id, const ApprovalDecision.allowOnce());
+      await finished;
+
+      List<String> usersOf(LlmRequest request) => [
+        for (final message in request.messages)
+          if (message.role == LlmRole.user) message.content.split('\n').first,
+      ];
+      // Steering попало в запрос текущего хода; сообщение «на следующий ход»
+      // появилось только в отдельном запросе после финального ответа.
+      final prompts = [
+        for (final request in llm.requests)
+          if (usersOf(request).isNotEmpty) usersOf(request),
+      ];
+      expect(prompts, [
+        ['start'],
+        ['start', 'steer now'],
+        ['start', 'steer now', 'later'],
+      ]);
+      expect(
+        [
+          for (final message in await hub.chats.messages(chatId))
+            if (message.role == MessageRole.user) message.text,
+        ],
+        ['start', 'steer now', 'later'],
+      );
+    },
+  );
+
+  test(
+    'send now puts a promoted next-turn message into the next request',
+    () async {
+      final chatId = await createChat(mode: PolicyMode.ask);
+      final session = hub.session(chatId);
+      final requested = Completer<ApprovalRequest>();
+      final approvals = broker.approvalRequests.listen((request) {
+        if (!requested.isCompleted) requested.complete(request);
+      });
+      addTearDown(approvals.cancel);
+      llm.script
+        ..add([
+          LlmCompleted(
+            toolCalls: [
+              _call(
+                'c1',
+                ToolNames.runCommand,
+                jsonEncode({'command': 'printf held'}),
+              ),
+            ],
+          ),
+        ])
+        ..add([const LlmTextDelta('promoted answer'), const LlmCompleted()]);
+
+      final finished = session.events.firstWhere(
+        (event) => event is AgentTurnFinished,
+      );
+      await session.submit('start');
+      final approval = await requested.future;
+      await session.submit('later', kind: QueuedPromptKind.queue);
+      // «Отправить сейчас» на элементе следующего хода: шаг уже прерван ради
+      // него, поэтому сообщение обязано попасть в ближайший запрос.
+      final itemId = session.queue.single.id;
+      final revision = session.queueRevision;
+      expect(
+        await session.promoteQueued(itemId, expectedRevision: revision),
+        isTrue,
+      );
+
+      broker.resolveApproval(approval.id, const ApprovalDecision.allowOnce());
+      await finished;
+
+      List<String> usersOf(LlmRequest request) => [
+        for (final message in request.messages)
+          if (message.role == LlmRole.user) message.content.split('\n').first,
+      ];
+      expect(
+        [
+          for (final request in llm.requests)
+            if (usersOf(request).isNotEmpty) usersOf(request),
+        ],
+        [
+          ['start'],
+          ['start', 'later'],
+        ],
+      );
+    },
+  );
+
+  test('pause stops at a step boundary and resume keeps queued work', () async {
+    final chatId = await createChat(mode: PolicyMode.ask);
+    final session = hub.session(chatId);
+    final requested = Completer<ApprovalRequest>();
+    final approvals = broker.approvalRequests.listen((request) {
+      if (!requested.isCompleted) requested.complete(request);
+    });
+    addTearDown(approvals.cancel);
+    llm.script
+      ..add([
+        LlmCompleted(
+          toolCalls: [
+            _call(
+              'c1',
+              ToolNames.runCommand,
+              jsonEncode({'command': 'printf held'}),
+            ),
+          ],
+        ),
+      ])
+      ..add([const LlmTextDelta('resumed answer'), const LlmCompleted()]);
+
+    final paused = session.events.firstWhere(
+      (event) => event is AgentTurnFinished,
+    );
+    await session.submit('start');
+    final approval = await requested.future;
+    await session.submit('later', kind: QueuedPromptKind.queue);
+
+    final origin = ActionOrigin(
+      actor: ActionActor.user,
+      deviceName: 'Tablet',
+      at: DateTime.utc(2026, 11, 30),
+    );
+    await session.pause(origin: origin);
+    expect(session.turnSnapshot.pauseRequested, isTrue);
+
+    broker.resolveApproval(approval.id, const ApprovalDecision.allowOnce());
+    final pausedEnd = await paused as AgentTurnFinished;
+
+    expect(pausedEnd.end, TurnEnd.paused);
+    expect(pausedEnd.origin?.deviceName, 'Tablet');
+    expect(session.isRunning, isFalse);
+    expect(session.turnSnapshot.paused, isTrue);
+    // Очередь следующего хода пережила паузу и не влилась в завершённый шаг.
+    expect([for (final item in session.queue) item.text], ['later']);
+
+    final resumed = session.events.firstWhere(
+      (event) => event is AgentTurnFinished,
+    );
+    await session.continueAfterStepLimit();
+    final resumedEnd = await resumed as AgentTurnFinished;
+    expect(resumedEnd.end, TurnEnd.completed);
+    expect(session.turnSnapshot.paused, isFalse);
+    expect(
+      [
+        for (final message in await hub.chats.messages(chatId))
+          if (message.role == MessageRole.user) message.text,
+      ],
+      ['start', 'later'],
+    );
+  });
+
+  test(
     'a repeated client message id does not create a second message',
     () async {
       final chatId = await createChat();
@@ -4981,6 +5169,7 @@ final class _OfflineSession implements ChatSessionApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? clientMessageId,
   }) {
     if (_api.offline) throw http.ClientException('offline');
@@ -4989,9 +5178,13 @@ final class _OfflineSession implements ChatSessionApi {
       attachments: attachments,
       mentions: mentions,
       sendNow: sendNow,
+      kind: kind,
       clientMessageId: clientMessageId,
     );
   }
+
+  @override
+  Future<void> pause({ActionOrigin? origin}) => _inner.pause(origin: origin);
 
   @override
   bool get isRunning => _inner.isRunning;

@@ -574,6 +574,7 @@ class LocalChatApi
     String chatId,
     String text, {
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
@@ -590,6 +591,7 @@ class LocalChatApi
           attachments: attachments,
           mentions: mentions,
           sendNow: sendNow,
+          kind: kind,
           clientMessageId: clientMessageId,
           origin: origin,
         );
@@ -604,6 +606,16 @@ class LocalChatApi
     await requireChat(chatId);
     await _hub.session(chatId).stop(reason: reason, origin: origin);
     _publishChats();
+  }
+
+  /// Просит остановить ход на границе шага.
+  ///
+  /// Пауза без хода и повторный запрос ничего не меняют: сессия сама решает,
+  /// что останавливать. [origin] — устройство, с которого нажали паузу; он
+  /// попадает в `turnFinished`.
+  Future<void> pause(String chatId, {ActionOrigin? origin}) async {
+    await requireChat(chatId);
+    await _hub.session(chatId).pause(origin: origin);
   }
 
   /// Сообщает окнам, что список чатов или счётчики проектов изменились.
@@ -1074,17 +1086,22 @@ final class _LocalChatSession implements ChatSessionApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? clientMessageId,
   }) => _session.submit(
     text,
     attachments: attachments,
     mentions: mentions,
     sendNow: sendNow,
+    kind: kind,
     clientMessageId: clientMessageId,
   );
 
   @override
   Future<void> stop({String? reason}) => _session.stop(reason: reason);
+
+  @override
+  Future<void> pause({ActionOrigin? origin}) => _session.pause(origin: origin);
 
   @override
   Future<void> continueAfterStepLimit() => _session.continueAfterStepLimit();

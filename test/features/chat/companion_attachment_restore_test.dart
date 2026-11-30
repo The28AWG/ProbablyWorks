@@ -8,6 +8,7 @@ import 'package:pw_agent/agent/exec/live_output_bus.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 
@@ -94,6 +95,7 @@ final class _UnavailableSession implements ChatSessionApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? clientMessageId,
   }) async => throw const AgentApiException(
     409,

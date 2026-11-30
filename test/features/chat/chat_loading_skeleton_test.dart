@@ -121,6 +121,7 @@ class _RealComposer extends StatelessWidget {
     onRemoveAttachment: _noopIndex,
     onSubmit: _noopSend,
     onStop: _noop,
+    onPause: _noop,
   );
 
   static void _noop() {

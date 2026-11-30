@@ -52,6 +52,7 @@ import 'package:pw_agent/core/domain/chat_usage.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/core/domain/mcp_server.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
+import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/security/security_audit.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/local_models.dart';
@@ -2444,6 +2445,7 @@ class RemoteAgentApi
     String chatId,
     String text, {
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
@@ -2457,6 +2459,7 @@ class RemoteAgentApi
       body: {
         'text': text,
         'sendNow': sendNow,
+        'kind': kind.name,
         'attachments': [
           for (final attachment in attachments) _attachmentBody(attachment),
         ],
@@ -2495,7 +2498,13 @@ class RemoteAgentApi
     }
     final turn = json['turnSnapshot'];
     if (turn is Map) {
-      _turnSnapshots[chatId] = _turnSnapshot(Map<String, dynamic>.from(turn));
+      _turnSnapshots[chatId] = _turnSnapshot(
+        Map<String, dynamic>.from(turn),
+        // Верхние поля повторяют снимок для старых сборок сервера и явно
+        // называют состояние. Предпочитаем `turnSnapshot`, если он есть.
+        paused: json['paused'] == true,
+        pauseRequested: json['pauseRequested'] == true,
+      );
     } else if (json['isRunning'] != true) {
       _turnSnapshots.remove(chatId);
     }
@@ -2511,6 +2520,16 @@ class RemoteAgentApi
         ? ''
         : '?reason=${Uri.encodeQueryComponent(reason)}';
     await _send('DELETE', '/chats/$chatId/turn$query');
+  }
+
+  /// Просит остановить ход на границе шага.
+  ///
+  /// [origin] не передаётся: удалённый сервер подписывает действие сессией
+  /// рукопожатия. Принятый запрос сервер подтверждает событием `pauseChanged`,
+  /// а сам ход завершается `turnFinished` с `end: paused`.
+  @override
+  Future<void> pause(String chatId, {ActionOrigin? origin}) async {
+    await _send('POST', '/chats/$chatId/turn/pause');
   }
 
   @override
@@ -4169,6 +4188,7 @@ class RemoteAgentApi
       case 'turnStarted':
         final chatId = _string(json, 'chatId');
         _running.add(chatId);
+        _turnSnapshots.remove(chatId);
         _events.add(AgentTurnStarted(chatId));
       case 'turnSnapshot':
         final chatId = _string(json, 'chatId');
@@ -4185,16 +4205,39 @@ class RemoteAgentApi
             text: snapshot.text,
             reasoning: snapshot.reasoning,
             isRunning: snapshot.isRunning,
+            paused: snapshot.paused,
+            pauseRequested: snapshot.pauseRequested,
           ),
         );
+      case 'pauseChanged':
+        final chatId = _string(json, 'chatId');
+        final requested = json['requested'] == true;
+        final snapshot = _turnSnapshots[chatId];
+        if (snapshot != null) {
+          _turnSnapshots[chatId] = TurnSnapshot(
+            text: snapshot.text,
+            reasoning: snapshot.reasoning,
+            isRunning: snapshot.isRunning,
+            paused: snapshot.paused,
+            pauseRequested: requested,
+          );
+        }
+        _events.add(AgentPauseChanged(chatId, requested: requested));
       case 'turnFinished':
         final chatId = _string(json, 'chatId');
+        final end = _turnEnd(_string(json, 'end'));
         _running.remove(chatId);
-        _turnSnapshots.remove(chatId);
+        if (end == TurnEnd.paused) {
+          // Пауза оставляет ход «продолжаемым»: снимок нужен экрану, который
+          // откроется после события, чтобы сразу показать «Продолжить».
+          _turnSnapshots[chatId] = const TurnSnapshot(paused: true);
+        } else {
+          _turnSnapshots.remove(chatId);
+        }
         _events.add(
           AgentTurnFinished(
             chatId,
-            TurnEnd.values.byName(_string(json, 'end')),
+            end,
             origin: ActionOrigin.fromJson(json['origin']),
           ),
         );
@@ -4858,11 +4901,31 @@ bool _sameDevicePush(
       left.quietHours.utcOffsetMinutes == right.quietHours.utcOffsetMinutes;
 }
 
-TurnSnapshot _turnSnapshot(Map<String, dynamic> json) => TurnSnapshot(
+TurnSnapshot _turnSnapshot(
+  Map<String, dynamic> json, {
+  bool paused = false,
+  bool pauseRequested = false,
+}) => TurnSnapshot(
   text: '${json['text'] ?? ''}',
   reasoning: '${json['reasoning'] ?? ''}',
   isRunning: json['isRunning'] != false,
+  paused: json['paused'] == true || paused,
+  pauseRequested: json['pauseRequested'] == true || pauseRequested,
 );
+
+/// Конец хода из `turnFinished`.
+///
+/// Демон может знать больше значений, чем эта сборка клиента: неизвестный
+/// `end` не должен ронять разбор SSE. Брошенное здесь исключение обрывает
+/// поток, теряет событие и оставляет ход «идущим» до переоткрытия чата.
+/// Неизвестный конец считаем остановкой: она снимает признак работы и не
+/// выдаёт пользователю уведомление о завершении или сбое.
+TurnEnd _turnEnd(String name) {
+  final end = TurnEnd.values.asNameMap()[name];
+  if (end != null) return end;
+  AppLog.root.warning('unknown turn end from server: $name');
+  return TurnEnd.stopped;
+}
 
 ToolRun _run(Map<String, dynamic> json) => ToolRun(
   id: _string(json, 'id'),
@@ -4898,6 +4961,10 @@ QueuedPrompt _queuedPrompt(Map<String, dynamic> json) {
   return QueuedPrompt.user(
     text,
     id: id,
+    // Старый сервер не присылал `kind`: его мягкий drain был steering.
+    kind: json['kind'] == QueuedPromptKind.queue.name
+        ? QueuedPromptKind.queue
+        : QueuedPromptKind.steer,
     attachments: [
       for (final item in (json['attachments'] as List? ?? const []))
         if (item is Map)
@@ -5871,11 +5938,13 @@ final class _RemoteChatSession implements ChatSessionApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? clientMessageId,
   }) => _api.send(
     _chatId,
     text,
     sendNow: sendNow,
+    kind: kind,
     attachments: attachments,
     mentions: mentions,
     clientMessageId: clientMessageId,
@@ -5883,6 +5952,9 @@ final class _RemoteChatSession implements ChatSessionApi {
 
   @override
   Future<void> stop({String? reason}) => _api.stop(_chatId, reason: reason);
+
+  @override
+  Future<void> pause({ActionOrigin? origin}) => _api.pause(_chatId);
 
   @override
   Future<void> continueAfterStepLimit() async {

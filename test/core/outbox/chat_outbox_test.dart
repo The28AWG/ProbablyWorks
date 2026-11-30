@@ -42,6 +42,23 @@ void main() {
       expect(actions.single.clientMessageId, 'm1');
     });
 
+    test(
+      'a queued message keeps its intent across a new store instance',
+      () async {
+        final settings = MemoryClientSettings();
+        final outbox = ChatOutbox(settings);
+        await outbox.enqueue(_message(promptKind: QueuedPromptKind.queue));
+
+        final restored = ChatOutbox(MemoryClientSettings({...settings.values}));
+        await restored.loaded;
+
+        expect(
+          restored.actionsFor('p1', chatId: 'c1').single.promptKind,
+          QueuedPromptKind.queue,
+        );
+      },
+    );
+
     test('an attachment with bytes keeps its server id', () async {
       final settings = MemoryClientSettings();
       final outbox = ChatOutbox(settings);
@@ -97,6 +114,17 @@ void main() {
       await outbox.flush(api, profileId: 'p1');
 
       expect(api.sessionApi.submits, ['m1']);
+      expect(outbox.actionsFor('p1'), isEmpty);
+    });
+
+    test('a queued message keeps its intent when replayed', () async {
+      final api = _FakeChatApi();
+      final outbox = ChatOutbox(MemoryClientSettings());
+      await outbox.enqueue(_message(promptKind: QueuedPromptKind.queue));
+
+      await outbox.flush(api, profileId: 'p1');
+
+      expect(api.sessionApi.receivedKinds, [QueuedPromptKind.queue]);
       expect(outbox.actionsFor('p1'), isEmpty);
     });
 
@@ -234,16 +262,19 @@ void main() {
   });
 }
 
-PendingAction _message({List<AttachmentRef> attachments = const []}) =>
-    PendingAction.message(
-      id: 'action-1',
-      profileId: 'p1',
-      chatId: 'c1',
-      createdAt: DateTime.utc(2026),
-      text: 'hello',
-      clientMessageId: 'm1',
-      attachments: attachments,
-    );
+PendingAction _message({
+  List<AttachmentRef> attachments = const [],
+  QueuedPromptKind promptKind = QueuedPromptKind.steer,
+}) => PendingAction.message(
+  id: 'action-1',
+  profileId: 'p1',
+  chatId: 'c1',
+  createdAt: DateTime.utc(2026),
+  text: 'hello',
+  clientMessageId: 'm1',
+  promptKind: promptKind,
+  attachments: attachments,
+);
 
 PendingAction _queueRemove() => PendingAction.queueRemove(
   id: 'action-q1',
@@ -291,6 +322,7 @@ final class _FakeChatApi implements ChatApi {
 final class _FakeSession implements ChatSessionApi {
   final submits = <String?>[];
   final receivedIds = <String?>[];
+  final receivedKinds = <QueuedPromptKind>[];
   final taken = <String>[];
   var messages = 0;
   var failNextSubmit = false;
@@ -303,9 +335,11 @@ final class _FakeSession implements ChatSessionApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? clientMessageId,
   }) async {
     receivedIds.add(clientMessageId);
+    receivedKinds.add(kind);
     if (goneNextSubmit) {
       goneNextSubmit = false;
       throw const AgentApiException(404, 'chat_not_found', 'chat is gone');

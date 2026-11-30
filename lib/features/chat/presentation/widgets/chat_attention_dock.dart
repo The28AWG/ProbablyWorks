@@ -243,6 +243,30 @@ class _DockBody extends StatelessWidget {
             ),
           ),
         ),
+      if (state.pauseRequested)
+        _DockItem(
+          'pause-requested',
+          AppBanner(
+            message: l10n.chatPauseRequested,
+            icon: Icons.pause_circle_outline,
+            tone: AppTone.info,
+          ),
+        ),
+      if (state.paused)
+        _DockItem(
+          'paused',
+          AppBanner(
+            message: l10n.chatPaused,
+            icon: Icons.pause_circle_outline,
+            tone: AppTone.info,
+            action: FilledButton(
+              onPressed: readOnly
+                  ? null
+                  : () => context.read<ChatBloc>().add(const ChatContinued()),
+              child: Text(l10n.chatPauseResume),
+            ),
+          ),
+        ),
       if (state.stepLimitReached)
         _DockItem(
           'step-limit',
@@ -1505,6 +1529,17 @@ class _QueueCard extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
+                    if (!items[i].isEvent)
+                      Text(
+                        items[i].kind == QueuedPromptKind.steer
+                            ? l10n.queueKindSteer
+                            : l10n.queueKindQueue,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
                     if (_originLabel(l10n, items[i]) case final origin?)
                       Text(
                         origin,

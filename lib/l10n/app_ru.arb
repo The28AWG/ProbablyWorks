@@ -436,7 +436,19 @@
   },
   "composerSend": "Отправить",
   "@composerSend": {
-    "description": "Кнопка отправки: сообщение уйдёт после текущего шага агента."
+    "description": "Кнопка отправки: сообщение уходит сразу, если агент не работает."
+  },
+  "composerQueue": "В очередь на следующий ход",
+  "@composerQueue": {
+    "description": "Кнопка отправки во время хода: сообщение не прерывает текущий шаг и попадает в контекст после финального ответа."
+  },
+  "composerSteer": "Вмешаться в текущий ход",
+  "@composerSteer": {
+    "description": "Кнопка вставляет сообщение в идущий ход на ближайшей границе шага."
+  },
+  "composerPause": "Пауза на границе шага",
+  "@composerPause": {
+    "description": "Кнопка ставит ход на паузу после текущего шага, сохраняя выполненное."
   },
   "composerStop": "Стоп",
   "@composerStop": {
@@ -2048,6 +2060,26 @@
   "queueSendNow": "Отправить сейчас",
   "@queueSendNow": {
     "description": "Tooltip on a queued message: interrupt the current step and send this message now."
+  },
+  "queueKindSteer": "В текущий ход",
+  "@queueKindSteer": {
+    "description": "Пометка элемента очереди, который войдёт в идущий ход на следующем шаге."
+  },
+  "queueKindQueue": "Следующий ход",
+  "@queueKindQueue": {
+    "description": "Пометка элемента очереди, который ждёт завершения текущего хода."
+  },
+  "chatPaused": "Агент на паузе на границе шага. Выполненное сохранено.",
+  "@chatPaused": {
+    "description": "Плашка в открытом чате после паузы."
+  },
+  "chatPauseResume": "Продолжить",
+  "@chatPauseResume": {
+    "description": "Кнопка продолжения хода после паузы без нового сообщения."
+  },
+  "chatPauseRequested": "Пауза начнётся на границе шага…",
+  "@chatPauseRequested": {
+    "description": "Плашка, пока запрос паузы ждёт завершения текущего шага."
   },
   "queueEdit": "Изменить",
   "@queueEdit": {

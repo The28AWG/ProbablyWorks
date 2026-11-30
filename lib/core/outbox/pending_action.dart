@@ -10,6 +10,7 @@ import 'dart:typed_data';
 
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 
 /// Что именно пользователь сделал, пока связи не было.
 ///
@@ -77,6 +78,7 @@ final class PendingAction {
     this.failure,
     this.text,
     this.sendNow = false,
+    this.promptKind = QueuedPromptKind.steer,
     this.attachments = const [],
     this.mentions = const [],
     this.clientMessageId,
@@ -93,7 +95,7 @@ final class PendingAction {
     required DateTime createdAt,
     required String text,
     required String clientMessageId,
-    bool sendNow = false,
+    QueuedPromptKind promptKind = QueuedPromptKind.steer,
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
   }) => PendingAction._(
@@ -104,7 +106,7 @@ final class PendingAction {
     createdAt: createdAt,
     title: text,
     text: text,
-    sendNow: sendNow,
+    promptKind: promptKind,
     attachments: attachments,
     mentions: mentions,
     clientMessageId: clientMessageId,
@@ -235,6 +237,11 @@ final class PendingAction {
         failure: json['failure'] as String?,
         text: json['text'] as String?,
         sendNow: json['sendNow'] == true,
+        // Старая запись хранила только `sendNow`: это было вмешательство в
+        // текущий ход, поэтому без нового поля выбираем steering.
+        promptKind: json['promptKind'] == QueuedPromptKind.queue.name
+            ? QueuedPromptKind.queue
+            : QueuedPromptKind.steer,
         attachments: attachments,
         mentions: mentions,
         clientMessageId: clientMessageId,
@@ -275,7 +282,14 @@ final class PendingAction {
   // --- сообщение -------------------------------------------------------------
 
   final String? text;
+
+  /// Старое поле совместимости: `sendNow` означал немедленное вмешательство.
+  /// Новые действия хранят намерение в [promptKind].
   final bool sendNow;
+
+  /// Вмешаться в текущий ход или открыть следующий после связи.
+  final QueuedPromptKind promptKind;
+
   final List<AttachmentRef> attachments;
   final List<MentionRef> mentions;
   final String? clientMessageId;
@@ -324,6 +338,7 @@ final class PendingAction {
     failure: failure ?? this.failure,
     text: text,
     sendNow: sendNow,
+    promptKind: promptKind,
     attachments: attachments,
     mentions: mentions,
     clientMessageId: clientMessageId,
@@ -362,6 +377,7 @@ final class PendingAction {
     if (kind == PendingActionKind.message) ...{
       'text': text,
       'sendNow': sendNow,
+      'promptKind': promptKind.name,
       'attachments': [for (final item in attachments) _attachmentToJson(item)],
       'mentions': [for (final item in mentions) item.toJson()],
       'clientMessageId': clientMessageId,

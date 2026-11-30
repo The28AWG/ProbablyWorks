@@ -36,6 +36,35 @@ void main() {
     expect(find.byTooltip(l10n.chatOutboxCancel), findsOneWidget);
   });
 
+  testWidgets('a paused turn offers resume without a new message', (
+    tester,
+  ) async {
+    final state = ChatState(chatId: 'c1', paused: true);
+    await tester.pumpWidget(_TestApp(state));
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+    expect(find.text(l10n.chatPaused), findsOneWidget);
+    expect(find.text(l10n.chatPauseResume), findsOneWidget);
+  });
+
+  testWidgets('a pause request explains why the turn is still running', (
+    tester,
+  ) async {
+    final state = ChatState(
+      chatId: 'c1',
+      isRunning: true,
+      pauseRequested: true,
+    );
+    await tester.pumpWidget(_TestApp(state));
+
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+    expect(find.text(l10n.chatPauseRequested), findsOneWidget);
+  });
+
   testWidgets('a cancelled destructive approval explains the missing network', (
     tester,
   ) async {

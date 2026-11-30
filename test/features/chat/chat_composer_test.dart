@@ -87,6 +87,7 @@ class _HarnessState extends State<_Harness> {
             onRemoveAttachment: _noopIndex,
             onSubmit: _noopSend,
             onStop: _noop,
+            onPause: _noop,
           ),
         ),
       ),
@@ -193,7 +194,7 @@ void main() {
     expect(find.byTooltip(l10n.composerStop), findsNothing);
   });
 
-  testWidgets('running agent with an empty field shows only stop', (
+  testWidgets('running agent with an empty field shows pause and stop', (
     tester,
   ) async {
     await tester.pumpWidget(const _Harness(running: true));
@@ -201,10 +202,11 @@ void main() {
     final l10n = AppLocalizations.of(tester.element(find.byType(ChatComposer)));
 
     expect(find.byTooltip(l10n.composerStop), findsOneWidget);
+    expect(find.byTooltip(l10n.composerPause), findsOneWidget);
     expect(find.byTooltip(l10n.composerSend), findsNothing);
   });
 
-  testWidgets('typing while the agent runs swaps stop for send (queue)', (
+  testWidgets('typing while the agent runs offers queue and steer', (
     tester,
   ) async {
     await tester.pumpWidget(const _Harness(running: true));
@@ -216,11 +218,14 @@ void main() {
     expect(find.byTooltip(l10n.composerStop), findsNothing);
     final send = tester.widget<IconButton>(
       find.ancestor(
-        of: find.byTooltip(l10n.composerSend),
+        of: find.byTooltip(l10n.composerQueue),
         matching: find.byType(IconButton),
       ),
     );
     expect(send.onPressed, isNotNull);
+    expect(find.byTooltip(l10n.composerSteer), findsOneWidget);
+    // Пауза доступна на пустом поле, чтобы не вытеснять настройки на узком экране.
+    expect(find.byTooltip(l10n.composerPause), findsNothing);
   });
 
   testWidgets('idle composer with text shows send and no stop', (tester) async {
@@ -319,7 +324,7 @@ void main() {
     // Кнопка отправки появляется при вводе и забирает ширину строки: проверяем и это состояние.
     await tester.enterText(find.byType(TextField).first, 'hello');
     await tester.pumpAndSettle();
-    expect(find.byTooltip(l10n.composerSend), findsOneWidget);
+    expect(find.byTooltip(l10n.composerQueue), findsOneWidget);
     _expectSettingsInsideCard(tester);
   });
 }

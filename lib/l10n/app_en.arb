@@ -436,7 +436,19 @@
   },
   "composerSend": "Send",
   "@composerSend": {
-    "description": "Button that sends the message after the agent finishes its current step."
+    "description": "Button that sends the message and starts a turn when the agent is idle."
+  },
+  "composerQueue": "Queue for next turn",
+  "@composerQueue": {
+    "description": "Send button while the agent runs: the message does not interrupt the current step and is added after the final answer."
+  },
+  "composerSteer": "Steer current turn",
+  "@composerSteer": {
+    "description": "Button that inserts the message into the running turn at the next step boundary."
+  },
+  "composerPause": "Pause at step boundary",
+  "@composerPause": {
+    "description": "Button that pauses the running turn after the current step, keeping completed work."
   },
   "composerStop": "Stop",
   "@composerStop": {
@@ -2048,6 +2060,26 @@
   "queueSendNow": "Send now",
   "@queueSendNow": {
     "description": "Tooltip on a queued message: interrupt the current step and send this message now."
+  },
+  "queueKindSteer": "Into the current turn",
+  "@queueKindSteer": {
+    "description": "Badge on a queued message that will be added at the next step of the running turn."
+  },
+  "queueKindQueue": "Next turn",
+  "@queueKindQueue": {
+    "description": "Badge on a queued message that waits for the running turn to finish."
+  },
+  "chatPaused": "The agent is paused at a step boundary. Completed work is kept.",
+  "@chatPaused": {
+    "description": "Banner in an open chat after the user paused the turn."
+  },
+  "chatPauseResume": "Resume",
+  "@chatPauseResume": {
+    "description": "Button that continues a paused turn without sending a new message."
+  },
+  "chatPauseRequested": "Pausing at the next step boundary…",
+  "@chatPauseRequested": {
+    "description": "Banner while a pause request waits for the current step to finish."
   },
   "queueEdit": "Edit",
   "@queueEdit": {

@@ -684,7 +684,9 @@ final class ChatAttentionService {
     TurnEnd.stepLimit => ChatAttentionTurn.stepLimit,
     TurnEnd.budget => ChatAttentionTurn.budget,
     TurnEnd.stalled => ChatAttentionTurn.stalled,
-    TurnEnd.completed || TurnEnd.stopped => null,
+    // Пауза и Stop — действия пользователя, а не проблема агента: во входящих
+    // они не появляются, иначе каждый осознанный перерыв выглядел бы сбоем.
+    TurnEnd.completed || TurnEnd.stopped || TurnEnd.paused => null,
   };
 
   static bool _sameItems(List<ChatAttention> a, List<ChatAttention> b) {

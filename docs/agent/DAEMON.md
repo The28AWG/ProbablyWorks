@@ -118,8 +118,9 @@ GET    /api/v1/chats/{id}/host-handoff?targetHostId=...  проверка пер
 POST   /api/v1/chats/{id}/host-handoff {"targetHostId":"...","targetWorkspace":"..."}
 
 PUT    /api/v1/chats/{id}/presence   зарегистрировать карточки после перезапуска
-PUT    /api/v1/chats/{id}/turn       продолжить ход после лимита шагов
+PUT    /api/v1/chats/{id}/turn       продолжить ход после лимита шагов или паузы
 DELETE /api/v1/chats/{id}/turn       остановить текущий ход
+POST   /api/v1/chats/{id}/turn/pause поставить ход на паузу на границе шага
 POST   /api/v1/chats/{id}/forks      форк чата
 GET    /api/v1/chats/{id}/side-chats список боковых веток
 POST   /api/v1/chats/{id}/side-chats {"messageId": "...", "title": "..."}
@@ -130,7 +131,7 @@ DELETE /api/v1/chats/{id}/messages/{messageId}/following
 PUT    /api/v1/chats/{id}/draft            {"text": "...", "attachments": [...], "revision": 1}
 PUT    /api/v1/chats/{id}/message-edits    {"edits": {...}, "revision": 1}
 PUT    /api/v1/chats/{id}/read             {"seq": 42, "expectedRevision": 3}
-GET    /api/v1/chats/{id}/session    очередь, ревизия и turnSnapshot
+GET    /api/v1/chats/{id}/session    очередь, ревизия, turnSnapshot и пауза
 PATCH  /api/v1/chats/{id}/queue/{itemId}   {"expectedRevision": 3, "position": 0}
 DELETE /api/v1/chats/{id}/queue/{itemId}?expectedRevision=3
 
@@ -143,7 +144,7 @@ DELETE /api/v1/attention/pause             включить уведомлени
 DELETE /api/v1/attention/{chatId}    убрать проблемное завершение хода
 
 GET    /api/v1/chats/{id}/messages
-POST   /api/v1/chats/{id}/messages   {"text": "...", "sendNow": false, "clientMessageId": "..."}
+POST   /api/v1/chats/{id}/messages   {"text": "...", "sendNow": false, "kind": "steer|queue", "clientMessageId": "..."}
 GET    /api/v1/chats/{id}/runs
 GET    /api/v1/chats/{id}/events     Server-Sent Events по чату
 
@@ -151,6 +152,17 @@ GET    /api/v1/chats/{id}/events     Server-Sent Events по чату
 тем же значением после сетевого таймаута не создаёт второе сообщение и не
 запускает второй ход: сервер проверяет уже записанный идентификатор. Один и
 тот же идентификатор в разных чатах обозначает разные действия.
+
+`kind` необязателен: `steer` вливает сообщение в текущий ход на ближайшей
+границе шага, `queue` не трогает текущий шаг и попадает в контекст после
+финального ответа. Без поля и с неизвестным значением используется `steer`;
+`sendNow: true` всегда прерывает шаг и ставит элемент первым.
+`POST /chats/{id}/turn/pause` отвечает `202` и не ждёт самого шага: завершение
+приходит событием `turnFinished` с `end: "paused"`. `pauseRequested` в ответе
+показывает, принят ли запрос: без идущего хода он `false`. Повторная пауза и
+пауза без хода безопасны. `PUT /chats/{id}/turn` продолжает и паузу, и лимит
+шагов без нового сообщения. `GET /chats/{id}/session` отдаёт `paused` и
+`pauseRequested`, а `turnSnapshot` — те же поля.
 
 PUT    /api/v1/approvals/{id}/decision         {"action": "allowOnce|allowTurn|allowChat|deny"}
 PUT    /api/v1/approvals/{id}/draft            {"text": "...", "expectedRevision": 1}
@@ -721,7 +733,7 @@ snooze_in_past`, неизвестный чат — `404 chat_not_found`. По н
 демонов: клиент просто не показывает карточку, если получил `501
 not_supported`.
 
-SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
+SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, `textDelta`,
 `reasoningDelta`, `turnSnapshot`, `runChanged`, `queueChanged`, `failure`,
 `trustNeeded`, `usage`, `stateChanged`, `chatChanged`, `chatDeleted`,
 `chatReadChanged`, `stateAreaChanged`, `draftChanged`, `approval`,
@@ -753,9 +765,10 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 строит origin пользовательского действия из сессии рукопожатия, а не из тела
 запроса. `origin` есть у `approvalResolved` (вместе с `action`),
 `questionResolved`, `editFileChangesResolved` (вместе с `choice`),
-`turnFinished` при остановке хода и у элементов `queueChanged`; элемент
-очереди помнит устройство, с которого его поставили. Это подпись, а не
-разрешение: права по-прежнему проверяются до записи действия.
+`turnFinished` при остановке или паузе хода и у элементов `queueChanged`;
+элемент очереди помнит устройство, с которого его поставили, и своё намерение
+(`kind`). Это подпись, а не разрешение: права по-прежнему проверяются до
+записи действия.
 
 Переподключение может продолжить журнал вместо полного перечитывания. Клиент
 присылает `Last-Event-ID: <instanceId>:<seq>` (стандартный заголовок SSE) или
@@ -822,8 +835,8 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 удалённый чат, включая скрытых субагентов.
 `queueChanged` несёт полную очередь и
 `queueRevision` только подписчикам этого чата; `turnSnapshot` позволяет догнать
-уже начатый ответ.
-У каждого элемента очереди есть устойчивый `id`. Изменение принимает этот
+уже начатый ответ и несёт `paused`/`pauseRequested`.
+У каждого элемента очереди есть устойчивый `id` и `kind` (`steer` или `queue`). Изменение принимает этот
 `id` и `expectedRevision`; если снимок уже устарел или элемент исчез, сервер
 возвращает `409 queue_conflict` и ничего не меняет. Клиент перечитывает
 `GET /chats/{id}/session`; если элемент ещё в очереди, повторяет действие по

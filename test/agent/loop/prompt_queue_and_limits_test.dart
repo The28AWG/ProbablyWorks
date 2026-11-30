@@ -50,9 +50,10 @@ void main() {
     test('promoteById moves the same item and ignores a missing id', () {
       final queue = PromptQueue()
         ..enqueue(const QueuedPrompt.user('a'))
-        ..enqueue(const QueuedPrompt.user('b'))
+        ..enqueue(const QueuedPrompt.user('b', kind: QueuedPromptKind.queue))
         ..enqueue(const QueuedPrompt.user('c'));
       final last = queue.items.last;
+      final queued = queue.items[1];
 
       expect(queue.promoteById(last.id), isTrue);
       expect(queue.items.first.id, last.id);
@@ -60,6 +61,13 @@ void main() {
       expect(queue.promoteById('missing'), isFalse);
       expect(queue.items.first.text, 'c');
       expect(queue.items.last.text, 'b');
+
+      // «Отправить сейчас» превращает отложенное сообщение во вмешательство:
+      // иначе граница шага оставила бы его до финального ответа.
+      expect(queue.promoteById(queued.id), isTrue);
+      expect(queue.items.first.text, 'b');
+      expect(queue.items.first.id, queued.id);
+      expect(queue.items.first.kind, QueuedPromptKind.steer);
     });
   });
 

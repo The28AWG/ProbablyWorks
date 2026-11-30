@@ -2,6 +2,15 @@ import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:uuid/uuid.dart';
 
+/// Когда элемент очереди должен попасть в ход.
+///
+/// [steer] — пользователь вмешивается в текущий ход: указание вливается в
+/// контекст на ближайшей границе шага, после текущего батча инструментов.
+/// [queue] — сообщение не трогает текущий шаг и попадает в контекст только
+/// после финального ответа хода; агент отвечает на него следующим запросом.
+/// Это разные намерения: «поправь курс» и «займись этим потом».
+enum QueuedPromptKind { steer, queue }
+
 /// Элемент очереди: пользовательский промпт или событие (например, фоновая команда завершилась).
 ///
 /// [id] — устойчивая identity элемента. По ней клиент адресует действие
@@ -16,6 +25,7 @@ class QueuedPrompt {
     this.note,
     this.clientMessageId,
     this.origin,
+    this.kind = QueuedPromptKind.steer,
   }) : isEvent = false;
 
   const QueuedPrompt.event(this.text, {this.id = '', this.origin})
@@ -23,6 +33,7 @@ class QueuedPrompt {
       mentions = const [],
       note = null,
       clientMessageId = null,
+      kind = QueuedPromptKind.steer,
       isEvent = true;
 
   final String id;
@@ -30,6 +41,13 @@ class QueuedPrompt {
   final List<AttachmentRef> attachments;
   final List<MentionRef> mentions;
   final bool isEvent;
+
+  /// Намерение пользователя: вмешаться в текущий ход или уйти после его
+  /// финального ответа.
+  ///
+  /// События агента всегда относятся к текущему ходу: их нельзя откладывать
+  /// до следующего, иначе фоновая команда завершилась бы уже в другом разговоре.
+  final QueuedPromptKind kind;
 
   /// Идентификатор отправки от клиента. Переживает очередь и запись сообщения,
   /// чтобы повтор запроса после таймаута был распознан как то же действие.
@@ -48,6 +66,25 @@ class QueuedPrompt {
   /// разрешение на действие.
   final ActionOrigin? origin;
 
+  /// Копия элемента, адресованная текущему ходу.
+  ///
+  /// «Отправить сейчас» превращает отложенное сообщение во вмешательство:
+  /// без этого граница шага оставила бы его в очереди до финального ответа,
+  /// хотя шаг уже прерван ради него. События и так относятся к текущему ходу
+  /// и возвращаются без изменений.
+  QueuedPrompt asSteer() => kind == QueuedPromptKind.steer || isEvent
+      ? this
+      : QueuedPrompt.user(
+          text,
+          id: id,
+          attachments: attachments,
+          mentions: mentions,
+          note: note,
+          clientMessageId: clientMessageId,
+          origin: origin,
+          kind: QueuedPromptKind.steer,
+        );
+
   /// Копия элемента с назначенной identity.
   QueuedPrompt withId(String value) => isEvent
       ? QueuedPrompt.event(text, id: value, origin: origin)
@@ -59,12 +96,13 @@ class QueuedPrompt {
           note: note,
           clientMessageId: clientMessageId,
           origin: origin,
+          kind: kind,
         );
 }
 
 /// Очередь ввода во время хода агента.
 /// Soft drain: элементы вливаются в контекст на границе шага (после батча инструментов).
-/// Send now: элемент встаёт в начало очереди, текущий шаг модели прерывается.
+/// Send now: элемент встаёт в начало как вмешательство в текущий ход, шаг модели прерывается.
 class PromptQueue {
   PromptQueue();
 
@@ -92,17 +130,37 @@ class PromptQueue {
     return taken;
   }
 
+  /// Забирает элементы, для которых [test] истинно, сохраняя их порядок.
+  ///
+  /// Нужен границе шага: steering вливается в текущий ход, а очередь
+  /// следующего хода остаётся на месте.
+  List<QueuedPrompt> drainWhere(bool Function(QueuedPrompt item) test) {
+    final taken = <QueuedPrompt>[];
+    _items.removeWhere((item) {
+      if (!test(item)) return false;
+      taken.add(item);
+      return true;
+    });
+    return taken;
+  }
+
   /// Вынимает элемент по устойчивому id; null, если элемента уже нет.
   QueuedPrompt? takeById(String id) {
     final index = _items.indexWhere((item) => item.id == id);
     return index < 0 ? null : _items.removeAt(index);
   }
 
-  /// Переставляет элемент с [id] в начало. false — элемента уже нет.
+  /// Поднимает элемент в начало и делает его вмешательством в текущий ход.
+  ///
+  /// «Отправить сейчас» обещает, что сообщение попадёт в ближайший запрос:
+  /// без смены [QueuedPromptKind] граница шага оставила бы его до финального
+  /// ответа, хотя шаг уже прерван ради него.
+  ///
+  /// Возвращает false, если элемента уже нет.
   bool promoteById(String id) {
     final item = takeById(id);
     if (item == null) return false;
-    _items.insert(0, item);
+    _items.insert(0, item.asSteer());
     return true;
   }
 

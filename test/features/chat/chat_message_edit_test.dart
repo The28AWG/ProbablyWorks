@@ -179,6 +179,7 @@ void main() {
             onRemoveAttachment: _noopIndex,
             onSubmit: (_) => sent++,
             onStop: _noop,
+            onPause: _noop,
           ),
         ),
       ),

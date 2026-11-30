@@ -80,6 +80,8 @@ class ChatState extends Equatable {
     this.stepLimitReached = false,
     this.budgetReached = false,
     this.stalledReached = false,
+    this.paused = false,
+    this.pauseRequested = false,
     this.failure,
     this.failureModelMissing = false,
     this.failureNewChatOffline = false,
@@ -337,6 +339,13 @@ class ChatState extends Equatable {
 
   /// Ход остановлен: агент повторял действия без нового результата.
   final bool stalledReached;
+
+  /// Ход остановлен паузой и продолжается без нового сообщения.
+  final bool paused;
+
+  /// Пауза запрошена и ждёт ближайшей границы шага.
+  final bool pauseRequested;
+
   final String? failure;
 
   /// Последняя ошибка — модель не найдена на сервере (см. [failureIsModelMissing]).
@@ -444,6 +453,8 @@ class ChatState extends Equatable {
     bool? stepLimitReached,
     bool? budgetReached,
     bool? stalledReached,
+    bool? paused,
+    bool? pauseRequested,
     String? failure,
     bool? failureModelMissing,
     bool? failureNewChatOffline,
@@ -513,6 +524,8 @@ class ChatState extends Equatable {
     stepLimitReached: stepLimitReached ?? this.stepLimitReached,
     budgetReached: budgetReached ?? this.budgetReached,
     stalledReached: stalledReached ?? this.stalledReached,
+    paused: paused ?? this.paused,
+    pauseRequested: pauseRequested ?? this.pauseRequested,
     failure: clearFailure ? null : (failure ?? this.failure),
     failureModelMissing: failureModelMissing ?? this.failureModelMissing,
     failureNewChatOffline: failureNewChatOffline ?? this.failureNewChatOffline,
@@ -599,6 +612,8 @@ class ChatState extends Equatable {
     stepLimitReached,
     budgetReached,
     stalledReached,
+    paused,
+    pauseRequested,
     failure,
     failureModelMissing,
     failureNewChatOffline,

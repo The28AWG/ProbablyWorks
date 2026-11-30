@@ -229,6 +229,7 @@ final class ChatOutbox {
                 attachments: action.attachments,
                 mentions: action.mentions,
                 sendNow: action.sendNow,
+                kind: action.promptKind,
                 clientMessageId: action.clientMessageId,
               );
         case PendingActionKind.queuePromote:

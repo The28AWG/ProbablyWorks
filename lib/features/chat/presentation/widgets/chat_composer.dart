@@ -45,6 +45,7 @@ class ChatComposer extends StatelessWidget {
     required this.onRemoveAttachment,
     required this.onSubmit,
     required this.onStop,
+    required this.onPause,
     this.onCompanion,
     this.onGuestHandoff,
     this.onInputFocus,
@@ -88,9 +89,15 @@ class ChatComposer extends StatelessWidget {
   final ValueChanged<ReasoningPreference> onReasoningSelected;
   final void Function(int index) onRemoveAttachment;
 
-  /// Отправка; `sendNow` — Ctrl/Cmd+Enter во время работы агента (вперёд очереди).
-  final void Function(bool sendNow) onSubmit;
+  /// Отправка. `true` — Ctrl/Cmd+Enter или кнопка «вмешаться»: указание
+  /// учитывается на следующем шаге текущего хода. `false` — сообщение не
+  /// трогает текущий шаг и уходит после финального ответа.
+  final void Function(bool steer) onSubmit;
   final VoidCallback onStop;
+
+  /// Пауза на границе шага: выполненное сохраняется, продолжение — отдельной
+  /// кнопкой в доке.
+  final VoidCallback onPause;
 
   /// Фокус поля ввода. Нижний композер сообщает им, что пользователь вернулся к новому сообщению.
   final ValueChanged<bool>? onInputFocus;
@@ -230,9 +237,15 @@ class ChatComposer extends StatelessWidget {
                     busy: busy,
                     submitting: submitting,
                     editing: editing,
-                    sendTooltip: l10n.composerSend,
+                    sendTooltip: busy && !editing
+                        ? l10n.composerQueue
+                        : l10n.composerSend,
+                    steerTooltip: l10n.composerSteer,
+                    pauseTooltip: l10n.composerPause,
                     stopTooltip: l10n.composerStop,
                     onSend: () => onSubmit(false),
+                    onSteer: () => onSubmit(true),
+                    onPause: onPause,
                     onStop: onStop,
                   ),
                 ],
@@ -247,14 +260,18 @@ class ChatComposer extends StatelessWidget {
   }
 }
 
-/// Одна кнопка действия справа от строки настроек. Её состояние выбирается по полю и работе агента:
+/// Кнопки действия справа от строки настроек. Их набор выбирается по полю и работе агента:
 ///
-/// - есть текст или вложения: отправка (во время работы — очередь), стоп скрыт;
-/// - поле пустое и агент работает: только стоп;
+/// - есть текст или вложения: отправка. Во время работы это очередь следующего
+///   хода, рядом — «вмешаться» (учесть указание на следующем шаге);
+/// - поле пустое и агент работает: пауза и стоп;
 /// - поле пустое и агент не работает: ничего, место справа освобождается.
 ///
-/// Правка сообщения ([editing]) показывает только отправку: остановки нет, отмена живёт снаружи
-/// карточки. Отправка блокируется, пока правка уже ушла ([submitting]).
+/// При введённом тексте пауза скрыта, чтобы не вытеснять настройки на узком
+/// экране: текст можно поставить в очередь и затем нажать паузу. Правка
+/// сообщения ([editing]) показывает только отправку:
+/// остановки нет, отмена живёт снаружи карточки. Отправка блокируется, пока
+/// правка уже ушла ([submitting]).
 ///
 /// Переход между состояниями плавный ([ChatMorph]). Ключи у кнопок обязательны, иначе смену не видно.
 class _ActionSlot extends StatelessWidget {
@@ -265,8 +282,12 @@ class _ActionSlot extends StatelessWidget {
     required this.submitting,
     required this.editing,
     required this.sendTooltip,
+    required this.steerTooltip,
+    required this.pauseTooltip,
     required this.stopTooltip,
     required this.onSend,
+    required this.onSteer,
+    required this.onPause,
     required this.onStop,
   });
 
@@ -276,8 +297,12 @@ class _ActionSlot extends StatelessWidget {
   final bool submitting;
   final bool editing;
   final String sendTooltip;
+  final String steerTooltip;
+  final String pauseTooltip;
   final String stopTooltip;
   final VoidCallback onSend;
+  final VoidCallback onSteer;
+  final VoidCallback onPause;
   final VoidCallback onStop;
 
   @override
@@ -288,24 +313,52 @@ class _ActionSlot extends StatelessWidget {
           final canSend = hasAttachments || value.text.trim().isNotEmpty;
           final showStop = !editing && !canSend && busy;
           final showSend = canSend;
-          return ChatMorph(
-            child: showSend
-                ? IconButton.filled(
-                    key: const ValueKey('send'),
-                    visualDensity: VisualDensity.compact,
-                    tooltip: sendTooltip,
-                    icon: const Icon(Icons.arrow_upward),
-                    onPressed: submitting ? null : onSend,
-                  )
-                : showStop
-                ? IconButton.filledTonal(
-                    key: const ValueKey('stop'),
-                    visualDensity: VisualDensity.compact,
-                    tooltip: stopTooltip,
-                    icon: const Icon(Icons.stop),
-                    onPressed: onStop,
-                  )
-                : const SizedBox.shrink(key: ValueKey('none')),
+          // Пауза живёт рядом со стопом: в строке с очередью и steering уже
+          // две кнопки, а третий значок вытесняет настройки на узком экране.
+          final showPause = !editing && busy && !canSend;
+          final showSteer = !editing && busy && canSend;
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (showPause)
+                IconButton.filledTonal(
+                  key: const ValueKey('pause'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: pauseTooltip,
+                  icon: const Icon(Icons.pause),
+                  onPressed: onPause,
+                ),
+              if (showSteer) ...[
+                const SizedBox(width: AppSpacing.xs),
+                IconButton.filledTonal(
+                  key: const ValueKey('steer'),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: steerTooltip,
+                  icon: const Icon(Icons.bolt),
+                  onPressed: submitting ? null : onSteer,
+                ),
+              ],
+              if (showPause || showSteer) const SizedBox(width: AppSpacing.xs),
+              ChatMorph(
+                child: showSend
+                    ? IconButton.filled(
+                        key: const ValueKey('send'),
+                        visualDensity: VisualDensity.compact,
+                        tooltip: sendTooltip,
+                        icon: const Icon(Icons.arrow_upward),
+                        onPressed: submitting ? null : onSend,
+                      )
+                    : showStop
+                    ? IconButton.filledTonal(
+                        key: const ValueKey('stop'),
+                        visualDensity: VisualDensity.compact,
+                        tooltip: stopTooltip,
+                        icon: const Icon(Icons.stop),
+                        onPressed: onStop,
+                      )
+                    : const SizedBox.shrink(key: ValueKey('none')),
+              ),
+            ],
           );
         },
       );

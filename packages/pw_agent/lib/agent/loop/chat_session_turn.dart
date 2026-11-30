@@ -94,10 +94,25 @@ extension _ChatSessionTurn on ChatSession {
       _turnHistory = null;
       // Решение уже записано в запуск. Следующее открытие читает базу, а не эту карту.
       _parked.clear();
-      // Источник остановки относится только к завершившемуся ходу: следующий
-      // Stop без устройства не должен унаследовать чужую подпись.
-      final stopOrigin = end == TurnEnd.stopped ? _stopOrigin : null;
+      // Источник остановки или паузы относится только к завершившемуся ходу:
+      // следующий Stop без устройства не должен унаследовать чужую подпись.
+      final stopOrigin = switch (end) {
+        TurnEnd.stopped => _stopOrigin,
+        TurnEnd.paused => _pauseOrigin,
+        _ => null,
+      };
       _stopOrigin = null;
+      _pauseOrigin = null;
+      final hadPauseRequest = _pauseRequested;
+      _pauseRequested = false;
+      // Пауза — единственный конец, после которого ход можно продолжить без
+      // нового сообщения. Все остальные завершения снимают это состояние.
+      _paused = end == TurnEnd.paused;
+      if (hadPauseRequest && end != TurnEnd.paused) {
+        // Запрос пришёл слишком поздно: ход успел завершиться сам. Остальные
+        // окна должны убрать «Пауза запрошена», а не ждать её вечно.
+        _emit(AgentPauseChanged(chatId, requested: false));
+      }
       _emit(AgentTurnFinished(chatId, end, origin: stopOrigin));
       // Проблемное завершение остаётся во входящих до нового хода или
       // ручного скрытия. Обычное завершение даёт только непрочитанное.
@@ -122,6 +137,8 @@ extension _ChatSessionTurn on ChatSession {
         unawaited(_notify(AgentNoticeKind.turnBudgetReached));
       case TurnEnd.stalled:
         unawaited(_notify(AgentNoticeKind.progressStalled));
+      case TurnEnd.paused:
+      // Пауза — действие пользователя: он и так знает, что ход остановлен.
       case TurnEnd.stopped:
     }
   }
@@ -434,6 +451,9 @@ extension _ChatSessionTurn on ChatSession {
     var lengthContinues = 0;
     while (true) {
       if (turn.isCancelled) return TurnEnd.stopped;
+      // Пауза действует до нового шага: текущий уже доигран. Очередь и
+      // steering остаются, продолжение заберёт их из того же места.
+      if (_pauseRequested) return TurnEnd.paused;
       await _drainQueue();
 
       var prepared = await _prepare(limits);
@@ -504,6 +524,18 @@ extension _ChatSessionTurn on ChatSession {
           if (budgetReason != null) {
             _log.info('turn budget reached: $budgetReason');
             return TurnEnd.budget;
+          }
+          // Если остались только сообщения «на следующий ход», текущий ответ
+          // уже финальный: вливаем их сами, иначе следующий запрос к модели
+          // ушёл бы без нового пользовательского сообщения. Ход при этом не
+          // заканчивается: счётчик шагов и бюджет остаются прежними, а при их
+          // исчерпании сообщение заберёт продолжение уже новым ходом.
+          // При паузе ничего не трогаем — продолжение начнёт следующий ход.
+          if (_pauseRequested) return TurnEnd.paused;
+          if (!_queue.items.any(
+            (item) => item.kind == QueuedPromptKind.steer,
+          )) {
+            await _drainQueue(includeQueued: true);
           }
           continue;
         }

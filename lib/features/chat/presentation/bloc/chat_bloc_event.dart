@@ -64,13 +64,17 @@ final class ChatSubmitted extends ChatEvent {
     required this.clientMessageId,
     this.attachments = const [],
     this.mentions = const [],
-    this.sendNow = false,
+    this.kind = QueuedPromptKind.steer,
   });
 
   final String text;
   final List<AttachmentRef> attachments;
   final List<MentionRef> mentions;
-  final bool sendNow;
+
+  /// Вмешаться в текущий ход ([QueuedPromptKind.steer]) или открыть следующий
+  /// ([QueuedPromptKind.queue]). Пока агент свободен, значение не влияет:
+  /// сообщение сразу становится ходом.
+  final QueuedPromptKind kind;
 
   /// Устойчивый идентификатор отправки. Создаётся вместе с событием, поэтому
   /// повторная доставка того же события не создаёт второе сообщение.
@@ -89,6 +93,11 @@ final class ChatPendingActionCancelled extends ChatEvent {
 
 final class ChatStopped extends ChatEvent {
   const ChatStopped();
+}
+
+/// Попросить остановить ход на границе шага, сохранив выполненное.
+final class ChatPauseRequested extends ChatEvent {
+  const ChatPauseRequested();
 }
 
 /// Убрать подпись действия, закрывшего карточку на другом устройстве.

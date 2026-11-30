@@ -22,12 +22,25 @@ final class AgentTurnFinished extends AgentEvent {
 
   final TurnEnd end;
 
-  /// Источник остановки: устройство, с которого нажали Stop.
+  /// Источник остановки или паузы: устройство, с которого нажали кнопку.
   ///
-  /// Заполняется только для [TurnEnd.stopped]. Обычное завершение — решение
-  /// агента, а не действие пользователя, и подписывать его устройством
+  /// Заполняется для [TurnEnd.stopped] и [TurnEnd.paused]. Обычное завершение —
+  /// решение агента, а не действие пользователя, и подписывать его устройством
   /// незачем.
   final ActionOrigin? origin;
+}
+
+/// Запрос паузы ожидает ближайшей границы шага.
+///
+/// Отдельное событие, а не только флаг в снимке: пауза, нажатая на одном
+/// устройстве, должна сразу объяснить остальным окнам, почему ход ещё не
+/// остановился.
+final class AgentPauseChanged extends AgentEvent {
+  const AgentPauseChanged(super.chatId, {required this.requested});
+
+  /// true — пауза запрошена и ждёт границы шага; false — запрос снят или ход
+  /// уже завершился.
+  final bool requested;
 }
 
 /// Сообщение записано в БД.
@@ -66,11 +79,19 @@ final class AgentTurnSnapshot extends AgentEvent {
     this.text = '',
     this.reasoning = '',
     this.isRunning = true,
+    this.paused = false,
+    this.pauseRequested = false,
   });
 
   final String text;
   final String reasoning;
   final bool isRunning;
+
+  /// Ход остановлен паузой и ждёт продолжения.
+  final bool paused;
+
+  /// Пауза запрошена и ждёт границы шага.
+  final bool pauseRequested;
 }
 
 final class AgentRunChanged extends AgentEvent {
@@ -157,6 +178,12 @@ enum TurnEnd {
 
   /// Пользователь нажал Stop.
   stopped,
+
+  /// Пользователь поставил ход на паузу на границе шага.
+  ///
+  /// Выполненное сохранено в истории и очереди, а продолжение запускается без
+  /// нового сообщения — с этого же устройства или с другого.
+  paused,
 
   /// Достигнут лимит шагов: продолжение по кнопке.
   stepLimit,

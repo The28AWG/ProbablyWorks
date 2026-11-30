@@ -1,4 +1,5 @@
 import 'package:pw_agent/agent/api/draft_persistence.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
@@ -22,11 +23,19 @@ final class TurnSnapshot {
     this.text = '',
     this.reasoning = '',
     this.isRunning = false,
+    this.paused = false,
+    this.pauseRequested = false,
   });
 
   final String text;
   final String reasoning;
   final bool isRunning;
+
+  /// Ход остановлен паузой и продолжается без нового сообщения.
+  final bool paused;
+
+  /// Пауза запрошена и ждёт границы шага.
+  final bool pauseRequested;
 
   bool get isEmpty => text.isEmpty && reasoning.isEmpty;
 }
@@ -298,9 +307,18 @@ abstract interface class ChatSessionApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? clientMessageId,
   });
   Future<void> stop({String? reason});
+
+  /// Просит остановить ход на границе шага, сохранив выполненное.
+  ///
+  /// Продолжение — [continueAfterStepLimit] без нового сообщения. Если ход не
+  /// идёт, запрос ничего не делает. [origin] — устройство, с которого нажали
+  /// паузу; удалённый сервер подписывает действие сам.
+  Future<void> pause({ActionOrigin? origin});
+
   Future<void> continueAfterStepLimit();
   Future<bool> regenerateLast();
 

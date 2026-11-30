@@ -4,6 +4,7 @@ import 'package:pw_agent/agent/domain/search.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
 
@@ -191,12 +192,16 @@ abstract interface class AgentApi {
     String chatId,
     String text, {
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
     ActionOrigin? origin,
   });
   Future<void> stop(String chatId, {String? reason, ActionOrigin? origin});
+
+  /// Пауза на границе шага. Повторный запрос безопасен.
+  Future<void> pause(String chatId, {ActionOrigin? origin});
 
   /// Продолжает незавершённые шаги после локального перезапуска.
   Future<void> resumeAfterRestart();

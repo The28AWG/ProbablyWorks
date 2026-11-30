@@ -164,6 +164,20 @@ class ChatSession {
       'change the approach or finish the task';
 
   bool _running = false;
+
+  /// Ход остановлен паузой и может быть продолжен без нового сообщения.
+  ///
+  /// Состояние живёт в памяти сессии: после перезапуска демона история
+  /// остаётся, но «продолжить» уже не отличить от нового хода. Долговечное
+  /// восстановление — отдельная задача E4.
+  bool _paused = false;
+
+  /// Пауза запрошена и ждёт ближайшей границы шага.
+  bool _pauseRequested = false;
+
+  /// Устройство, с которого запросили паузу: попадает в `turnFinished`.
+  ActionOrigin? _pauseOrigin;
+
   CancelToken? _turnCancel;
   CancelToken? _stepCancel;
 
@@ -256,6 +270,9 @@ class ChatSession {
   /// чтобы [whenIdle] всегда знал, чего ждать.
   void _beginTurn() {
     _running = true;
+    // Новый ход (в том числе продолжение после паузы) больше не «ждёт
+    // продолжения»: баннер паузы снимается до первого события шага.
+    _paused = false;
     // Пока идёт новый ход, прошлое проблемное завершение не показывается:
     // пользователь уже продолжил работу, а итог хода заменит старую ошибку.
     _hub.attention.turnStarted(chatId);
@@ -278,6 +295,8 @@ class ChatSession {
     text: _liveText.toString(),
     reasoning: _liveReasoning.toString(),
     isRunning: _running,
+    paused: _paused,
+    pauseRequested: _pauseRequested,
   );
 
   /// Есть ли подписчик на события этой сессии (локальный UI или API-адаптер).
@@ -288,6 +307,9 @@ class ChatSession {
   /// события. Иначе новый экземпляр потерял бы наблюдаемое состояние.
   bool get canEvict =>
       !_running &&
+      // Пауза — наблюдаемое состояние: вытеснение потеряло бы кнопку
+      // «Продолжить» до нового сообщения, хотя история уже сохранена.
+      !_paused &&
       !hasEventListeners &&
       _queue.isEmpty &&
       _parked.isEmpty &&
@@ -318,6 +340,10 @@ class ChatSession {
   /// сработала позже срока). Пишется отдельным событием: [text] остаётся
   /// ровно тем, что было запланировано.
   ///
+  /// [kind] отделяет вмешательство в текущий ход ([QueuedPromptKind.steer])
+  /// от сообщения на следующий ход ([QueuedPromptKind.queue]). Без явного
+  /// значения сохраняется прежнее поведение: мягкий drain на границе шага.
+  ///
   /// [clientMessageId] делает отправку идемпотентной. Повтор с тем же id
   /// возвращает исход первой попытки: таймаут после успешной записи не должен
   /// запускать второй ход или создавать второе сообщение.
@@ -326,6 +352,7 @@ class ChatSession {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     String? note,
     String? clientMessageId,
     ActionOrigin? origin,
@@ -338,6 +365,7 @@ class ChatSession {
         attachments: attachments,
         mentions: mentions,
         sendNow: sendNow,
+        kind: kind,
         note: note,
         origin: origin,
       );
@@ -352,6 +380,7 @@ class ChatSession {
           attachments: attachments,
           mentions: mentions,
           sendNow: sendNow,
+          kind: kind,
           note: note,
           origin: origin,
         ).whenComplete(() {
@@ -371,6 +400,7 @@ class ChatSession {
     required List<AttachmentRef> attachments,
     required List<MentionRef> mentions,
     required bool sendNow,
+    required QueuedPromptKind kind,
     required String? note,
     required ActionOrigin? origin,
   }) async {
@@ -385,6 +415,7 @@ class ChatSession {
       attachments: attachments,
       mentions: mentions,
       sendNow: sendNow,
+      kind: kind,
       note: note,
       clientMessageId: clientMessageId,
       origin: origin,
@@ -396,6 +427,7 @@ class ChatSession {
     required List<AttachmentRef> attachments,
     required List<MentionRef> mentions,
     required bool sendNow,
+    required QueuedPromptKind kind,
     required String? note,
     String? clientMessageId,
     ActionOrigin? origin,
@@ -413,7 +445,13 @@ class ChatSession {
       note: note,
       clientMessageId: clientMessageId,
       origin: origin,
+      // «Отправить сейчас» прерывает шаг и вмешивается в текущий ход, поэтому
+      // его элемент обязан быть steering, даже если клиент прислал queue.
+      kind: sendNow ? QueuedPromptKind.steer : kind,
     );
+    // Новое сообщение после паузы — это новый ход, а не продолжение старого:
+    // снимаем паузу, иначе баннер «Продолжить» остался бы висеть.
+    _paused = false;
     if (!_running) {
       _beginTurn();
       await _persistPrompt(prompt);
@@ -429,7 +467,8 @@ class ChatSession {
     _emitQueue();
   }
 
-  /// Элемент очереди — отправить сейчас: встаёт первым, текущий шаг прерывается.
+  /// Элемент очереди — отправить сейчас: встаёт первым, становится
+  /// вмешательством в текущий ход, а текущий шаг прерывается.
   /// Если хода нет (например, после Stop), ход запускается сразу.
   ///
   /// [expectedRevision] — ревизия очереди, на которой основано действие.
@@ -494,6 +533,10 @@ class ChatSession {
   /// карточек и событие завершения хода.
   Future<void> stop({String? reason, ActionOrigin? origin}) async {
     if (_running) _stopOrigin = origin;
+    // Stop отменяет отложенную паузу: иначе следующий ход унаследовал бы
+    // чужое намерение и остановился бы на первом же шаге.
+    _pauseRequested = false;
+    _pauseOrigin = null;
     _turnCancel?.cancel();
     _stepCancel?.cancel();
     // Карточка ещё не в брокере: cancelChat её не видит, а планировщик ждёт это будущее.
@@ -508,6 +551,22 @@ class ChatSession {
         unawaited(_hub.registry.stopChat(chatId, force: true));
       }
     });
+  }
+
+  /// Просит остановить ход на ближайшей границе шага, сохранив выполненное.
+  ///
+  /// В отличие от [stop], текущий шаг модели и батч инструментов доигрываются:
+  /// обрывать их означало бы потерять уже полученный результат. Пауза,
+  /// запрошенная до следующего шага, не запускает его; очередь и steering
+  /// остаются на месте. Продолжение — [continueAfterStepLimit] без нового
+  /// сообщения.
+  ///
+  /// Если ход не идёт, запрос ничего не делает: паузы «на будущее» нет.
+  Future<void> pause({ActionOrigin? origin}) async {
+    if (!_running || _pauseRequested) return;
+    _pauseRequested = true;
+    _pauseOrigin = origin;
+    _emit(AgentPauseChanged(chatId, requested: true));
   }
 
   /// Показывает неотвеченные карточки этого чата и продолжает ход с места ожидания.
@@ -707,14 +766,19 @@ class ChatSession {
     );
   }
 
-  /// Продолжить после лимита шагов или бюджета хода.
+  /// Продолжить после лимита шагов, бюджета или паузы.
   ///
-  /// Оба случая завершают ход одинаково, поэтому кнопка одна: новый ход
-  /// получает свежий счётчик шагов и свежий бюджет.
+  /// Все случаи завершают ход одинаково, поэтому кнопка одна: новый ход
+  /// получает свежий счётчик шагов и свежий бюджет и не требует нового
+  /// сообщения. Отложенная очередь следующего хода вливается до первого
+  /// запроса: иначе модель получила бы вопрос без новых данных.
   Future<void> continueAfterStepLimit() async {
     _throwIfHandingOff();
     if (_running) return;
+    _pauseRequested = false;
+    _pauseOrigin = null;
     _beginTurn();
+    if (_queue.isNotEmpty) await _drainQueue(includeQueued: true);
     unawaited(_runTurn());
   }
 

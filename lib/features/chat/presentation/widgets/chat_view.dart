@@ -46,6 +46,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/domain/host.dart';
@@ -435,8 +436,9 @@ class _ChatBodyState extends State<ChatBody> {
                           : null,
                       onRemoveAttachment: (index) =>
                           bloc.add(ChatAttachmentRemoved(index)),
-                      onSubmit: (sendNow) => _submit(bloc, sendNow: sendNow),
+                      onSubmit: (steer) => _submit(bloc, steer: steer),
                       onStop: () => bloc.add(const ChatStopped()),
+                      onPause: () => bloc.add(const ChatPauseRequested()),
                       onInputFocus: _onComposerFocus,
                       onSearchMentions: _mentionProjectId == null
                           ? null
@@ -1259,7 +1261,7 @@ class _ChatBodyState extends State<ChatBody> {
     );
   }
 
-  void _submit(ChatBloc bloc, {required bool sendNow}) {
+  void _submit(ChatBloc bloc, {required bool steer}) {
     // Пока чат загружается, сообщение ушло бы в чат, который ещё не открыт: текст остаётся в поле.
     if (bloc.state.loading) return;
     final text = _composer.text;
@@ -1271,7 +1273,7 @@ class _ChatBodyState extends State<ChatBody> {
         text,
         attachments: attachments,
         mentions: _composer.mentions,
-        sendNow: sendNow,
+        kind: steer ? QueuedPromptKind.steer : QueuedPromptKind.queue,
         // Идентификатор создаётся один раз на действие. Повторная доставка
         // того же события не создаст второе сообщение после потерянного ответа.
         clientMessageId: const Uuid().v4(),
@@ -1631,8 +1633,10 @@ class _MessageEditComposer extends StatelessWidget {
             context.read<ChatBloc>().add(ChatReasoningChanged(reasoning)),
         onRemoveAttachment: onRemoveAttachment,
         onSubmit: (_) => onSubmit(),
-        // Остановка в правке не показывается: кнопка есть только у нижнего композера.
+        // Остановка и пауза в правке не показываются: кнопки есть только у
+        // нижнего композера.
         onStop: _noop,
+        onPause: _noop,
       ),
     );
   }

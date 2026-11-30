@@ -92,6 +92,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       _locallyStopped = state.isRunning;
       await _session?.stop();
     });
+    on<ChatPauseRequested>((_, emit) async {
+      // Наблюдатель не управляет общим ходом: пауза изменила бы чат, которым
+      // владеет другой экран, как и Stop.
+      if (state.readOnly || !state.isRunning) return;
+      emit(state.copyWith(pauseRequested: true));
+      await _session?.pause();
+    });
     on<ChatDraftConflictKeepLocal>(_onConflictKeepLocal);
     on<ChatDraftConflictAcceptRemote>(_onConflictAcceptRemote);
     on<_ConflictChanged>(_onConflictChanged);
@@ -381,6 +388,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         contextWindowKnown: limit != null,
         draftId: state.draftId,
         isRunning: _session?.isRunning ?? false,
+        paused: _session?.turnSnapshot.paused ?? false,
+        pauseRequested: _session?.turnSnapshot.pauseRequested ?? false,
         queue: _visibleQueueItems(chatId: event.chatId),
         pendingActions: _outboxActions(event.chatId),
         approvals: _hub.broker.pendingApprovals(event.chatId),
@@ -463,6 +472,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       approvals: hub.broker.pendingApprovals(chat.id),
       questions: hub.broker.pendingQuestions(chat.id),
       isRunning: session.isRunning,
+      paused: session.turnSnapshot.paused,
+      pauseRequested: session.turnSnapshot.pauseRequested,
       queue: session.queue,
       draft: draft.text,
       attachments: draft.attachments,
@@ -758,6 +769,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       compactionInfo: usage.compaction,
       clearCompactionInfo: usage.compaction == null,
       isRunning: _session?.isRunning ?? false,
+      paused: _session?.turnSnapshot.paused ?? false,
+      pauseRequested: _session?.turnSnapshot.pauseRequested ?? false,
       streamText: turn.text,
       streamReasoning: turn.reasoning,
       queue: _visibleQueueItems(chatId: event.chatId),
@@ -990,7 +1003,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         event.text,
         attachments: event.attachments,
         mentions: event.mentions,
-        sendNow: event.sendNow,
+        kind: event.kind,
         // Идентификатор создан вместе с событием: повторная доставка той же
         // отправки не создаст второе сообщение после потерянного ответа.
         clientMessageId: event.clientMessageId,
@@ -1069,7 +1082,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         createdAt: DateTime.now().toUtc(),
         text: event.text,
         clientMessageId: event.clientMessageId,
-        sendNow: event.sendNow,
+        promptKind: event.kind,
         attachments: event.attachments,
         mentions: event.mentions,
       );
@@ -2596,6 +2609,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             stepLimitReached: false,
             budgetReached: false,
             stalledReached: false,
+            paused: false,
+            pauseRequested: false,
             clearFailure: true,
             streamText: '',
             streamReasoning: '',
@@ -2625,16 +2640,28 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             stepLimitReached: end == TurnEnd.stepLimit,
             budgetReached: end == TurnEnd.budget,
             stalledReached: end == TurnEnd.stalled,
+            paused: end == TurnEnd.paused,
+            pauseRequested: false,
             queue: _visibleQueueItems(),
             actionNotices: notices,
           ),
         );
         if (notice != null) _scheduleActionNotice(notice);
         await _reload(emit);
-      case AgentTurnSnapshot(:final text, :final reasoning, :final isRunning):
+      case AgentPauseChanged(:final requested):
+        emit(state.copyWith(pauseRequested: requested));
+      case AgentTurnSnapshot(
+        :final text,
+        :final reasoning,
+        :final isRunning,
+        :final paused,
+        :final pauseRequested,
+      ):
         emit(
           state.copyWith(
             isRunning: isRunning,
+            paused: paused,
+            pauseRequested: pauseRequested,
             streamText: text,
             streamReasoning: reasoning,
           ),
@@ -3448,6 +3475,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       questions: _hub.broker.pendingQuestions(chatId),
       editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
       isRunning: _session?.isRunning ?? false,
+      paused: _session?.turnSnapshot.paused ?? false,
+      pauseRequested: _session?.turnSnapshot.pauseRequested ?? false,
       queue: _visibleQueueItems(),
       contextLimit: limit,
       clearContextLimit: limit == null,

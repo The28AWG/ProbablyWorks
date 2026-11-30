@@ -1453,20 +1453,36 @@ void main() {
     expect((json['questions'] as List).single['text'], 'continue?');
   });
 
-  test('accepts a message and forwards sendNow and clientMessageId', () async {
-    final (status, _) = await _request(
-      client,
-      base,
-      'POST',
-      '/api/v1/chats/c1/messages',
-      token: _token,
-      body: {'text': 'do it', 'sendNow': true, 'clientMessageId': 'client-1'},
-    );
+  test(
+    'accepts a message and forwards sendNow, kind and clientMessageId',
+    () async {
+      final (status, _) = await _request(
+        client,
+        base,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        body: {'text': 'do it', 'sendNow': true, 'clientMessageId': 'client-1'},
+      );
+      final (queued, _) = await _request(
+        client,
+        base,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        body: {'text': 'later', 'kind': 'queue'},
+      );
 
-    expect(status, HttpStatus.accepted);
-    expect(backend.sent, [('c1', 'do it', true)]);
-    expect(backend.clientMessageIds, ['client-1']);
-  });
+      expect(status, HttpStatus.accepted);
+      expect(queued, HttpStatus.accepted);
+      expect(backend.sent, [('c1', 'do it', true), ('c1', 'later', false)]);
+      expect(backend.clientMessageIds, ['client-1', null]);
+      expect(backend.sentKinds, [
+        QueuedPromptKind.steer,
+        QueuedPromptKind.queue,
+      ]);
+    },
+  );
 
   test('resolves approvals with the requested scope', () async {
     final (status, _) = await _request(
@@ -1797,6 +1813,66 @@ void main() {
     expect([for (final item in queueSession.items) item.id], ['q3', 'q2']);
     expect(queueSession.revision, 5);
   });
+
+  test('pause asks the running turn to stop at a step boundary', () async {
+    final queueSession = _FakeQueueSession()..running = true;
+    final queueServer = ApiServer(
+      backend,
+      _token,
+      port: 0,
+      requireSession: false,
+      chat: _FakeQueueChatApi(queueSession),
+    );
+    final port = await queueServer.start();
+    addTearDown(queueServer.stop);
+    final queueBase = 'http://127.0.0.1:$port';
+
+    final (status, body) = await _request(
+      client,
+      queueBase,
+      'POST',
+      '/api/v1/chats/c1/turn/pause',
+      token: _token,
+    );
+
+    expect(status, HttpStatus.accepted);
+    final payload = jsonDecode(body) as Map;
+    expect(payload['pauseRequested'], isTrue);
+    // Запрос без сессии всё равно получает пользовательский origin.
+    expect((payload['origin'] as Map)['actor'], 'user');
+    expect(queueSession.pauseRequests, 1);
+    expect(queueSession.pauseOrigins.single?.actor, ActionActor.user);
+  });
+
+  test(
+    'pause without a running turn reports that nothing was requested',
+    () async {
+      final queueSession = _FakeQueueSession()..running = false;
+      final queueServer = ApiServer(
+        backend,
+        _token,
+        port: 0,
+        requireSession: false,
+        chat: _FakeQueueChatApi(queueSession),
+      );
+      final port = await queueServer.start();
+      addTearDown(queueServer.stop);
+      final queueBase = 'http://127.0.0.1:$port';
+
+      final (status, body) = await _request(
+        client,
+        queueBase,
+        'POST',
+        '/api/v1/chats/c1/turn/pause',
+        token: _token,
+      );
+
+      // Запрос принят, но паузы не будет: ответ не должен обещать обратное.
+      expect(status, HttpStatus.accepted);
+      expect((jsonDecode(body) as Map)['pauseRequested'], isFalse);
+      expect(queueSession.pauseRequests, 1);
+    },
+  );
 
   test('queue mutation without expected revision is rejected', () async {
     final queueServer = ApiServer(
@@ -7757,6 +7833,7 @@ final class _FakeBackend
   final paused = <(DateTime, NotificationPauseReason)>[];
   var resumed = 0;
   final sent = <(String, String, bool)>[];
+  final sentKinds = <QueuedPromptKind>[];
   final sentAttachments = <List<AttachmentRef>>[];
   final clientMessageIds = <String?>[];
   final decisions = <ApprovalAction>[];
@@ -8141,6 +8218,7 @@ final class _FakeBackend
     String chatId,
     String text, {
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
@@ -8150,6 +8228,7 @@ final class _FakeBackend
     sentAttachments.add(attachments);
     clientMessageIds.add(clientMessageId);
     sentOrigins.add(origin);
+    sentKinds.add(kind);
   }
 
   @override
@@ -8161,6 +8240,10 @@ final class _FakeBackend
     stopped++;
     stopOrigins.add(origin);
   }
+
+  @override
+  Future<void> pause(String chatId, {ActionOrigin? origin}) =>
+      Future<void>.value();
 
   @override
   Future<void> resolveApproval(
@@ -8487,18 +8570,32 @@ final class _FakeQueueSession implements ChatSessionApi {
     const QueuedPrompt.user('c', id: 'q3'),
   ];
   var revision = 3;
+  var pauseRequests = 0;
+  final pauseOrigins = <ActionOrigin?>[];
+
+  /// Идёт ли ход: пауза без хода не принимается.
+  var running = false;
+  var _pauseRequested = false;
 
   @override
-  bool get isRunning => false;
+  bool get isRunning => running;
 
   @override
-  TurnSnapshot get turnSnapshot => const TurnSnapshot();
+  TurnSnapshot get turnSnapshot =>
+      TurnSnapshot(pauseRequested: _pauseRequested);
 
   @override
   List<QueuedPrompt> get queue => List.unmodifiable(items);
 
   @override
   int get queueRevision => revision;
+
+  @override
+  Future<void> pause({ActionOrigin? origin}) async {
+    pauseRequests++;
+    pauseOrigins.add(origin);
+    if (running) _pauseRequested = true;
+  }
 
   @override
   Future<bool> promoteQueued(

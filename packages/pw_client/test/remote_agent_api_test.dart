@@ -1013,19 +1013,60 @@ void main() {
     await remote.syncChatSubscriptions();
 
     backend.emit(
-      AgentQueueChanged('c1', [const QueuedPrompt.user('queued')], revision: 3),
+      AgentQueueChanged('c1', [
+        const QueuedPrompt.user('queued', kind: QueuedPromptKind.queue),
+      ], revision: 3),
     );
     await queueChanged.future.timeout(const Duration(seconds: 3));
     expect(session.queue.single.text, 'queued');
+    expect(session.queue.single.kind, QueuedPromptKind.queue);
     expect(session.queueRevision, 3);
 
     backend.emit(
-      const AgentTurnSnapshot('c1', text: 'partial', reasoning: 'thinking'),
+      const AgentTurnSnapshot(
+        'c1',
+        text: 'partial',
+        reasoning: 'thinking',
+        pauseRequested: true,
+      ),
     );
     await snapshotSeen.future.timeout(const Duration(seconds: 3));
     expect(session.turnSnapshot.text, 'partial');
     expect(session.turnSnapshot.reasoning, 'thinking');
+    expect(session.turnSnapshot.pauseRequested, isTrue);
     expect(session.isRunning, isTrue);
+  });
+
+  test('a paused turn stays resumable after the SSE event', () async {
+    await remote.startEvents();
+    await remote.eventsReady;
+    final session = remote.session('c1');
+    final pauseChanged = Completer<AgentPauseChanged>();
+    final finished = Completer<AgentTurnFinished>();
+    final sub = session.events.listen((event) {
+      if (event is AgentPauseChanged && !pauseChanged.isCompleted) {
+        pauseChanged.complete(event);
+      }
+      if (event is AgentTurnFinished && !finished.isCompleted) {
+        finished.complete(event);
+      }
+    });
+    addTearDown(sub.cancel);
+    await remote.syncChatSubscriptions();
+
+    backend.emit(const AgentPauseChanged('c1', requested: true));
+    expect(
+      (await pauseChanged.future.timeout(const Duration(seconds: 3))).requested,
+      isTrue,
+    );
+
+    backend.emit(const AgentTurnFinished('c1', TurnEnd.paused));
+    expect(
+      (await finished.future.timeout(const Duration(seconds: 3))).end,
+      TurnEnd.paused,
+    );
+    expect(session.isRunning, isFalse);
+    expect(session.turnSnapshot.paused, isTrue);
   });
 
   test('keeps action origins from SSE on queue, cards and stop', () async {
@@ -1393,6 +1434,111 @@ void main() {
     // Лёгкий сигнал даёт экрану шанс перечитать то, что не успело
     // загрузиться до обрыва, не перезагружая остальное.
     expect(resumes, 1);
+  });
+
+  test('an unknown turn end from a newer daemon does not break SSE', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final expiresAt = DateTime.now()
+        .toUtc()
+        .add(const Duration(minutes: 1))
+        .toIso8601String();
+    final keepingOpen = Completer<void>();
+    httpServer.listen((request) async {
+      final path = request.uri.path;
+      final response = request.response;
+      if (path == '/api/v1/client/handshake') {
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({
+            'sessionId': 's1',
+            'instanceId': 'instance-1',
+            'deviceId': 'device-1',
+            'protocol': 1,
+            'expiresAt': expiresAt,
+            'heartbeatIntervalMs': 60000,
+            'presenceRevision': 1,
+            'supportsSseReplay': true,
+          }),
+        );
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/client/subscriptions') {
+        response.statusCode = HttpStatus.noContent;
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/client/sessions') {
+        response.headers.contentType = ContentType.json;
+        response.write(
+          jsonEncode({'currentSessionId': 's1', 'sessions': <Object>[]}),
+        );
+        await response.close();
+        return;
+      }
+      if (path == '/api/v1/events') {
+        response
+          ..bufferOutput = false
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          )
+          ..write(': connected\n\n')
+          ..write(
+            'id: instance-1:1\n'
+            'event: turnStarted\n'
+            'data: {"chatId":"c1","eventId":"instance-1:1","seq":1}\n\n',
+          )
+          ..write(
+            'id: instance-1:2\n'
+            'event: turnFinished\n'
+            'data: {"chatId":"c1","end":"paused","eventId":"instance-1:2","seq":2}\n\n',
+          )
+          // Значение, которого эта сборка клиента ещё не знает.
+          ..write(
+            'id: instance-1:3\n'
+            'event: turnFinished\n'
+            'data: {"chatId":"c1","end":"future-end","eventId":"instance-1:3","seq":3}\n\n',
+          );
+        await response.flush();
+        await keepingOpen.future;
+        await response.close();
+        return;
+      }
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+    });
+    final api = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: 'token',
+      reconnectBaseDelay: const Duration(milliseconds: 20),
+      reconnectMaxDelay: const Duration(milliseconds: 40),
+      reconnectJitter: 0,
+    );
+    final ends = <TurnEnd>[];
+    final seen = Completer<void>();
+    final eventsSub = api.events.listen((event) {
+      if (event is AgentTurnFinished) {
+        ends.add(event.end);
+        if (ends.length == 2 && !seen.isCompleted) seen.complete();
+      }
+    });
+    addTearDown(() async {
+      await eventsSub.cancel();
+      await api.dispose();
+      if (!keepingOpen.isCompleted) keepingOpen.complete();
+      await httpServer.close(force: true);
+    });
+
+    await api.startEvents();
+    await seen.future.timeout(const Duration(seconds: 3));
+
+    // Неизвестный конец не тянет за собой исключение и не оставляет ход
+    // «идущим»: поток продолжает жить, а состояние снимается.
+    expect(ends, [TurnEnd.paused, TurnEnd.stopped]);
+    expect(api.runningChatIds, isEmpty);
   });
 
   test('reconciles when the server rejects SSE replay', () async {
@@ -3915,6 +4061,7 @@ final class _FakeAgent
     String chatId,
     String text, {
     bool sendNow = false,
+    QueuedPromptKind kind = QueuedPromptKind.steer,
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
@@ -3926,6 +4073,10 @@ final class _FakeAgent
 
   @override
   Future<void> stop(String chatId, {String? reason, ActionOrigin? origin}) =>
+      Future<void>.value();
+
+  @override
+  Future<void> pause(String chatId, {ActionOrigin? origin}) =>
       Future<void>.value();
 
   @override

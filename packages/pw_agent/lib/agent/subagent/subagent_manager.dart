@@ -268,7 +268,9 @@ final class SubagentManager {
     if (run.completer.isCompleted) return;
     final status = switch (end) {
       TurnEnd.completed => SubagentStatus.completed,
-      TurnEnd.stopped => SubagentStatus.stopped,
+      // Пауза не является отдельным статусом субагента: API паузы у него нет,
+      // а если бы ход всё же остановился так, это остановка, не ошибка.
+      TurnEnd.stopped || TurnEnd.paused => SubagentStatus.stopped,
       TurnEnd.failed ||
       TurnEnd.stepLimit ||
       TurnEnd.budget ||

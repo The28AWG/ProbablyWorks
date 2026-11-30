@@ -3,10 +3,19 @@ part of 'chat_session.dart';
 extension _ChatSessionRuntime on ChatSession {
   // ---- queue -------------------------------------------------------------
 
-  /// Soft drain: вливает очередь в историю на границе шага.
-  Future<void> _drainQueue() async {
+  /// Вливает очередь в историю на границе шага.
+  ///
+  /// Обычная граница забирает только steering: сообщение «на следующий ход»
+  /// должно дождаться финального ответа текущего хода, иначе оно превратится
+  /// в ещё одну реплику посреди работы. [includeQueued] используется в начале
+  /// нового хода (в том числе продолжения после паузы), когда откладывать
+  /// уже нечего.
+  Future<void> _drainQueue({bool includeQueued = false}) async {
     if (_queue.isEmpty) return;
-    final items = _queue.drain();
+    final items = includeQueued
+        ? _queue.drain()
+        : _queue.drainWhere((item) => item.kind == QueuedPromptKind.steer);
+    if (items.isEmpty) return;
     _emitQueue();
     // Очередь снимается целиком до первой записи. Пока пишется первый элемент,
     // остальные уже не в очереди, но их сообщения ещё нет в БД: без этого

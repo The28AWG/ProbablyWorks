@@ -3,8 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_density.dart';
 
-/// Поле ввода сообщения. Enter отправляет, Shift+Enter переносит строку,
-/// Ctrl/Cmd+Enter во время работы агента ставит сообщение вперёд очереди (sendNow).
+/// Поле ввода сообщения. Enter отправляет и во время работы агента ставит
+/// сообщение в очередь после финального ответа, Shift+Enter переносит строку, а
+/// Ctrl/Cmd+Enter вмешивается в текущий ход (steering).
 /// Enter во время IME-композиции (например, русская раскладка до выбора слова) не перехватывается.
 ///
 /// На десктопе фокус ставится при появлении поля и повторно, когда закончилась загрузка чата (см. [ComposerInput.loading]).
