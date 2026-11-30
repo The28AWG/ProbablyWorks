@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:probably_works/app/profiles/agent_profile.dart';
 import 'package:probably_works/app/profiles/local_agent_apis.dart';
 import 'package:probably_works/app/profiles/profile_service.dart';
 import 'package:probably_works/core/platform/client_info.dart';
+import 'package:probably_works/core/session/device_credential_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
@@ -157,6 +159,80 @@ void main() {
     await service.migrateSecretsToLocalDaemon();
     expect(settingsApi.saves, 1);
     expect(hostsApi.saves, 1);
+  });
+
+  test('monitor shares the device key and releases the workspace', () async {
+    final handshakes = <Map<String, dynamic>>[];
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => httpServer.close(force: true));
+    httpServer.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      final response = request.response..headers.contentType = ContentType.json;
+      final path = request.uri.path;
+      if (path == '/api/v1/client/handshake') {
+        final json = body.isEmpty
+            ? const <String, dynamic>{}
+            : jsonDecode(body) as Map<String, dynamic>;
+        handshakes.add(json);
+        response.write(
+          jsonEncode({
+            'sessionId': 'session-${handshakes.length}',
+            'resumeSecret': 'resume',
+            'instanceId': 'instance-1',
+            'deviceId': 'tablet',
+            'clientId': 'tablet',
+            'protocol': 1,
+            'mode': json['mode'] ?? 'interactive',
+            'supportsMonitor': true,
+            'expiresAt': DateTime.now()
+                .add(const Duration(minutes: 5))
+                .toUtc()
+                .toIso8601String(),
+            'heartbeatIntervalMs': 60000,
+          }),
+        );
+      } else if (path == '/api/v1/client/sessions') {
+        response.write(
+          jsonEncode({'sessions': [], 'currentSessionId': 'session-1'}),
+        );
+      } else if (request.method == 'DELETE') {
+        response.statusCode = HttpStatus.noContent;
+      } else {
+        response
+          ..statusCode = HttpStatus.notFound
+          ..write(
+            jsonEncode({
+              'error': {'code': 'not_found', 'message': 'unknown endpoint'},
+            }),
+          );
+      }
+      await response.close();
+    });
+
+    final profiles = service();
+    await profiles.load();
+    addTearDown(profiles.dispose);
+    final remote = await profiles.addRemote(
+      name: 'Tablet',
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: 'token',
+    );
+    await SecretDeviceCredentialStore(secrets)
+        .write('${remote.id}.deviceCredential', 'device-secret');
+
+    final interactive = profiles.agentApiFor(remote);
+    final monitor = profiles.createMonitorApi(remote);
+    expect(monitor, isNotNull);
+    addTearDown(monitor!.dispose);
+
+    // Скрытая рабочая область больше не владеет клиентом профиля.
+    expect(identical(profiles.agentApiFor(remote), interactive), isFalse);
+
+    await monitor.refreshClientSessions();
+    final monitorHandshake = handshakes.firstWhere(
+      (json) => json['mode'] == 'monitor',
+    );
+    expect(monitorHandshake['deviceToken'], 'device-secret');
   });
 
   test('rejects non-http remote urls', () async {

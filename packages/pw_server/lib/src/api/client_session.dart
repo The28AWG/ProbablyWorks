@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_server/src/api/api_access_log.dart';
 import 'package:pw_server/src/api/api_token.dart';
@@ -73,6 +74,7 @@ final class ClientSession {
     required this.ttl,
     this.capabilities,
     this.trusted = false,
+    this.mode = ClientSessionMode.interactive,
   }) : deviceId = info.deviceId,
        clientId = info.clientId,
        clientApp = info.app,
@@ -117,6 +119,17 @@ final class ClientSession {
   /// сохраняет прежнее поведение и считает доступными все поверхности. Само
   /// поле не даёт прав: это описание интерфейса, а не доверие устройства.
   DeviceCapabilities? capabilities;
+
+  /// Режим представления: обычный экран или доска состояния.
+  ///
+  /// Режим задаётся рукопожатием и может измениться при повторном
+  /// рукопожатии: страница монитора и рабочая область одного устройства —
+  /// разные представления. Монитор только читает и не считается вниманием
+  /// пользователя.
+  ClientSessionMode mode;
+
+  /// Это доска состояния, а не полноценный экран.
+  bool get isMonitor => mode == ClientSessionMode.monitor;
 
   /// Устройство этой сессии прошло сопряжение и подтвердило свой секрет.
   ///
@@ -234,23 +247,45 @@ final class ClientSession {
     int? revision,
   }) {
     if (revision != null && revision <= presenceRevision) return false;
-    final nextFocused = focused ?? this.focused;
-    final nextActiveChatId = activeChatIdSpecified
+    // Монитор не публикует внимание: даже если страница по ошибке пришлёт
+    // фокус или открытый чат, сервер не должен считать её пользователем,
+    // подавлять push или предлагать её как источник handoff.
+    final nextFocused = !isMonitor && (focused ?? this.focused);
+    final nextActiveChatId = isMonitor
+        ? null
+        : activeChatIdSpecified
         ? activeChatId
         : this.activeChatId;
-    final nextVisibility = visibilitySpecified ? visibility : this.visibility;
-    final nextActiveChatAtEnd = activeChatAtEnd ?? this.activeChatAtEnd;
-    final nextOpenChatIds = openChatIdsSpecified
+    final nextVisibility = isMonitor
+        ? 'background'
+        : visibilitySpecified
+        ? visibility
+        : this.visibility;
+    final nextActiveChatAtEnd =
+        !isMonitor && (activeChatAtEnd ?? this.activeChatAtEnd);
+    final nextOpenChatIds = isMonitor
+        ? const <String>{}
+        : openChatIdsSpecified
         ? openChatIds
         : this.openChatIds;
-    final nextActiveArea = activeAreaSpecified ? activeArea : this.activeArea;
-    final nextActiveProjectId = activeProjectIdSpecified
+    final nextActiveArea = isMonitor
+        ? null
+        : activeAreaSpecified
+        ? activeArea
+        : this.activeArea;
+    final nextActiveProjectId = isMonitor
+        ? null
+        : activeProjectIdSpecified
         ? activeProjectId
         : this.activeProjectId;
-    final nextFollowSessionId = followSessionSpecified
+    final nextFollowSessionId = isMonitor
+        ? null
+        : followSessionSpecified
         ? followSessionId
         : this.followSessionId;
-    final nextVisibleSeq = lastVisibleSeqSpecified
+    final nextVisibleSeq = isMonitor
+        ? null
+        : lastVisibleSeqSpecified
         ? lastVisibleSeq
         : this.lastVisibleSeq;
     var nextInteraction = this.lastInteractionAt;
@@ -272,16 +307,19 @@ final class ClientSession {
         nextActiveProjectId != this.activeProjectId ||
         nextFollowSessionId != this.followSessionId ||
         nextVisibleSeq != this.lastVisibleSeq;
-    if (focused != null) this.focused = focused;
-    if (activeChatIdSpecified) this.activeChatId = activeChatId;
-    if (visibilitySpecified) this.visibility = visibility;
+    // Пишем вычисленные значения, а не сырые поля запроса: для монитора они
+    // уже сведены к «нет фокуса, нет чата», и иначе сервер сохранил бы
+    // присланное внимание вопреки режиму.
+    this.focused = nextFocused;
+    this.activeChatId = nextActiveChatId;
+    this.visibility = nextVisibility;
     this.lastInteractionAt = nextInteraction;
     this.activeChatAtEnd = nextActiveChatAtEnd;
-    if (openChatIdsSpecified) this.openChatIds = nextOpenChatIds;
-    if (activeAreaSpecified) this.activeArea = nextActiveArea;
-    if (activeProjectIdSpecified) this.activeProjectId = nextActiveProjectId;
-    if (followSessionSpecified) this.followSessionId = nextFollowSessionId;
-    if (lastVisibleSeqSpecified) this.lastVisibleSeq = nextVisibleSeq;
+    this.openChatIds = nextOpenChatIds;
+    this.activeArea = nextActiveArea;
+    this.activeProjectId = nextActiveProjectId;
+    this.followSessionId = nextFollowSessionId;
+    this.lastVisibleSeq = nextVisibleSeq;
     if (revision != null) presenceRevision = revision;
     return changed;
   }
@@ -401,7 +439,9 @@ final class ClientSession {
   /// делает устройство активным: иначе забытый на столе десктоп навсегда
   /// подавлял бы уведомления на телефоне.
   bool isPresentAt(DateTime now, Duration idleTimeout) {
-    if (isExpiredAt(now) || !isForeground) return false;
+    // Доска состояния не является вниманием пользователя: иначе планшет на
+    // столе навсегда подавлял бы уведомления на телефоне.
+    if (isMonitor || isExpiredAt(now) || !isForeground) return false;
     final interaction = lastInteractionAt;
     if (interaction == null) return true;
     return now.difference(interaction) <= idleTimeout;
@@ -505,16 +545,38 @@ final class ClientSessionRegistry {
   /// Выбрано ли [deviceKey] основным устройством вручную.
   bool isControlDevice(String deviceKey) => _controlDeviceKey == deviceKey;
 
-  /// Есть ли у устройства хотя бы одна живая сессия.
+  /// Есть ли у устройства хотя бы один живой экран, который принимает
+  /// внимание.
   ///
   /// Нужно перед ручным выбором: выбрать устройство без экрана нельзя, иначе
-  /// уведомления уходили бы в никуда до следующего heartbeat.
+  /// уведомления уходили бы в никуда до следующего heartbeat. Монитор сюда не
+  /// входит: он не адресат уведомлений и не продолжает работу.
   bool hasLiveDevice(String deviceKey) {
     final at = now;
     return _sessions.values.any(
       (session) =>
-          deviceKeyOf(session) == deviceKey && !session.isExpiredAt(at),
+          deviceKeyOf(session) == deviceKey &&
+          !session.isMonitor &&
+          !session.isExpiredAt(at),
     );
+  }
+
+  /// Устройство сейчас работает только как доска состояния.
+  ///
+  /// Адресный push должен пропустить такое устройство: монитор не получает
+  /// уведомлений. Офлайн-устройство возвращает false: живых монитор-сессий
+  /// нет, и планшет может быть нужен пользователю в другом месте.
+  bool isMonitorOnlyDevice(String deviceKey) {
+    final at = now;
+    var hasMonitor = false;
+    for (final session in _sessions.values) {
+      if (deviceKeyOf(session) != deviceKey || session.isExpiredAt(at)) {
+        continue;
+      }
+      if (!session.isMonitor) return false;
+      hasMonitor = true;
+    }
+    return hasMonitor;
   }
 
   /// Делает [deviceKey] основным устройством.
@@ -568,6 +630,7 @@ final class ClientSessionRegistry {
     String? previousSessionId,
     String? previousSessionSecret,
     bool trusted = false,
+    ClientSessionMode mode = ClientSessionMode.interactive,
   }) {
     final at = now;
     if (previousSessionId != null && previousSessionId.isNotEmpty) {
@@ -582,7 +645,16 @@ final class ClientSessionRegistry {
             // возможностей мог измениться, а `null` означает старый клиент.
             ..capabilities = capabilities
             ..trusted = trusted
+            // Страница монитора и рабочая область одного устройства — разные
+            // представления, но reload того же маршрута сохраняет режим.
+            ..mode = mode
             ..touch(at);
+          // Монитору тяжёлые события чатов не нужны: пустой набор явно
+          // говорит серверу «ни одного открытого чата», а не «старый клиент,
+          // которому можно всё».
+          if (mode == ClientSessionMode.monitor) {
+            previous.chatSubscriptions = <String>{};
+          }
           _notify();
           return previous;
         }
@@ -597,7 +669,11 @@ final class ClientSessionRegistry {
       ttl: ttl,
       capabilities: capabilities,
       trusted: trusted,
+      mode: mode,
     );
+    if (mode == ClientSessionMode.monitor) {
+      session.chatSubscriptions = <String>{};
+    }
     _sessions[session.id] = session;
     _notify();
     return session;
@@ -767,7 +843,9 @@ final class ClientSessionRegistry {
     if (session == null) return null;
     session
       ..touch(now)
-      ..chatSubscriptions = {...chatIds};
+      // Монитор не открывает чаты: даже явный список не должен включать ему
+      // тяжёлый поток дельт и сообщений. Доске нужен только снимок пульта.
+      ..chatSubscriptions = session.isMonitor ? <String>{} : {...chatIds};
     return session;
   }
 
@@ -972,7 +1050,12 @@ final class ClientSessionRegistry {
       for (final session in _sessions.values)
         // Наблюдатель не адресат уведомлений: пользователь в этот момент
         // работает на источнике, а планшет только показывает его экран.
-        if (!session.isExpiredAt(at) && !session.isFollowing) session,
+        // Монитор тоже не адресат: он не создаёт присутствие и не должен
+        // перетягивать на себя решение о продолжении работы.
+        if (!session.isExpiredAt(at) &&
+            !session.isFollowing &&
+            !session.isMonitor)
+          session,
     ];
     if (live.isEmpty) return null;
     final control = _controlDeviceKey;

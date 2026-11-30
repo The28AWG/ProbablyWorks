@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:pw_agent/agent/api/client_device_store.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
@@ -240,6 +241,50 @@ void main() {
     final approval =
         jsonDecode(client.requests.last.body) as Map<String, dynamic>;
     expect(approval['deviceTokens'], ['desktop-token', 'phone-token']);
+  });
+
+  test('a device that is only a monitor does not receive push', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    for (final id in ['desktop', 'tablet']) {
+      await devices.registerToken(
+        deviceId: id,
+        token: '$id-token',
+        platform: id,
+        at: at,
+      );
+    }
+    final sessions = ClientSessionRegistry(
+      ttl: const Duration(minutes: 30),
+      sweepInterval: const Duration(hours: 1),
+      now: () => at,
+    );
+    addTearDown(sessions.dispose);
+    sessions.handshake(
+      info: const ClientSessionInfo(
+        deviceId: 'tablet-device',
+        clientId: 'tablet',
+        app: 'ProbablyWorks',
+        package: 'probably_works',
+        version: '1.0.0',
+        build: '1',
+        platform: 'android',
+      ),
+      mode: ClientSessionMode.monitor,
+    );
+    final notifier = PushAppNotifier(
+      () => push,
+      clientSessions: sessions,
+      pushDevices: () => devices,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(kind: AgentNoticeKind.turnFinished, chatTitle: 'X');
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['deviceTokens'], ['desktop-token']);
   });
 
   test(

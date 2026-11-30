@@ -110,6 +110,7 @@ class RemoteAgentApi
     http.Client? client,
     this.clientHeaders = const {},
     this.capabilities,
+    this.mode = ClientSessionMode.interactive,
     this.timeout = const Duration(seconds: 30),
     this.reconnectBaseDelay = const Duration(seconds: 3),
     this.reconnectMaxDelay = const Duration(seconds: 60),
@@ -118,6 +119,7 @@ class RemoteAgentApi
     ClientSessionChannel? sessionChannel,
     DeviceCredentialStore? deviceCredentials,
     this.sessionKey = 'default',
+    this.deviceCredentialSessionKey,
   }) : _client = client ?? http.Client(),
        _sessionStore = sessionStore ?? MemoryClientSessionStore(),
        _sessionChannel = sessionChannel ?? const NoopClientSessionChannel(),
@@ -151,6 +153,16 @@ class RemoteAgentApi
   /// показывает, чтобы не получать лишнее.
   final DeviceCapabilities? capabilities;
 
+  /// Режим представления, который уходит в рукопожатии.
+  ///
+  /// `monitor` — доска состояния: сервер не считает её присутствием, не
+  /// направляет на неё push и отклоняет изменения общих данных. Обычный
+  /// профиль и рабочие окна остаются `interactive`.
+  final ClientSessionMode mode;
+
+  /// Это доска состояния.
+  bool get isMonitor => mode == ClientSessionMode.monitor;
+
   final Duration timeout;
 
   /// Начальная и максимальная пауза перед повторным открытием SSE.
@@ -171,6 +183,15 @@ class RemoteAgentApi
   /// Ключ профиля в [ClientSessionStore]. По нему один профиль не путает
   /// свою сессию с сессией другого сервера.
   final String sessionKey;
+
+  /// Ключ сессии, под которым лежит секрет сопряжённого устройства.
+  ///
+  /// По умолчанию совпадает с [sessionKey]. Монитор — отдельная клиентская
+  /// сессия, но не отдельное устройство: он должен предъявлять тот же секрет,
+  /// что и рабочая область профиля. Иначе при включённом требовании доверия
+  /// рукопожатие монитора отклонялось бы как непарное.
+  final String? deviceCredentialSessionKey;
+
   final ClientSessionStore _sessionStore;
   final ClientSessionChannel _sessionChannel;
   final DeviceCredentialStore _deviceCredentials;
@@ -181,7 +202,8 @@ class RemoteAgentApi
   String get _resumeSecretKey => '$sessionKey.resume';
 
   /// Ключ секрета сопряжённого устройства.
-  String get _deviceCredentialKey => '$sessionKey.deviceCredential';
+  String get _deviceCredentialKey =>
+      '${deviceCredentialSessionKey ?? sessionKey}.deviceCredential';
 
   String? _sessionId;
   String? _instanceId;
@@ -485,6 +507,16 @@ class RemoteAgentApi
   /// демон не знает `followSession` и `DELETE /client/follow`, поэтому источник
   /// предлагает ему только разовое «Показать здесь».
   var _supportsFollow = false;
+
+  /// Поддерживает ли сервер режим монитора.
+  ///
+  /// Признак — поле `supportsMonitor` в рукопожатии или снимке присутствия.
+  /// Старый демон не знает `mode: monitor`: страница монитора должна показать
+  /// пояснение, а не притворяться, что работает только для чтения.
+  var _supportsMonitor = false;
+
+  /// Умеет ли подключённый сервер режим монитора.
+  bool get supportsMonitor => _supportsMonitor;
 
   /// Поддерживает ли сервер боковые ветки от сообщения.
   ///
@@ -1079,6 +1111,7 @@ class RemoteAgentApi
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (json['supportsFollow'] == true) _supportsFollow = true;
+    if (json['supportsMonitor'] == true) _supportsMonitor = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (json['supportsRunControl'] == true) _supportsRunControl = true;
@@ -1966,6 +1999,7 @@ class RemoteAgentApi
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (json['supportsFollow'] == true) _supportsFollow = true;
+    if (json['supportsMonitor'] == true) _supportsMonitor = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (json['supportsRunControl'] == true) _supportsRunControl = true;
@@ -3560,6 +3594,7 @@ class RemoteAgentApi
           'previousSessionSecret': ?previousSecret,
           if (deviceToken != null && deviceToken.isNotEmpty)
             'deviceToken': deviceToken,
+          if (isMonitor) 'mode': mode.name,
           if (capabilities != null) 'capabilities': capabilities!.toJson(),
         },
         session: null,
@@ -3629,6 +3664,7 @@ class RemoteAgentApi
     if (map['supportsHandoff'] == true) _supportsHandoff = true;
     if (map['supportsWorkspace'] == true) _supportsWorkspace = true;
     if (map['supportsFollow'] == true) _supportsFollow = true;
+    if (map['supportsMonitor'] == true) _supportsMonitor = true;
     if (map['supportsSideChats'] == true) _supportsSideChats = true;
     if (map['supportsHostHandoff'] == true) _supportsHostHandoff = true;
     if (map['supportsCompanionUpload'] == true) {
@@ -3710,6 +3746,7 @@ class RemoteAgentApi
     _supportsHandoff = false;
     _supportsWorkspace = false;
     _supportsFollow = false;
+    _supportsMonitor = false;
     _supportsSideChats = false;
     _supportsHostHandoff = false;
     _supportsRunControl = false;
@@ -3761,22 +3798,28 @@ class RemoteAgentApi
         'PUT',
         '/client/session',
         body: {
-          'focused': _focused,
-          'activeChatId': _activeChatId,
+          // Монитор не создаёт присутствие пользователя: даже на старом
+          // сервере без поля `mode` он остаётся экраном без фокуса и без
+          // открытого чата, поэтому не подавляет уведомления.
+          'focused': !isMonitor && _focused,
+          'activeChatId': isMonitor ? null : _activeChatId,
           // Новые поля отправляем только когда клиент ими пользуется:
           // старый сервер их проигнорирует, а старые тесты и клиенты не
-          // получают лишних изменений протокола.
-          if (_visibility case final visibility?) 'visibility': visibility.name,
-          if (interaction != null)
+          // получают лишних изменений протокола. Монитору они не нужны:
+          // его рабочая область не переносится и не считается вниманием.
+          if (!isMonitor && _visibility != null)
+            'visibility': _visibility!.name,
+          if (!isMonitor && interaction != null)
             'idleMs': max(
               0,
               DateTime.now().difference(interaction).inMilliseconds,
             ),
-          if (_visibility != null) 'activeChatAtEnd': _activeChatAtEnd,
+          if (!isMonitor && _visibility != null)
+            'activeChatAtEnd': _activeChatAtEnd,
           // Рабочая область отправляется только клиентом, который её знает:
           // старый сервер поля игнорирует, а тесты присутствия не получают
           // лишних изменений протокола.
-          if (_workspacePresence) ...{
+          if (!isMonitor && _workspacePresence) ...{
             if (_openChatIds != null)
               'openChatIds': ([..._openChatIds!]..sort()),
             'activeArea': _activeArea?.name,
@@ -3784,7 +3827,8 @@ class RemoteAgentApi
           },
           // Позиция ленты нужна следящему экрану. Явный null означает «у
           // конца»; отсутствие поля не затирает опубликованное значение.
-          if (_visibleSeqPresence) 'lastVisibleSeq': _lastVisibleSeq,
+          if (!isMonitor && _visibleSeqPresence)
+            'lastVisibleSeq': _lastVisibleSeq,
           'presenceRevision': revision,
         },
       );
@@ -5099,6 +5143,8 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
         ? (item['lastVisibleSeq'] as num).toInt()
         : null,
     capabilities: DeviceCapabilities.fromJson(item['capabilities']),
+    // Старый сервер поле не присылает: сессия остаётся обычным экраном.
+    mode: ClientSessionMode.parse(item['mode']),
   );
 }
 

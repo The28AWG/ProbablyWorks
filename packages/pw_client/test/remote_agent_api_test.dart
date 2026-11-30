@@ -1918,6 +1918,96 @@ void main() {
     expect(sessions.single.id, hasLength(8));
   });
 
+  test('monitor mode is read-only and not counted as presence', () async {
+    final monitor = RemoteAgentApi(
+      baseUri: remote.baseUri,
+      token: _token,
+      mode: ClientSessionMode.monitor,
+    );
+    addTearDown(monitor.dispose);
+
+    final sessions = await monitor.refreshClientSessions();
+    final current = sessions.singleWhere((session) => session.current);
+    expect(monitor.supportsMonitor, isTrue);
+    expect(current.mode, ClientSessionMode.monitor);
+    expect(current.isMonitor, isTrue);
+    expect(current.active, isFalse);
+    expect(current.attention, isFalse);
+
+    // Любое изменение общих данных отклоняется сервером до маршрута.
+    await expectLater(
+      monitor.resetSettings(),
+      throwsA(
+        isA<AgentApiException>().having(
+          (error) => error.code,
+          'code',
+          'monitor_read_only',
+        ),
+      ),
+    );
+  });
+
+  test('monitor shares the paired device credential of its profile', () async {
+    final httpServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => httpServer.close(force: true));
+    Map<String, dynamic>? handshake;
+    httpServer.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      final response = request.response..headers.contentType = ContentType.json;
+      if (request.uri.path == '/api/v1/client/handshake') {
+        handshake = body.isEmpty
+            ? null
+            : jsonDecode(body) as Map<String, dynamic>;
+        response.write(
+          jsonEncode({
+            'sessionId': 'monitor-session',
+            'resumeSecret': 'resume',
+            'instanceId': 'instance-1',
+            'deviceId': 'tablet',
+            'clientId': 'tablet',
+            'protocol': 1,
+            'mode': 'monitor',
+            'supportsMonitor': true,
+            'expiresAt': DateTime.now()
+                .add(const Duration(minutes: 5))
+                .toUtc()
+                .toIso8601String(),
+            'heartbeatIntervalMs': 60000,
+          }),
+        );
+      } else if (request.uri.path == '/api/v1/client/sessions') {
+        response.write(
+          jsonEncode({'sessions': [], 'currentSessionId': 'monitor-session'}),
+        );
+      } else {
+        response
+          ..statusCode = HttpStatus.notFound
+          ..write(
+            jsonEncode({
+              'error': {'code': 'not_found', 'message': 'unknown endpoint'},
+            }),
+          );
+      }
+      await response.close();
+    });
+    final credentials = MemoryDeviceCredentialStore();
+    await credentials.write('profile-1.deviceCredential', 'device-secret');
+    final monitor = RemoteAgentApi(
+      baseUri: Uri.parse('http://127.0.0.1:${httpServer.port}'),
+      token: _token,
+      mode: ClientSessionMode.monitor,
+      deviceCredentials: credentials,
+      sessionKey: 'profile-1.monitor',
+      deviceCredentialSessionKey: 'profile-1',
+    );
+    addTearDown(monitor.dispose);
+
+    await monitor.refreshClientSessions();
+
+    expect(handshake?['mode'], 'monitor');
+    expect(handshake?['deviceToken'], 'device-secret');
+  });
+
   test('closes another screen by its fingerprint', () async {
     final second = RemoteAgentApi(baseUri: remote.baseUri, token: _token);
     addTearDown(second.dispose);

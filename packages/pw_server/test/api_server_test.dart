@@ -170,6 +170,85 @@ void main() {
     expect(registry.list(), isEmpty);
   });
 
+  test('monitor handshake is read-only and never becomes presence', () async {
+    final (status, body) = await _request(
+      client,
+      base,
+      'POST',
+      '/api/v1/client/handshake',
+      token: _token,
+      headers: {'x-client-id': 'tablet-install'},
+      body: {'protocol': 1, 'mode': 'monitor'},
+    );
+    expect(status, HttpStatus.ok);
+    final handshake = jsonDecode(body) as Map;
+    expect(handshake['mode'], 'monitor');
+    expect(handshake['supportsMonitor'], isTrue);
+    final session = handshake['sessionId'] as String;
+
+    // Присутствие монитора не делает его активным и не открывает чат.
+    final (presenceStatus, _) = await _request(
+      client,
+      base,
+      'PUT',
+      '/api/v1/client/session',
+      token: _token,
+      session: session,
+      body: {
+        'focused': true,
+        'activeChatId': 'c1',
+        'visibility': 'foreground',
+        'presenceRevision': 1,
+      },
+    );
+    expect(presenceStatus, HttpStatus.ok);
+
+    final (listStatus, listBody) = await _request(
+      client,
+      base,
+      'GET',
+      '/api/v1/client/sessions',
+      token: _token,
+      session: session,
+    );
+    expect(listStatus, HttpStatus.ok);
+    final list = jsonDecode(listBody) as Map;
+    final current = (list['sessions'] as List).cast<Map>().firstWhere(
+      (item) => item['current'] == true,
+    );
+    expect(current['mode'], 'monitor');
+    expect(current['active'], isFalse);
+    expect(current['activeChatId'], isNull);
+    expect(current['attention'], isFalse);
+
+    // Изменение общих данных отклоняется до маршрута.
+    final (mutationStatus, mutationBody) = await _request(
+      client,
+      base,
+      'POST',
+      '/api/v1/data/settings/reset',
+      token: _token,
+      session: session,
+      body: const {},
+    );
+    expect(mutationStatus, HttpStatus.forbidden);
+    expect(
+      ((jsonDecode(mutationBody) as Map)['error'] as Map)['code'],
+      'monitor_read_only',
+    );
+
+    // Чтение остаётся доступным.
+    final (readStatus, _) = await _request(
+      client,
+      base,
+      'GET',
+      '/api/v1/chats',
+      token: _token,
+      session: session,
+    );
+    expect(readStatus, HttpStatus.ok);
+  });
+
   test('validates data cleanup parameters', () async {
     final (badStatus, _) = await _request(
       client,

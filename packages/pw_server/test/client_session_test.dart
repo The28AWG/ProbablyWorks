@@ -266,6 +266,63 @@ void main() {
     expect(registry.attentionSessionAt(now)?.id, source.id);
   });
 
+  test('a monitor never counts as presence or takes attention', () {
+    final monitor = registry.handshake(
+      info: info,
+      mode: ClientSessionMode.monitor,
+    );
+    // Даже если страница по ошибке пришлёт фокус и открытый чат, сервер
+    // оставляет её доской состояния: иначе планшет на столе глушил бы push.
+    registry.updatePresence(
+      monitor.id,
+      focused: true,
+      activeChatId: 'c1',
+      visibility: 'foreground',
+      visibilitySpecified: true,
+      openChatIds: {'c1'},
+      openChatIdsSpecified: true,
+    );
+
+    final session = registry.byId(monitor.id)!;
+    expect(session.isMonitor, isTrue);
+    expect(session.focused, isFalse);
+    expect(session.activeChatId, isNull);
+    expect(session.activeChatAtEnd, isFalse);
+    expect(session.openChatIds, isEmpty);
+    // Тяжёлые события чатов монитору не нужны: пустой набор, а не null.
+    expect(session.chatSubscriptions, hasLength(0));
+    registry.updateChatSubscriptions(monitor.id, {'c1'});
+    expect(session.chatSubscriptions, isEmpty);
+    expect(registry.hasVisibleChat('c1'), isFalse);
+    expect(registry.attentionSessionAt(now), isNull);
+    expect(registry.hasLiveDevice('client-a'), isFalse);
+    expect(registry.isMonitorOnlyDevice('client-a'), isTrue);
+
+    // Обычное окно на том же устройстве снова делает его адресатом push.
+    final interactive = registry.handshake(info: info);
+    expect(registry.isMonitorOnlyDevice('client-a'), isFalse);
+    expect(registry.hasLiveDevice('client-a'), isTrue);
+    registry.remove(interactive.id);
+    final backToMonitorOnly = registry.isMonitorOnlyDevice('client-a');
+    expect(backToMonitorOnly, isTrue);
+  });
+
+  test('resuming a monitor keeps its read-only mode', () {
+    final first = registry.handshake(
+      info: info,
+      mode: ClientSessionMode.monitor,
+    );
+    final second = registry.handshake(
+      info: info,
+      mode: ClientSessionMode.monitor,
+      previousSessionId: first.id,
+      previousSessionSecret: first.resumeSecret,
+    );
+
+    expect(second.id, first.id);
+    expect(second.isMonitor, isTrue);
+  });
+
   test('removing the source ends follow mode', () {
     final source = registry.handshake(info: info);
     final follower = registry.handshake(info: otherInfo);

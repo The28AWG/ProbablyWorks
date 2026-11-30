@@ -25,6 +25,7 @@ ClientSessionView _session(
   String deviceName = '',
   String? deviceId,
   DeviceCapabilities? capabilities,
+  ClientSessionMode mode = ClientSessionMode.interactive,
 }) => ClientSessionView(
   id: id,
   deviceId: deviceId ?? id,
@@ -48,6 +49,7 @@ ClientSessionView _session(
   online: true,
   current: current,
   capabilities: capabilities,
+  mode: mode,
 );
 
 void main() {
@@ -84,6 +86,37 @@ void main() {
     expect(find.textContaining('Viewing: Alpha'), findsOneWidget);
     expect(find.textContaining('This screen'), findsOneWidget);
     expect(find.byIcon(Icons.smartphone_outlined), findsOneWidget);
+  });
+
+  testWidgets('marks a monitor session in the list', (tester) async {
+    final sessions = [
+      _session('s1', current: true),
+      _session('s2', platform: 'android', mode: ClientSessionMode.monitor),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: ClientPresenceIconButton(sessions: sessions)),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Monitor'), findsOneWidget);
+    expect(find.byIcon(Icons.monitor_outlined), findsOneWidget);
+  });
+
+  test('a monitor-only device is not an interactive screen', () {
+    final group = groupClientSessions([
+      _session('s1', clientId: 'install-1', mode: ClientSessionMode.monitor),
+    ]).single;
+
+    expect(group.hasInteractive, isFalse);
+    expect(group.hasActive, isFalse);
   });
 
   testWidgets('hides device actions without a device registry', (tester) async {

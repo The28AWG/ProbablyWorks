@@ -239,6 +239,59 @@
   "@agentResumeFailed": {
     "description": "Снекбар, когда продолжение хода с пульта не удалось."
   },
+  "monitorOpen": "Открыть монитор",
+  "@monitorOpen": {
+    "description": "Подсказка кнопки, открывающей монитор только для чтения."
+  },
+  "monitorTitle": "Монитор",
+  "@monitorTitle": {
+    "description": "Заголовок доски состояния для планшета или телевизора."
+  },
+  "monitorOpenWorkspace": "Открыть рабочую область",
+  "@monitorOpenWorkspace": {
+    "description": "Кнопка выхода с монитора в полную рабочую область."
+  },
+  "monitorUnavailableTitle": "Монитор недоступен",
+  "@monitorUnavailableTitle": {
+    "description": "Заголовок, когда монитор нельзя открыть для этого профиля."
+  },
+  "monitorUnsupported": "Подключённый агент не поддерживает режим монитора.",
+  "@monitorUnsupported": {
+    "description": "Показывается, когда сервер не понимает режим монитора в рукопожатии."
+  },
+  "monitorNoProfile": "Нет удалённого профиля агента. Сначала подключитесь к агенту.",
+  "@monitorNoProfile": {
+    "description": "Показывается, когда маршрут монитора не нашёл удалённый профиль."
+  },
+  "monitorLocalUnsupported": "Режим монитора работает с удалённым агентом.",
+  "@monitorLocalUnsupported": {
+    "description": "Показывается, когда монитор запрошен для встроенного агента."
+  },
+  "monitorEmptyTitle": "Агент свободен",
+  "@monitorEmptyTitle": {
+    "description": "Чип сводки и заголовок пустого состояния, когда ничего не выполняется."
+  },
+  "monitorEmptyMessage": "Здесь появятся идущие ходы, очередь и решения.",
+  "@monitorEmptyMessage": {
+    "description": "Пояснение пустого состояния доски монитора."
+  },
+  "monitorRecentTitle": "Недавно завершились",
+  "@monitorRecentTitle": {
+    "description": "Раздел с ходами, которые завершились при открытом мониторе."
+  },
+  "monitorReadOnly": "Доска только для чтения. Она не считается активным экраном.",
+  "@monitorReadOnly": {
+    "description": "Подсказка, что монитор не создаёт присутствие и не меняет агента."
+  },
+  "monitorDecisions": "{count, plural, one{{count} решение ждёт вас} few{{count} решения ждут вас} many{{count} решений ждут вас} other{{count} решения ждут вас}}",
+  "@monitorDecisions": {
+    "description": "Сколько решений ждёт пользователя в одном чате на мониторе.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "inboxTitle": "Входящие",
   "@inboxTitle": {
     "description": "Заголовок входящих с подтверждениями, вопросами, упавшими ходами и непрочитанным."
@@ -1010,6 +1063,10 @@
   "chatPresenceActiveNow": "Активно сейчас",
   "@chatPresenceActiveNow": {
     "description": "Устройство на экране, и пользователь недавно с ним взаимодействовал."
+  },
+  "chatPresenceMonitor": "Монитор",
+  "@chatPresenceMonitor": {
+    "description": "Отмечает сессию монитора только для чтения в списке экранов."
   },
   "chatPresenceBackground": "В фоне",
   "@chatPresenceBackground": {

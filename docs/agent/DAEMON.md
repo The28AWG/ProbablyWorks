@@ -288,6 +288,7 @@ Content-Type: application/json
   "previousSessionId": "...",
   "previousSessionSecret": "...",
   "deviceToken": "...",
+  "mode": "interactive",
   "capabilities": {
     "diffView": true,
     "terminal": true,
@@ -309,14 +310,27 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `devicePaired` и `canPairCurrentDevice`. Новый сервер добавляет
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
-`supportsFollow`, `supportsSideChats`, `supportsHostHandoff`,
-`supportsSseReplay`, `supportsUndo`, `supportsRunControl`: клиент показывает
-передачу чата, перенос рабочей области, режим слежения, боковые ветки,
-перенос на другой `Host`, продолжение SSE с пропущенных событий, отмену
-действий или живой терминал запуска с lease, только если сервер их
-подтвердил. Дальше клиент передаёт
-`X-Client-Session: <sessionId>`
-на всех запросах, включая SSE.
+`supportsFollow`, `supportsMonitor`, `supportsSideChats`,
+`supportsHostHandoff`, `supportsSseReplay`, `supportsUndo`,
+`supportsRunControl`: клиент показывает передачу чата, перенос рабочей
+области, режим слежения, доску состояния, боковые ветки, перенос на другой
+`Host`, продолжение SSE с пропущенных событий, отмену действий или живой
+терминал запуска с lease, только если сервер их подтвердил. Дальше клиент
+передаёт `X-Client-Session: <sessionId>` на всех запросах, включая SSE.
+
+`mode` — необязательный режим представления: `interactive` (по умолчанию)
+или `monitor`. Сервер эхом возвращает принятый `mode`; клиент проверяет его
+вместе с `supportsMonitor`, чтобы не принять старый демон за доску состояния.
+Монитор — отдельное представление, а не второе окно рабочей области: он
+только читает, не создаёт присутствие и не получает push. Присутствие с
+`mode: monitor` сервер приводит к `focused: false`, `activeChatId: null`,
+пустой рабочей области и `visibility: background`, даже если клиент прислал
+другие значения. `active` и `attention` у такой сессии всегда `false`, ручной
+выбор основного устройства её не видит, а `hasLiveDevice` для неё ложно.
+Любой изменяющий запрос монитора, кроме `PUT /client/session`,
+`PUT /client/subscriptions` и `DELETE /client/session`, получает
+`403 monitor_read_only` до маршрута. Чтение, SSE и закрытие собственной
+сессии остаются доступны.
 
 `deviceToken` — необязательный ключ сопряжённого устройства. Сервер хранит
 только его SHA-256 и при совпадении помечает сессию `trusted`. Если включено
@@ -425,12 +439,19 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   минут). Открытое и забытое окно не подавляет push и уступает активному
   телефону. `activeChatAtEnd` уточняет видимость: если пользователь читает
   старые сообщения, уведомление о новом всё равно уместно.
+- `mode: monitor` не является авторизацией и не ослабляет проверку доверия:
+  это маршрутизация внимания. Такой экран не подавляет push, не становится
+  адресатом `attention` и не переносит рабочую область при handoff. Адресный
+  push пропускает устройство, пока у него есть только сессии монитора; после
+  закрытия доски офлайн-устройство снова считается адресатом. Собственные
+  `DELETE /client/session` и SSE монитора работают как у обычного экрана,
+  чтобы доска корректно закрывалась и обновлялась.
 - `GET /client/sessions` возвращает все клиентские сессии и помечает текущую;
   `id` и `currentSessionId` — короткие fingerprint, а `resumeSecret` в список
   не попадает. У сессии есть `visibility`, `lastInteractionAt`,
   `activeChatAtEnd`, `openChatIds`, `activeArea`, `activeProjectId`,
   `followSession` (fingerprint источника в режиме follow), `lastVisibleSeq`
-  (верхнее видимое сообщение), `active`
+  (верхнее видимое сообщение), `mode` (`interactive` или `monitor`), `active`
   (экран действительно активен), `capabilities`
   (присланный манифест или `null` у старого клиента), `attention`
   (именно это устройство должно показывать системные уведомления) и `control`

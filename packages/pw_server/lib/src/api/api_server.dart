@@ -695,6 +695,17 @@ final class ApiServer {
             final lookup = _clientSessions.touch(sessionHeader);
             if (lookup.session case final session?) {
               clientSession = session.id;
+              // Монитор — доска состояния, а не второй пульт. Проверка стоит
+              // до маршрута, чтобы новый изменяющий маршрут не забыл её
+              // повторить: исключения — только присутствие и транспортные
+              // подписки, без которых сессия не живёт и не получает поток.
+              if (session.isMonitor && !_monitorMayMutate(request)) {
+                throw const AgentApiException(
+                  HttpStatus.forbidden,
+                  'monitor_read_only',
+                  'monitor mode is read-only',
+                );
+              }
             } else {
               errorCode = 'session_expired';
               _error(
@@ -1003,6 +1014,23 @@ final class ApiServer {
       // когда все ключи устройств потеряны, сессию создать нечем.
       (request.method == 'POST' &&
           request.uri.path == '/api/v1/client/trust/recover');
+
+  /// Разрешено ли монитору менять запрос.
+  ///
+  /// Чтение открыто всегда. Из записи остаются только продление присутствия,
+  /// подписки на тяжёлые события и закрытие собственной сессии: без них
+  /// монитор либо истечёт, либо начнёт получать лишний трафик. Всё остальное
+  /// меняет общее состояние и отклоняется кодом `monitor_read_only`.
+  static bool _monitorMayMutate(HttpRequest request) {
+    if (request.method == 'GET' || request.method == 'HEAD') return true;
+    final path = request.uri.path;
+    if (request.method == 'DELETE' && path == '/api/v1/client/session') {
+      return true;
+    }
+    return request.method == 'PUT' &&
+        (path == '/api/v1/client/session' ||
+            path == '/api/v1/client/subscriptions');
+  }
 
   /// Стабильный id установки из `X-Client-Id`.
   ///
@@ -1633,6 +1661,7 @@ final class ApiServer {
       'supportsSseReplay': true,
       'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
+      'supportsMonitor': true,
     });
     return Future<void>.value();
   }
@@ -1666,6 +1695,10 @@ final class ApiServer {
     // сохраняет для него прежнее поведение. Явно присланный объект читается
     // строго, поэтому опечатка не расширяет возможности устройства.
     final capabilities = DeviceCapabilities.fromJson(body['capabilities']);
+    // Режим необязателен: старый клиент его не присылает и остаётся обычным
+    // экраном. Неизвестное значение тоже считается обычным, чтобы опечатка не
+    // превращала рабочую область в монитор без ввода.
+    final mode = ClientSessionMode.parse(body['mode']);
     // Доверие проверяется до записи устройства: отклонённое рукопожатие не
     // должно выглядеть в реестре как успешное подключение. Требование
     // действует для всех интерфейсов, включая loopback: неявных исключений
@@ -1726,6 +1759,7 @@ final class ApiServer {
       previousSessionId: previous,
       previousSessionSecret: previousSecret,
       trusted: trusted,
+      mode: mode,
     );
     _json(request.response, HttpStatus.ok, {
       'sessionId': session.id,
@@ -1737,6 +1771,9 @@ final class ApiServer {
       'clientId': session.clientId,
       'deviceName': device?.name ?? session.clientName,
       'protocol': clientProtocol,
+      // Эхо режима: клиент проверяет, что сервер понял `monitor`, а не
+      // оставил страницу обычным экраном с правом записи.
+      'mode': session.mode.name,
       'expiresAt': session.expiresAt.toUtc().toIso8601String(),
       'heartbeatIntervalMs': _clientSessions.heartbeatInterval.inMilliseconds,
       // Клиент продолжает нумерацию присутствия с этого значения. Без него
@@ -1754,6 +1791,8 @@ final class ApiServer {
       'supportsWorkspace': true,
       // Новый сервер умеет режим слежения вторым экраном.
       'supportsFollow': true,
+      // Новый сервер умеет доску состояния без присутствия и права записи.
+      'supportsMonitor': true,
       // Новый сервер умеет открыть окно «Добавить с телефона».
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
@@ -1996,6 +2035,8 @@ final class ApiServer {
       'supportsHandoff': true,
       'supportsWorkspace': true,
       'supportsFollow': true,
+      // Новый сервер умеет доску состояния без присутствия и права записи.
+      'supportsMonitor': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -2040,6 +2081,8 @@ final class ApiServer {
       'supportsHandoff': true,
       'supportsWorkspace': true,
       'supportsFollow': true,
+      // Новый сервер умеет доску состояния без присутствия и права записи.
+      'supportsMonitor': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -4712,6 +4755,9 @@ final class ApiServer {
       // подсказку. Пустая строка — старый сервер/клиент: интерфейс соберёт
       // подпись из приложения и платформы, как раньше.
       'deviceName': _deviceNameFor(session),
+      // Режим представления. Старый клиент поле игнорирует, а новый по нему
+      // отличает доску состояния от обычного экрана в списке устройств.
+      'mode': session.mode.name,
       'createdAt': session.createdAt.toUtc().toIso8601String(),
       'lastSeenAt': session.lastSeenAt.toUtc().toIso8601String(),
       'expiresAt': session.expiresAt.toUtc().toIso8601String(),
@@ -9043,6 +9089,7 @@ bool _requestedBySession(
       'supportsHandoff': true,
       'supportsWorkspace': true,
       'supportsFollow': true,
+      'supportsMonitor': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,

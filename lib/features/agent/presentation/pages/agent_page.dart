@@ -1,8 +1,14 @@
+import 'dart:async';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/backend/backend_status.dart';
+import 'package:probably_works/app/profiles/agent_profile.dart';
+import 'package:probably_works/app/profiles/profile_scope.dart';
+import 'package:probably_works/app/router/app_router.dart';
 import 'package:probably_works/app/ui/ui.dart';
+import 'package:probably_works/features/agent/presentation/agent_overview_presentation.dart';
 import 'package:probably_works/features/agent/presentation/bloc/agent_overview_cubit.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
@@ -10,7 +16,6 @@ import 'package:probably_works/features/workspace/presentation/widgets/workspace
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/domain/agent_overview.dart';
-import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/core/domain/host.dart';
 
 /// Пульт агента: что выполняется, что ждёт решения и что стоит в очереди.
@@ -23,9 +28,22 @@ import 'package:pw_agent/core/domain/host.dart';
 class AgentPage extends StatelessWidget {
   const AgentPage({super.key});
 
+  /// Открывает монитор вместо рабочей области на корневом стеке.
+  ///
+  /// Это не push поверх вкладок: скрытый workspace оставался бы живой
+  /// интерактивной сессией, получал push и висел в списке экранов. Маршрут
+  /// монитора закрывает её при создании собственного клиента.
+  static Future<void> _openMonitor(
+    BuildContext context,
+    AgentProfile profile,
+  ) async {
+    await context.router.root.replace(MonitorRoute(profileId: profile.id));
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final profile = ProfileScope.maybeOf(context)?.profile;
     return AppScaffold(
       appBar: AppBar(
         leading: context.workspaceLayout == .compact
@@ -37,6 +55,12 @@ class AgentPage extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          if (profile != null && !profile.isLocal)
+            IconButton(
+              tooltip: l10n.monitorOpen,
+              icon: const Icon(Icons.monitor_outlined),
+              onPressed: () => unawaited(_openMonitor(context, profile)),
+            ),
           BlocBuilder<AgentOverviewCubit, AgentOverviewState>(
             buildWhen: (previous, current) =>
                 previous.supported != current.supported,
@@ -212,7 +236,7 @@ class _AgentRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tone = _toneOf(item);
+    final tone = agentOverviewTone(item);
     return AppCard(
       padding: const EdgeInsets.all(AppSpacing.md),
       accent: toneColors(context, tone).foreground,
@@ -243,13 +267,6 @@ class _AgentRow extends StatelessWidget {
             ),
     );
   }
-
-  static AppTone _toneOf(AgentOverviewItem item) => switch (item.phase) {
-    AgentOverviewPhase.waiting => AppTone.waiting,
-    AgentOverviewPhase.running => AppTone.progress,
-    AgentOverviewPhase.paused => AppTone.warning,
-    AgentOverviewPhase.queued => AppTone.neutral,
-  };
 }
 
 /// Название, статус и метаданные чата.
@@ -263,11 +280,11 @@ class _Identity extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    final tone = _AgentRow._toneOf(item);
+    final tone = agentOverviewTone(item);
     final title = item.title.trim().isEmpty ? l10n.chatsNew : item.title;
     final model = item.model;
-    final contextUsage = _contextUsage(l10n, item);
-    final cost = _cost(l10n, item);
+    final contextUsage = agentOverviewContextUsage(l10n, item);
+    final cost = agentOverviewCost(l10n, item);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -287,7 +304,7 @@ class _Identity extends StatelessWidget {
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
-            StatusChip(label: _phaseLabel(l10n, item), tone: tone),
+            StatusChip(label: agentOverviewPhaseLabel(l10n, item), tone: tone),
           ],
         ),
         const SizedBox(height: AppSpacing.xs),
@@ -345,11 +362,11 @@ class _Activity extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(_activityIcon(item), size: 16, color: muted),
+            Icon(agentOverviewActivityIcon(item), size: 16, color: muted),
             const SizedBox(width: AppSpacing.sm),
             Expanded(
               child: Text(
-                _activityText(l10n, item),
+                agentOverviewActivityText(l10n, item),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium,
@@ -468,63 +485,3 @@ Future<void> _runAction(
   if (!context.mounted || ok) return;
   AppSnackBar.show(context, failure);
 }
-
-/// Короткий статус для чипа. Запрос паузы показывается в строке активности:
-/// в чипе он занял бы несколько строк и вытеснил название чата.
-String _phaseLabel(AppLocalizations l10n, AgentOverviewItem item) =>
-    switch (item.phase) {
-      AgentOverviewPhase.waiting => l10n.agentPhaseWaiting,
-      AgentOverviewPhase.running => l10n.agentPhaseRunning,
-      AgentOverviewPhase.paused => l10n.agentPhasePaused,
-      AgentOverviewPhase.queued => l10n.agentPhaseQueued,
-    };
-
-String _activityText(AppLocalizations l10n, AgentOverviewItem item) {
-  final tool = item.activeTool;
-  if (tool != null) {
-    return switch (tool.status) {
-      ToolRunStatus.waitingApproval => l10n.agentToolWaitingApproval(tool.name),
-      ToolRunStatus.waitingUser => l10n.agentToolWaitingUser(tool.name),
-      _ => l10n.agentToolNow(tool.name),
-    };
-  }
-  if (item.pauseRequested) return l10n.agentPauseRequested;
-  if (item.running) return l10n.agentPreparing;
-  if (item.paused) return l10n.agentPhasePaused;
-  return l10n.agentQueueNext(item.queueLength);
-}
-
-IconData _activityIcon(AgentOverviewItem item) {
-  final tool = item.activeTool;
-  if (tool != null) {
-    return tool.waiting ? Icons.lock_clock_outlined : Icons.build_outlined;
-  }
-  if (item.paused) return Icons.pause_circle_outline;
-  return Icons.auto_awesome_outlined;
-}
-
-String? _contextUsage(AppLocalizations l10n, AgentOverviewItem item) {
-  final used = item.promptTokens;
-  final limit = item.contextLength;
-  if (used == null || limit == null || limit <= 0) return null;
-  return l10n.agentContext(_count(used), _count(limit));
-}
-
-String? _cost(AppLocalizations l10n, AgentOverviewItem item) {
-  final cost = item.dailyCostUsd;
-  if (cost == null) return null;
-  final budget = item.dailyBudgetUsd;
-  return budget == null
-      ? l10n.agentCost(_money(cost))
-      : l10n.agentCostBudget(_money(cost), _money(budget));
-}
-
-/// Короткое число для чипа: 1 234 → 1.2k.
-String _count(int value) {
-  if (value < 1000) return '$value';
-  final thousands = value / 1000;
-  return '${thousands.toStringAsFixed(thousands >= 10 ? 0 : 1)}k';
-}
-
-String _money(double value) =>
-    '\$${value.toStringAsFixed(value > 0 && value < 0.01 ? 4 : 2)}';

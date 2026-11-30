@@ -151,6 +151,13 @@ final class PushAppNotifier implements AppNotifier {
     for (final target in targets) {
       final registration = target.registration;
       if (!registration.allows(kind, at)) continue;
+      // Планшет на столе — доска состояния, а не адресат уведомлений.
+      // Устройство без живых монитор-сессий остаётся адресатом: оно может
+      // быть просто офлайн.
+      if (_clientSessions?.isMonitorOnlyDevice(registration.deviceId) ??
+          false) {
+        continue;
+      }
       // Устройство, которое прямо сейчас видит конец этого чата, не должно
       // получить push: остальные устройства при этом остаются адресатами.
       if (_clientSessions?.hasVisibleChatOnDevice(

@@ -160,6 +160,53 @@ class ProfileService {
   ChatApi chatApiFor(AgentProfile profile) =>
       profile.isLocal ? _local.value.chat : _remoteFor(profile);
 
+  /// Создаёт отдельный клиент доски состояния.
+  ///
+  /// Монитор — другое представление, а не второе окно рабочей области:
+  /// у него собственный ключ сессии, режим `monitor` и нет подписки на
+  /// системные уведомления. Владелец (страница монитора) закрывает клиент
+  /// сам, чтобы сессия не висела в списке устройств после ухода с экрана.
+  /// Встроенный агент не проходит рукопожатие, поэтому режим ему недоступен.
+  ///
+  /// Секрет сопряжённого устройства общий с профилем: монитор — другая сессия,
+  /// но то же устройство. Иначе при включённом требовании доверия сервер
+  /// отклонял бы его рукопожатие как непарное.
+  ///
+  /// Интерактивный клиент профиля закрывается: скрытая рабочая область этого
+  /// окна не должна продолжать heartbeat. Иначе устройство одновременно
+  /// оставалось бы обычным экраном, получало push и висело в списке устройств.
+  RemoteAgentApi? createMonitorApi(AgentProfile profile) {
+    if (profile.isLocal) return null;
+    final baseUri = profile.baseUri;
+    if (baseUri == null) return null;
+    _releaseInteractive(profile.id);
+    final api = RemoteAgentApi(
+      baseUri: baseUri,
+      token: _tokens[profile.id] ?? '',
+      clientHeaders: _clientInfo.headers,
+      capabilities: _clientInfo.capabilities,
+      mode: ClientSessionMode.monitor,
+      sessionStore: _clientSessionStore,
+      sessionChannel: _clientSessionChannel,
+      deviceCredentials: _credentials,
+      sessionKey: '${profile.id}.monitor',
+      deviceCredentialSessionKey: profile.id,
+    );
+    unawaited(api.startEvents());
+    return api;
+  }
+
+  /// Закрывает интерактивный клиент профиля перед открытием монитора.
+  ///
+  /// Запись из карт убирается сразу, а сетевые запросы закрытия идут следом:
+  /// маршрут монитора не должен ждать таймаут `DELETE /client/session`.
+  void _releaseInteractive(String id) {
+    for (final subscription in _listeners.remove(id) ?? const []) {
+      unawaited(subscription.cancel());
+    }
+    unawaited(_remote.remove(id)?.dispose());
+  }
+
   DataApi dataApiFor(AgentProfile profile) =>
       profile.isLocal ? _local.value.data : _remoteFor(profile);
 
@@ -306,7 +353,11 @@ class ProfileService {
     // подменённое в тестах хранилище не должно получать «осиротевший» секрет.
     await _credentials.delete(id);
     await _disposeRemote(id);
-    _clientSessionStore.delete(id);
+    // У монитора отдельный ключ сессии: после удаления профиля его тоже не
+    // должно остаться в хранилище вкладки.
+    _clientSessionStore
+      ..delete(id)
+      ..delete('$id.monitor');
     await _persist();
     _changes.add(null);
   }

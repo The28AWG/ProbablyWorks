@@ -239,6 +239,59 @@
   "@agentResumeFailed": {
     "description": "Snackbar when continuing a paused turn from the agent mission control failed."
   },
+  "monitorOpen": "Open monitor",
+  "@monitorOpen": {
+    "description": "Tooltip of the button that opens the read-only tablet monitor."
+  },
+  "monitorTitle": "Monitor",
+  "@monitorTitle": {
+    "description": "Title of the read-only ambient board for a tablet or TV."
+  },
+  "monitorOpenWorkspace": "Open workspace",
+  "@monitorOpenWorkspace": {
+    "description": "Button that leaves the monitor and returns to the full workspace."
+  },
+  "monitorUnavailableTitle": "Monitor is unavailable",
+  "@monitorUnavailableTitle": {
+    "description": "Title shown when the monitor cannot be opened for this profile."
+  },
+  "monitorUnsupported": "The connected agent does not support monitor mode.",
+  "@monitorUnsupported": {
+    "description": "Shown when the server does not understand the monitor handshake mode."
+  },
+  "monitorNoProfile": "No remote agent profile is configured. Connect to an agent first.",
+  "@monitorNoProfile": {
+    "description": "Shown when the monitor route cannot find a remote profile."
+  },
+  "monitorLocalUnsupported": "Monitor mode works with a remote agent.",
+  "@monitorLocalUnsupported": {
+    "description": "Shown when monitor mode is requested for the embedded local agent."
+  },
+  "monitorEmptyTitle": "Agent is idle",
+  "@monitorEmptyTitle": {
+    "description": "Summary chip and empty state title when nothing is running."
+  },
+  "monitorEmptyMessage": "Running turns, queues and decisions will appear here.",
+  "@monitorEmptyMessage": {
+    "description": "Empty state explanation of the monitor board."
+  },
+  "monitorRecentTitle": "Recently finished",
+  "@monitorRecentTitle": {
+    "description": "Section with turns that finished while the monitor was open."
+  },
+  "monitorReadOnly": "Read-only board. It does not count as your active screen.",
+  "@monitorReadOnly": {
+    "description": "Hint that the monitor does not create presence and cannot change the agent."
+  },
+  "monitorDecisions": "{count, plural, =1{1 decision waits for you} other{{count} decisions wait for you}}",
+  "@monitorDecisions": {
+    "description": "Number of decisions waiting for the user in one chat on the monitor.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "inboxTitle": "Inbox",
   "@inboxTitle": {
     "description": "Title of the inbox with approvals, questions, failed turns and unread replies."
@@ -1010,6 +1063,10 @@
   "chatPresenceActiveNow": "Active now",
   "@chatPresenceActiveNow": {
     "description": "Device is in the foreground and the user interacted with it recently."
+  },
+  "chatPresenceMonitor": "Monitor",
+  "@chatPresenceMonitor": {
+    "description": "Marks a read-only monitor session in the list of screens."
   },
   "chatPresenceBackground": "In background",
   "@chatPresenceBackground": {

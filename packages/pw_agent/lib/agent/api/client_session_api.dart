@@ -22,6 +22,23 @@ enum ClientVisibility {
   };
 }
 
+/// Режим представления клиента.
+///
+/// `interactive` — обычное окно, которое может писать и считается вниманием
+/// пользователя. `monitor` — доска состояния на планшете или телевизоре: она
+/// только читает и никогда не подавляет уведомления.
+enum ClientSessionMode {
+  interactive,
+  monitor;
+
+  /// Разбирает значение протокола. Неизвестное значение считается обычным
+  /// экраном: старый сервер не присылает поле, а опечатка не должна внезапно
+  /// лишать экран ввода.
+  static ClientSessionMode parse(Object? value) => value == 'monitor'
+      ? ClientSessionMode.monitor
+      : ClientSessionMode.interactive;
+}
+
 /// Представление клиентского подключения для списка устройств.
 ///
 /// Это не пользователь и не токен: одна сессия — одно окно/устройство,
@@ -55,6 +72,7 @@ final class ClientSessionView {
     this.followSession,
     this.lastVisibleSeq,
     this.capabilities,
+    this.mode = ClientSessionMode.interactive,
   });
 
   final String id;
@@ -155,6 +173,17 @@ final class ClientSessionView {
   /// ленты. `null` — экран у конца. Это не курсор прочтения: unread не
   /// меняется.
   final int? lastVisibleSeq;
+
+  /// Режим представления: обычный экран или доска состояния.
+  ///
+  /// У монитора [active] и [attention] всегда `false`: он не считается
+  /// присутствием пользователя и не получает push. Поле появилось позже,
+  /// поэтому старый сервер не присылает его, а значение по умолчанию —
+  /// [ClientSessionMode.interactive].
+  final ClientSessionMode mode;
+
+  /// Это доска состояния, а не полноценный экран.
+  bool get isMonitor => mode == ClientSessionMode.monitor;
 
   /// Ключ группировки вкладок и окон в одно устройство.
   ///

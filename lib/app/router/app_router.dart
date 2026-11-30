@@ -17,6 +17,14 @@ class AppRouter extends RootStackRouter {
     AutoRoute(page: StartRoute.page, path: '/', initial: true),
     AutoRoute(page: OnboardingRoute.page, path: '/onboarding'),
     AutoRoute(page: WebConnectRoute.page, path: '/connect'),
+    // Доска состояния для планшета или телевизора: отдельный маршрут без
+    // рабочей области. `/monitor` выбирает первый удалённый профиль.
+    AutoRoute(page: MonitorLaunchRoute.page, path: '/monitor'),
+    AutoRoute(
+      page: MonitorRoute.page,
+      path: '/monitor/:profileId',
+      guards: [apiKeyGuard],
+    ),
     AutoRoute(
       page: WorkspaceRoute.page,
       path: '/a/:profileId',

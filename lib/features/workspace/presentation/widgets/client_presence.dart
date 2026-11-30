@@ -34,8 +34,12 @@ IconData clientPlatformIcon(String platform) {
 }
 
 /// Значок по сессии устройства.
-IconData clientSessionIcon(ClientSessionView session) =>
-    clientPlatformIcon(session.clientPlatform);
+///
+/// Монитор отличается от обычного экрана: пользователь должен видеть, что
+/// планшет на столе только смотрит и не считается его присутствием.
+IconData clientSessionIcon(ClientSessionView session) => session.isMonitor
+    ? Icons.monitor_outlined
+    : clientPlatformIcon(session.clientPlatform);
 
 /// Короткий фрагмент fingerprint сессии.
 ///
@@ -110,6 +114,13 @@ final class ClientSessionDeviceGroup {
 
   /// Есть ли в группе экран, который можно отключить, не закрывая текущий.
   bool get hasOtherScreens => sessions.any((session) => !session.current);
+
+  /// Есть ли в группе обычный экран, а не только доска состояния.
+  ///
+  /// Монитор нельзя сделать основным устройством: сервер не считает его
+  /// живым адресатом внимания, и кнопка «Взять управление» была бы обещанием,
+  /// которое закончится ошибкой.
+  bool get hasInteractive => sessions.any((session) => !session.isMonitor);
 }
 
 /// Группирует сессии по устройству и упорядочивает их для диалога.
@@ -759,7 +770,9 @@ class _ClientPresenceDialogState extends State<ClientPresenceDialog> {
                         ? null
                         : () => _disconnectDevice(group),
                     onTakeControl:
-                        widget.onTakeControl == null || group.hasControl
+                        widget.onTakeControl == null ||
+                            group.hasControl ||
+                            !group.hasInteractive
                         ? null
                         : () => _takeControl(group),
                     onReleaseControl:
@@ -1180,11 +1193,13 @@ class _SessionRow extends StatelessWidget {
         ? l10n.chatPresenceFocused
         : l10n.chatPresenceBackground;
     final status = [
+      if (session.isMonitor) l10n.chatPresenceMonitor,
       if (session.clientPlatform.isNotEmpty) session.clientPlatform,
       presence,
-      activeChat == null
-          ? l10n.chatPresenceNoChat
-          : l10n.chatPresenceViewing(activeChat),
+      if (!session.isMonitor)
+        activeChat == null
+            ? l10n.chatPresenceNoChat
+            : l10n.chatPresenceViewing(activeChat),
       if (session.current) l10n.chatPresenceCurrent,
     ].join(' · ');
     return Row(
@@ -1210,7 +1225,10 @@ class _SessionRow extends StatelessWidget {
             ),
           ),
         ),
-        if (onHandoff != null)
+        // Монитор не принимает handoff: он не открывает чат и не умеет
+        // подтверждать передачу. Предлагать действие, которое никто не
+        // обработает, хуже, чем скрыть его.
+        if (onHandoff != null && !session.isMonitor)
           PopupMenuButton<_HandoffChoice>(
             tooltip: l10n.chatPresenceHandoffOpen,
             icon: const Icon(Icons.open_in_new, size: 18),
