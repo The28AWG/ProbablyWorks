@@ -291,6 +291,25 @@ class _DockBody extends StatelessWidget {
     ];
     // Решения и очередь: в свёрнутом виде их заменяет полоса бейджей.
     final cards = <_DockItem>[
+      // Подписи о действиях других устройств: карточка уже закрыта, и без
+      // объяснения её исчезновение выглядело бы как гонка.
+      for (final notice in state.actionNotices)
+        _DockItem(
+          'action:${notice.id}',
+          AppBanner(
+            message: _actionNoticeText(context, notice),
+            icon: _actionNoticeIcon(notice.kind),
+            tone: AppTone.info,
+            action: IconButton(
+              tooltip: l10n.commonClose,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close, size: 18),
+              onPressed: () => context.read<ChatBloc>().add(
+                ChatActionNoticeDismissed(notice.id),
+              ),
+            ),
+          ),
+        ),
       // Массовое подтверждение скрыто там, где устройство не показывает
       // действия или не может подтвердить опасную карточку: иначе кнопка
       // вела бы к отказу сервера.
@@ -336,7 +355,14 @@ class _DockBody extends StatelessWidget {
       if (state.pendingActions.isNotEmpty)
         _DockItem('outbox', _PendingActionsCard(actions: state.pendingActions)),
       if (state.queue.isNotEmpty)
-        _DockItem('queue', _QueueCard(items: state.queue, readOnly: readOnly)),
+        _DockItem(
+          'queue',
+          _QueueCard(
+            items: state.queue,
+            readOnly: readOnly,
+            currentDeviceKey: _currentDeviceKey(state),
+          ),
+        ),
     ];
     final items = [...banners, if (!collapsed) ...cards];
     final toggle = onToggle;
@@ -393,6 +419,68 @@ class _DockBody extends StatelessWidget {
       );
     }
   }
+
+  /// Ключ текущего устройства для сравнения с origin действий.
+  ///
+  /// Пустая строка — снимок присутствия ещё не пришёл или это старый сервер:
+  /// тогда очередь показывает подпись источника, не пытаясь угадать, своё ли
+  /// это действие.
+  String _currentDeviceKey(ChatState state) {
+    final current = state.currentSession;
+    if (current == null) return '';
+    return current.clientId.isNotEmpty ? current.clientId : current.deviceId;
+  }
+
+  /// Подпись устройства в подсказке о чужом действии.
+  String _actionNoticeText(BuildContext context, ChatActionNotice notice) {
+    final l10n = AppLocalizations.of(context);
+    final origin = notice.origin;
+    final device = origin.deviceName.isNotEmpty
+        ? origin.deviceName
+        : l10n.chatActionAnotherDevice;
+    final at = origin.at?.toLocal();
+    final time = at == null
+        ? '—'
+        : MaterialLocalizations.of(context).formatTimeOfDay(
+            TimeOfDay.fromDateTime(at),
+            alwaysUse24HourFormat: true,
+          );
+    return switch (notice.kind) {
+      ChatActionNoticeKind.approvalAllowed => l10n.chatActionApprovedOn(
+        device,
+        time,
+      ),
+      ChatActionNoticeKind.approvalDenied => l10n.chatActionDeniedOn(
+        device,
+        time,
+      ),
+      ChatActionNoticeKind.approvalDecided => l10n.chatActionDecidedOn(
+        device,
+        time,
+      ),
+      ChatActionNoticeKind.questionAnswered => l10n.chatActionAnsweredOn(
+        device,
+        time,
+      ),
+      ChatActionNoticeKind.filesChosen => l10n.chatActionFilesChosenOn(
+        device,
+        time,
+      ),
+      ChatActionNoticeKind.turnStopped => l10n.chatActionStoppedOn(
+        device,
+        time,
+      ),
+    };
+  }
+
+  IconData _actionNoticeIcon(ChatActionNoticeKind kind) => switch (kind) {
+    ChatActionNoticeKind.approvalAllowed ||
+    ChatActionNoticeKind.approvalDecided => Icons.check_circle_outline,
+    ChatActionNoticeKind.approvalDenied => Icons.block,
+    ChatActionNoticeKind.questionAnswered => Icons.question_answer_outlined,
+    ChatActionNoticeKind.filesChosen => Icons.restore_page_outlined,
+    ChatActionNoticeKind.turnStopped => Icons.stop_circle_outlined,
+  };
 }
 
 /// Свёрнутый вид дока: маленькие бейджи внимания вместо карточек.
@@ -1363,12 +1451,36 @@ class _PendingActionsCard extends StatelessWidget {
 }
 
 class _QueueCard extends StatelessWidget {
-  const _QueueCard({required this.items, required this.readOnly});
+  const _QueueCard({
+    required this.items,
+    required this.readOnly,
+    required this.currentDeviceKey,
+  });
 
   final List<QueuedPrompt> items;
 
   /// Чат передан другому экрану: очередь видна, но менять её отсюда нельзя.
   final bool readOnly;
+
+  /// Ключ устройства этого экрана. По нему подпись «добавлено с …» не
+  /// показывается для собственных сообщений.
+  final String currentDeviceKey;
+
+  /// Подпись источника элемента очереди.
+  ///
+  /// Показывается только для пользовательского промпта с именем чужого
+  /// устройства: событие агента и старый сервер без origin не должны получать
+  /// выдуманную подпись.
+  String? _originLabel(AppLocalizations l10n, QueuedPrompt item) {
+    final origin = item.origin;
+    if (origin == null || !origin.isUser || origin.deviceName.isEmpty) {
+      return null;
+    }
+    if (currentDeviceKey.isNotEmpty && origin.deviceKey == currentDeviceKey) {
+      return null;
+    }
+    return l10n.queueAddedFrom(origin.deviceName);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1384,10 +1496,25 @@ class _QueueCard extends StatelessWidget {
           Row(
             children: [
               Expanded(
-                child: Text(
-                  items[i].text,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      items[i].text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (_originLabel(l10n, items[i]) case final origin?)
+                      Text(
+                        origin,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
                 ),
               ),
               IconButton(

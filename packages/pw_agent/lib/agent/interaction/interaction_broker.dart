@@ -2,27 +2,47 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:injectable/injectable.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 
 /// Событие закрытия карточки. Нужно второму клиенту, чтобы убрать
 /// устаревшую карточку и бейдж ожидания, даже если решение приняли в другом
 /// окне.
 sealed class InteractionResolution {
-  const InteractionResolution({required this.chatId});
+  const InteractionResolution({required this.chatId, this.origin});
 
   final String chatId;
+
+  /// Кто, откуда и когда закрыл карточку.
+  ///
+  /// `null` — старый демон или внутреннее закрытие без источника. Интерфейс
+  /// тогда ведёт себя как раньше и не рисует подпись устройства.
+  final ActionOrigin? origin;
 }
 
 /// Подтверждение действия закрыто.
 final class ApprovalResolved extends InteractionResolution {
-  const ApprovalResolved({required super.chatId, required this.requestId});
+  const ApprovalResolved({
+    required super.chatId,
+    required this.requestId,
+    this.action,
+    super.origin,
+  });
 
   final String requestId;
+
+  /// Что именно выбрали. `null` — старый сервер присылал только факт
+  /// закрытия, и интерфейс не может отличить подтверждение от отказа.
+  final ApprovalAction? action;
 }
 
 /// Вопрос агента получил ответ.
 final class QuestionResolved extends InteractionResolution {
-  const QuestionResolved({required super.chatId, required this.questionId});
+  const QuestionResolved({
+    required super.chatId,
+    required this.questionId,
+    super.origin,
+  });
 
   final String questionId;
 }
@@ -32,9 +52,14 @@ final class EditFileChangesResolved extends InteractionResolution {
   const EditFileChangesResolved({
     required super.chatId,
     required this.requestId,
+    this.choice,
+    super.origin,
   });
 
   final String requestId;
+
+  /// Что выбрали в карточке файлов. `null` — старый сервер.
+  final EditFileChangesChoice? choice;
 }
 
 /// Что пользователь выбрал в карточке подтверждения.
@@ -643,7 +668,15 @@ class InteractionBroker {
 
   /// Записывает решение и, если разрешение выдано на ход или чат, запоминает
   /// точный ключ. Широких разрешений нет: изменившаяся команда спросит снова.
-  void resolveApproval(String requestId, ApprovalDecision decision) {
+  ///
+  /// [origin] попадает в событие закрытия: соседние экраны видят, с какого
+  /// устройства приняли решение. Это подпись, а не проверка прав — доступ
+  /// проверяет сервер до вызова брокера.
+  void resolveApproval(
+    String requestId,
+    ApprovalDecision decision, {
+    ActionOrigin? origin,
+  }) {
     final request = _pendingApprovals.remove(requestId);
     final completer = _approvals.remove(requestId);
     if (decision.allowed && request != null && request.grantable) {
@@ -662,7 +695,12 @@ class InteractionBroker {
     }
     if (request != null) {
       _resolutions.add(
-        ApprovalResolved(chatId: request.chatId, requestId: requestId),
+        ApprovalResolved(
+          chatId: request.chatId,
+          requestId: requestId,
+          action: decision.action,
+          origin: origin,
+        ),
       );
     }
   }
@@ -712,7 +750,15 @@ class InteractionBroker {
   /// хранится, чтобы повторная доставка оставалась безопасной и после того,
   /// как карточка исчезла из очереди. Ответ без ключа от повторного действия
   /// не отличить: его отсекает отсутствие вопроса в очереди.
-  void answer(String questionId, String? text, {String? answerId}) {
+  ///
+  /// [origin] — с какого устройства пришёл ответ; попадает в событие
+  /// [QuestionResolved], чтобы остальные окна объяснили закрытие карточки.
+  void answer(
+    String questionId,
+    String? text, {
+    String? answerId,
+    ActionOrigin? origin,
+  }) {
     final answered = _answeredActions[questionId];
     // Ключ проверяется до очереди: повторная доставка уже применённого
     // действия не должна отвечать на вопрос повторно.
@@ -725,7 +771,11 @@ class InteractionBroker {
     if (question != null) {
       if (answerId != null) _rememberAnsweredAction(questionId, answerId);
       _resolutions.add(
-        QuestionResolved(chatId: question.chatId, questionId: questionId),
+        QuestionResolved(
+          chatId: question.chatId,
+          questionId: questionId,
+          origin: origin,
+        ),
       );
     }
   }
@@ -753,27 +803,48 @@ class InteractionBroker {
     return completer.future;
   }
 
-  void resolveEditFileChanges(String requestId, EditFileChangesChoice choice) {
+  void resolveEditFileChanges(
+    String requestId,
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  }) {
     final request = _pendingEditFileChanges.remove(requestId);
     final completer = _editFileChanges.remove(requestId);
     if (completer != null && !completer.isCompleted) completer.complete(choice);
     if (request != null) {
       _resolutions.add(
-        EditFileChangesResolved(chatId: request.chatId, requestId: requestId),
+        EditFileChangesResolved(
+          chatId: request.chatId,
+          requestId: requestId,
+          choice: choice,
+          origin: origin,
+        ),
       );
     }
   }
 
   /// Stop: все ожидания чата получают отказ/пустой ответ, чтобы цикл агента завершился.
-  void cancelChat(String chatId) {
+  ///
+  /// [origin] — устройство, с которого нажали Stop. Оно же подписывает
+  /// закрытие всех карточек чата: для соседнего экрана это одно действие, а
+  /// не несколько независимых решений.
+  void cancelChat(String chatId, {ActionOrigin? origin}) {
     for (final request in pendingApprovals(chatId)) {
-      resolveApproval(request.id, const ApprovalDecision.deny());
+      resolveApproval(
+        request.id,
+        const ApprovalDecision.deny(),
+        origin: origin,
+      );
     }
     for (final question in pendingQuestions(chatId)) {
-      answer(question.id, null);
+      answer(question.id, null, origin: origin);
     }
     for (final request in pendingEditFileChanges(chatId)) {
-      resolveEditFileChanges(request.id, EditFileChangesChoice.cancel);
+      resolveEditFileChanges(
+        request.id,
+        EditFileChangesChoice.cancel,
+        origin: origin,
+      );
     }
   }
 }

@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -1850,6 +1851,82 @@ void main() {
           .text,
       'because the test covers it',
     );
+  });
+
+  test('a card resolution keeps the draft typed on another card', () async {
+    final chatId = await createChat();
+    final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);
+    addTearDown(bloc.close);
+    final opened = bloc.stream.firstWhere((s) => !s.loading && s.chat != null);
+    bloc.add(ChatOpened(chatId));
+    await opened;
+
+    broker
+      ..askUser(chatId, 'q1', 'continue?')
+      ..askUser(chatId, 'q2', 'and then?');
+    await bloc.stream.firstWhere((s) => s.questions.length == 2);
+
+    // Пауза записи ещё не вышла: в брокере черновик q1 остаётся пустым.
+    bloc.add(
+      const ChatInteractionDraftEdited(
+        InteractionDraftKind.question,
+        'q1',
+        'typed but not saved yet',
+      ),
+    );
+    await bloc.stream.firstWhere(
+      (s) =>
+          s.questions
+              .firstWhere((question) => question.id == 'q1')
+              .answerDraft
+              .text ==
+          'typed but not saved yet',
+    );
+
+    // q2 закрывают с другого экрана: снимок карточек перечитывается, но
+    // набранный текст q1 не должен откатиться к пустому серверному черновику.
+    final refreshed = bloc.stream.firstWhere((s) => s.questions.length == 1);
+    broker.answer('q2', 'yes');
+    final state = await refreshed.timeout(const Duration(seconds: 1));
+    expect(state.questions.single.answerDraft.text, 'typed but not saved yet');
+  });
+
+  test('a foreign resolution leaves one signed notice', () async {
+    final chatId = await createChat();
+    final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);
+    addTearDown(bloc.close);
+    final opened = bloc.stream.firstWhere((s) => !s.loading && s.chat != null);
+    bloc.add(ChatOpened(chatId));
+    await opened;
+
+    final origin = ActionOrigin(
+      actor: ActionActor.user,
+      sessionFingerprint: 'phone-session',
+      deviceKey: 'phone',
+      clientId: 'phone',
+      deviceName: 'iPhone',
+      at: DateTime.utc(2026, 11, 30, 14, 32),
+    );
+    unawaited(
+      broker.requestApproval(
+        ApprovalRequest(
+          id: 'a1',
+          chatId: chatId,
+          toolName: 'run_command',
+          summary: 'ls',
+          reason: 'ask',
+        ),
+      ),
+    );
+    await bloc.stream.firstWhere((s) => s.approvals.isNotEmpty);
+
+    final signed = bloc.stream.firstWhere((s) => s.actionNotices.isNotEmpty);
+    broker.resolveApproval('a1', const ApprovalDecision.deny(), origin: origin);
+    final state = await signed.timeout(const Duration(seconds: 1));
+
+    expect(state.approvals, isEmpty);
+    expect(state.actionNotices.single.id, 'approvalDenied:a1');
+    expect(state.actionNotices.single.origin, origin);
   });
 
   test(

@@ -20,6 +20,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -1025,6 +1026,69 @@ void main() {
     expect(session.turnSnapshot.text, 'partial');
     expect(session.turnSnapshot.reasoning, 'thinking');
     expect(session.isRunning, isTrue);
+  });
+
+  test('keeps action origins from SSE on queue, cards and stop', () async {
+    await remote.startEvents();
+    await remote.eventsReady;
+    final session = remote.session('c1');
+    final queueChanged = Completer<AgentQueueChanged>();
+    final stopped = Completer<AgentTurnFinished>();
+    final resolved = Completer<ApprovalResolved>();
+    final eventSub = session.events.listen((event) {
+      if (event is AgentQueueChanged && !queueChanged.isCompleted) {
+        queueChanged.complete(event);
+      }
+      if (event is AgentTurnFinished && !stopped.isCompleted) {
+        stopped.complete(event);
+      }
+    });
+    final resolutionSub = remote.resolutions.listen((event) {
+      if (event is ApprovalResolved && !resolved.isCompleted) {
+        resolved.complete(event);
+      }
+    });
+    addTearDown(eventSub.cancel);
+    addTearDown(resolutionSub.cancel);
+    await remote.syncChatSubscriptions();
+
+    final origin = ActionOrigin(
+      actor: ActionActor.user,
+      sessionFingerprint: 's-source',
+      deviceKey: 'install-2',
+      clientId: 'install-2',
+      deviceName: 'Work Mac',
+      at: DateTime.utc(2026, 11, 30, 14, 32),
+    );
+    backend.emit(
+      AgentQueueChanged('c1', [
+        QueuedPrompt.user('queued', id: 'q1', origin: origin),
+      ], revision: 3),
+    );
+    final queueEvent = await queueChanged.future.timeout(
+      const Duration(seconds: 3),
+    );
+    expect(queueEvent.queue.single.origin?.deviceName, 'Work Mac');
+    expect(session.queue.single.origin, origin);
+
+    backend.emit(
+      ApprovalResolved(
+        chatId: 'c1',
+        requestId: 'a1',
+        action: ApprovalAction.allowOnce,
+        origin: origin,
+      ),
+    );
+    final resolution = await resolved.future.timeout(
+      const Duration(seconds: 3),
+    );
+    expect(resolution.action, ApprovalAction.allowOnce);
+    expect(resolution.origin, origin);
+
+    backend.emit(AgentTurnFinished('c1', TurnEnd.stopped, origin: origin));
+    final finished = await stopped.future.timeout(const Duration(seconds: 3));
+    expect(finished.end, TurnEnd.stopped);
+    expect(finished.origin, origin);
   });
 
   test(
@@ -3623,19 +3687,22 @@ final class _FakeAgent
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
+    ActionOrigin? origin,
   }) async {
     sent.add((chatId, text, sendNow));
     clientMessageIds.add(clientMessageId);
   }
 
   @override
-  Future<void> stop(String chatId, {String? reason}) => Future<void>.value();
+  Future<void> stop(String chatId, {String? reason, ActionOrigin? origin}) =>
+      Future<void>.value();
 
   @override
   Future<void> resolveApproval(
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   }) async {
     decisions.add(action);
   }
@@ -3645,6 +3712,7 @@ final class _FakeAgent
     String id,
     String? text, {
     String? answerId,
+    ActionOrigin? origin,
   }) async {
     answers.add(text);
     if (answerId != null) answerIds.add(answerId);
@@ -3653,8 +3721,9 @@ final class _FakeAgent
   @override
   Future<void> resolveEditFileChanges(
     String id,
-    EditFileChangesChoice choice,
-  ) => Future<void>.value();
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  }) => Future<void>.value();
 
   @override
   Future<List<ApprovalRequest>> pendingApprovals(String chatId) async =>

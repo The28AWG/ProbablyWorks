@@ -25,6 +25,7 @@ import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -453,6 +454,20 @@ final class ApiServer {
 
   HttpServer? _server;
   final _clients = <HttpResponse>{};
+
+  /// Сквозной номер SSE-события в рамках этого запуска сервера.
+  ///
+  /// Нужен клиенту, чтобы отличить повтор после обрыва от нового события.
+  /// Нумерация общая для всех потоков: одно доменное событие, записанное в
+  /// несколько SSE-подключений, остаётся одним и тем же действием.
+  int _eventSeq = 0;
+
+  /// Идентификаторы уже отправленных событий по identity объекта.
+  ///
+  /// Доменный поток широковещательный: одно и то же событие получают все
+  /// подписчики. Expando сохраняет один `eventId` для всех соединений, а не
+  /// выдаёт каждому окну свой номер того же действия.
+  final _eventIds = Expando<String>('sseEventId');
   static final _random = Random.secure();
   static final _requestIdPattern = RegExp(r'^[A-Za-z0-9._:-]{1,64}$');
   final _stateEvents = StreamController<Object>.broadcast();
@@ -2056,6 +2071,40 @@ final class ApiServer {
     return _clientSessions.byId(id);
   }
 
+  /// Подпись действия для текущего HTTP-запроса.
+  ///
+  /// Источник — сессия рукопожатия, а не тело запроса: клиент не должен
+  /// выбирать, с какого устройства он выглядит. Запрос без сессии получает
+  /// пользовательский origin без устройства: встроенный режим не различает
+  /// экраны, а боевой демон с обязательной сессией такого запроса не пустит.
+  ActionOrigin _actionOrigin(HttpRequest request) {
+    final session = _requestSession(request);
+    if (session == null) {
+      return ActionOrigin(actor: ActionActor.user, at: DateTime.now().toUtc());
+    }
+    return ActionOrigin(
+      actor: ActionActor.user,
+      sessionFingerprint: ApiAccessLog.fingerprint(session.id),
+      deviceKey: ClientSessionRegistry.deviceKeyOf(session),
+      clientId: session.clientId,
+      deviceName: _deviceNameFor(session),
+      at: DateTime.now().toUtc(),
+    );
+  }
+
+  /// Следующий идентификатор SSE-события.
+  ///
+  /// Формат включает [instanceId]: после перезапуска номера начинаются
+  /// заново, и клиент не должен принять чужой `eventId` за продолжение.
+  String _nextEventId() => '$instanceId:${++_eventSeq}';
+
+  /// Идентификатор события, общий для всех SSE-подключений.
+  ///
+  /// Expando привязан к объекту: повторная запись того же события в другое
+  /// окно не создаёт новый номер. Для событий, собранных отдельно на каждое
+  /// подключение (дельты и снимок хода), номер выдаётся при записи.
+  String _eventIdOf(Object event) => _eventIds[event] ??= _nextEventId();
+
   /// Сопряжено ли представление, от которого пришёл запрос.
   ///
   /// Опираемся на признак сессии, а не на запись в реестре: секрет есть только
@@ -3072,7 +3121,15 @@ final class ApiServer {
         'destructive actions can be approved from a trusted device only',
       );
     }
-    await _backend.resolveApproval(id, action);
+    await _backend.resolveApproval(
+      id,
+      action,
+      origin: ActionOrigin(
+        actor: ActionActor.user,
+        deviceName: grant.targetName,
+        at: DateTime.now().toUtc(),
+      ),
+    );
     _json(request.response, HttpStatus.noContent, {});
   }
 
@@ -4857,6 +4914,7 @@ final class ApiServer {
             await _backend.stop(
               chatId,
               reason: request.uri.queryParameters['reason'],
+              origin: _actionOrigin(request),
             );
             return _json(request.response, HttpStatus.noContent, {});
           }
@@ -6461,6 +6519,7 @@ final class ApiServer {
       attachments: attachments,
       mentions: _mentions(body['mentions']),
       clientMessageId: clientMessageId,
+      origin: _actionOrigin(request),
     );
     _json(request.response, HttpStatus.accepted, {'ok': true});
   }
@@ -6524,6 +6583,7 @@ final class ApiServer {
       id,
       action,
       reason: body['reason'] is String ? body['reason'] as String : null,
+      origin: _actionOrigin(request),
     );
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -6541,6 +6601,7 @@ final class ApiServer {
       id,
       value is String ? value : null,
       answerId: answerId,
+      origin: _actionOrigin(request),
     );
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -6626,7 +6687,11 @@ final class ApiServer {
       request,
       _cardChatId(id, _InteractionCard.editFileChanges),
     );
-    await _backend.resolveEditFileChanges(id, choice);
+    await _backend.resolveEditFileChanges(
+      id,
+      choice,
+      origin: _actionOrigin(request),
+    );
     _json(request.response, HttpStatus.noContent, {});
   }
 
@@ -6683,9 +6748,12 @@ final class ApiServer {
         capabilities: _requestCapabilities(request),
         trusted: _requestSession(request)?.trusted,
       );
+      final eventId = _eventIdOf(event);
       try {
         response.write(
-          'event: ${encoded.$1}\ndata: ${jsonEncode(encoded.$2)}\n\n',
+          'id: $eventId\n'
+          'event: ${encoded.$1}\n'
+          'data: ${jsonEncode({'eventId': eventId, ...encoded.$2})}\n\n',
         );
       } on Object {
         // DELETE сессии или обрыв клиента уже закрыли ответ. Новые события
@@ -6705,10 +6773,12 @@ final class ApiServer {
       final deltas = [...pendingDeltas.values];
       pendingDeltas.clear();
       for (final delta in deltas) {
+        final eventId = _nextEventId();
         try {
           response.write(
+            'id: $eventId\n'
             'event: ${delta.event}\n'
-            'data: ${jsonEncode({'chatId': delta.chatId, 'text': delta.text.toString(), 'reset': delta.reset})}\n\n',
+            'data: ${jsonEncode({'eventId': eventId, 'chatId': delta.chatId, 'text': delta.text.toString(), 'reset': delta.reset})}\n\n',
           );
         } on Object {
           // Соединение закрыто: остальные дельты тоже не нужны.
@@ -6809,9 +6879,11 @@ final class ApiServer {
       final snapshot = session?.turnSnapshot;
       if (snapshot == null || !snapshot.isRunning) continue;
       try {
+        final eventId = _nextEventId();
         response.write(
+          'id: $eventId\n'
           'event: turnSnapshot\n'
-          'data: ${jsonEncode({'chatId': snapshotChatId, ..._turnSnapshotJson(snapshot)})}\n\n',
+          'data: ${jsonEncode({'eventId': eventId, 'chatId': snapshotChatId, ..._turnSnapshotJson(snapshot)})}\n\n',
         );
       } on Object {
         // Соединение уже закрыто.
@@ -7488,6 +7560,7 @@ Map<String, Object?> _queueJson(QueuedPrompt item) => {
   'text': item.text,
   'isEvent': item.isEvent,
   'note': item.note,
+  if (item.origin != null) 'origin': item.origin!.toJson(),
   'attachments': [
     for (final attachment in item.attachments)
       {
@@ -7717,7 +7790,11 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   AgentTurnStarted value => ('turnStarted', {'chatId': value.chatId}),
   AgentTurnFinished value => (
     'turnFinished',
-    {'chatId': value.chatId, 'end': value.end.name},
+    {
+      'chatId': value.chatId,
+      'end': value.end.name,
+      if (value.origin != null) 'origin': value.origin!.toJson(),
+    },
   ),
   AgentMessageAdded value => (
     'messageAdded',
@@ -7795,15 +7872,29 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   ),
   ApprovalResolved value => (
     'approvalResolved',
-    {'chatId': value.chatId, 'requestId': value.requestId},
+    {
+      'chatId': value.chatId,
+      'requestId': value.requestId,
+      if (value.action != null) 'action': value.action!.name,
+      if (value.origin != null) 'origin': value.origin!.toJson(),
+    },
   ),
   QuestionResolved value => (
     'questionResolved',
-    {'chatId': value.chatId, 'questionId': value.questionId},
+    {
+      'chatId': value.chatId,
+      'questionId': value.questionId,
+      if (value.origin != null) 'origin': value.origin!.toJson(),
+    },
   ),
   EditFileChangesResolved value => (
     'editFileChangesResolved',
-    {'chatId': value.chatId, 'requestId': value.requestId},
+    {
+      'chatId': value.chatId,
+      'requestId': value.requestId,
+      if (value.choice != null) 'choice': value.choice!.name,
+      if (value.origin != null) 'origin': value.origin!.toJson(),
+    },
   ),
   ModelRuntimeState value => ('modelRuntime', {'runtime': value.toJson()}),
   LocalModelsState value => ('localModels', value.toJson()),

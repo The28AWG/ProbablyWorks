@@ -8,6 +8,7 @@ import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/context/utility_model.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/exec/command_executor.dart';
@@ -166,6 +167,13 @@ class ChatSession {
   CancelToken? _turnCancel;
   CancelToken? _stepCancel;
 
+  /// Откуда пришла остановка текущего хода.
+  ///
+  /// Хранится до [AgentTurnFinished], чтобы событие закрытия хода несло ту же
+  /// подпись, что и закрытие карточек. `null` — ход остановлен без устройства
+  /// (например, при закрытии приложения) или завершился сам.
+  ActionOrigin? _stopOrigin;
+
   /// Завершается вместе с текущим ходом. Нужен платформенному запускателю:
   /// в фоновом изоляте ход оборвался бы, если вернуть управление сразу после
   /// `submit`. Null, когда ход не идёт.
@@ -320,6 +328,7 @@ class ChatSession {
     bool sendNow = false,
     String? note,
     String? clientMessageId,
+    ActionOrigin? origin,
   }) {
     _throwIfHandingOff();
     final id = clientMessageId?.trim();
@@ -330,6 +339,7 @@ class ChatSession {
         mentions: mentions,
         sendNow: sendNow,
         note: note,
+        origin: origin,
       );
     }
     final running = _submissions[id];
@@ -343,6 +353,7 @@ class ChatSession {
           mentions: mentions,
           sendNow: sendNow,
           note: note,
+          origin: origin,
         ).whenComplete(() {
           if (identical(_submissions[id], future)) _submissions.remove(id);
         });
@@ -361,6 +372,7 @@ class ChatSession {
     required List<MentionRef> mentions,
     required bool sendNow,
     required String? note,
+    required ActionOrigin? origin,
   }) async {
     bool pending() =>
         _persistingClientMessages.contains(clientMessageId) ||
@@ -375,6 +387,7 @@ class ChatSession {
       sendNow: sendNow,
       note: note,
       clientMessageId: clientMessageId,
+      origin: origin,
     );
   }
 
@@ -385,6 +398,7 @@ class ChatSession {
     required bool sendNow,
     required String? note,
     String? clientMessageId,
+    ActionOrigin? origin,
   }) async {
     final trimmed = text.trim();
     if (trimmed.isEmpty && attachments.isEmpty) return;
@@ -398,6 +412,7 @@ class ChatSession {
       mentions: promptMentions,
       note: note,
       clientMessageId: clientMessageId,
+      origin: origin,
     );
     if (!_running) {
       _beginTurn();
@@ -475,12 +490,15 @@ class ChatSession {
   /// Stop: отменяет ход, останавливает процессы чата, снимает ожидания approve/вопросов.
   /// Очередь не дренируется: остаётся до следующего явного действия пользователя.
   /// [reason] — событие в чате с причиной (например, остановка при сворачивании на iOS).
-  Future<void> stop({String? reason}) async {
+  /// [origin] — устройство, с которого нажали Stop; подписывает закрытие
+  /// карточек и событие завершения хода.
+  Future<void> stop({String? reason, ActionOrigin? origin}) async {
+    if (_running) _stopOrigin = origin;
     _turnCancel?.cancel();
     _stepCancel?.cancel();
     // Карточка ещё не в брокере: cancelChat её не видит, а планировщик ждёт это будущее.
     _releaseParked();
-    _hub.broker.cancelChat(chatId);
+    _hub.broker.cancelChat(chatId, origin: origin);
     await _hub.registry.stopChat(chatId);
     await _hub.subagents.stopChildren(chatId);
     if (reason != null) await _append(MessageRole.event, text: reason);

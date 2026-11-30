@@ -233,9 +233,10 @@ notarization macOS, но не Android и не пользовательские �
 
 **Не входит.** Step-up (биометрия/passkey) для каждого destructive-approve —
 отдельный слой поверх политики. Привязка выполнения к origin устройства для
-YOLO/auto — отдельная задача: она требует D1 (`ActionOrigin`) и проверки
-политики не только в `PUT /approvals/...`, но и перед destructive-вызовами
-инструментов.
+YOLO/auto — отдельная задача: `ActionOrigin` уже есть (см.
+[MULTI_VIEW.md](MULTI_VIEW.md#92-подпись-действия-кто-откуда-когда)), но нужна
+проверка политики не только в `PUT /approvals/...`, но и перед
+destructive-вызовами инструментов.
 
 **Файлы:** `packages/pw_agent/lib/agent/domain/client_device.dart`,
 `packages/pw_agent/lib/core/db/tables.dart`,

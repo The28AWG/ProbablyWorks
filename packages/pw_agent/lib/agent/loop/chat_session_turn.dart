@@ -94,7 +94,11 @@ extension _ChatSessionTurn on ChatSession {
       _turnHistory = null;
       // Решение уже записано в запуск. Следующее открытие читает базу, а не эту карту.
       _parked.clear();
-      _emit(AgentTurnFinished(chatId, end));
+      // Источник остановки относится только к завершившемуся ходу: следующий
+      // Stop без устройства не должен унаследовать чужую подпись.
+      final stopOrigin = end == TurnEnd.stopped ? _stopOrigin : null;
+      _stopOrigin = null;
+      _emit(AgentTurnFinished(chatId, end, origin: stopOrigin));
       // Проблемное завершение остаётся во входящих до нового хода или
       // ручного скрытия. Обычное завершение даёт только непрочитанное.
       // Ждём запись до `whenIdle`: фоновый запускатель закрывает изолят,

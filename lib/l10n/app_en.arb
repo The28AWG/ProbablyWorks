@@ -666,6 +666,104 @@
   "@chatDockQueue": {
     "description": "Badge that counts messages queued in the chat."
   },
+  "queueAddedFrom": "Added from {device}",
+  "@queueAddedFrom": {
+    "description": "Origin label under a queued message that was added from another device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      }
+    }
+  },
+  "chatActionAnotherDevice": "another device",
+  "@chatActionAnotherDevice": {
+    "description": "Fallback device label when an action came from a device whose name is unknown."
+  },
+  "chatActionApprovedOn": "Approved on {device} at {time}",
+  "@chatActionApprovedOn": {
+    "description": "Notice shown after an approval card was confirmed on another device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionDeniedOn": "Rejected on {device} at {time}",
+  "@chatActionDeniedOn": {
+    "description": "Notice shown after an approval card was rejected on another device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionDecidedOn": "Decision made on {device} at {time}",
+  "@chatActionDecidedOn": {
+    "description": "Neutral notice for a closed approval when an older server did not say whether it was confirmed or rejected.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionAnsweredOn": "Answered on {device} at {time}",
+  "@chatActionAnsweredOn": {
+    "description": "Notice shown after an agent question was answered on another device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionFilesChosenOn": "File decision made on {device} at {time}",
+  "@chatActionFilesChosenOn": {
+    "description": "Notice shown after a file rollback card was resolved on another device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionStoppedOn": "Turn stopped on {device} at {time}",
+  "@chatActionStoppedOn": {
+    "description": "Notice shown after the running turn was stopped from another device.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Work Mac"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
   "chatConflictTitle": "Draft changed in another window",
   "@chatConflictTitle": {
     "description": "Draft conflict banner and actions."

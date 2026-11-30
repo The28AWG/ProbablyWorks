@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/context/context_breakdown.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
@@ -88,6 +89,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       // Наблюдатель не останавливает общий ход: это действие изменило бы чат,
       // которым управляет другой экран.
       if (state.readOnly) return;
+      _locallyStopped = state.isRunning;
       await _session?.stop();
     });
     on<ChatDraftConflictKeepLocal>(_onConflictKeepLocal);
@@ -136,6 +138,28 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<_LiveChunk>(_onLiveChunk);
     on<_LiveFlush>(_onLiveFlush);
     on<_Refresh>(_onRefresh);
+    on<_ResolutionReceived>(_onResolutionReceived);
+    on<ChatActionNoticeDismissed>(
+      (event, emit) => emit(
+        state.copyWith(
+          actionNotices: [
+            for (final notice in state.actionNotices)
+              if (notice.id != event.noticeId) notice,
+          ],
+        ),
+      ),
+    );
+    on<_ActionNoticeExpired>((event, emit) {
+      _actionNoticeTimers.remove(event.noticeId)?.cancel();
+      emit(
+        state.copyWith(
+          actionNotices: [
+            for (final notice in state.actionNotices)
+              if (notice.id != event.noticeId) notice,
+          ],
+        ),
+      );
+    });
     on<_StepsChanged>(_onStepsChanged);
     on<_PinnedChanged>(_onPinnedChanged);
     on<_DefaultModelChanged>(_onDefaultModelChanged);
@@ -245,6 +269,24 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final _interactionDraftRevisions = <String, int>{};
 
   static const _interactionDraftDelay = Duration(milliseconds: 500);
+
+  /// Таймеры удаления подписей о чужих действиях, по id подписи.
+  ///
+  /// Подпись живёт ограниченное время: это объяснение закрытой карточки, а не
+  /// постоянный журнал. Таймер не держит блок после закрытия чата.
+  final _actionNoticeTimers = <String, Timer>{};
+
+  /// Карточки, решение по которым только что принято с этого экрана.
+  ///
+  /// Собственное действие не нужно подписывать устройством. Сравнение с
+  /// присутствием может опоздать: снимок соседних экранов приходит отдельно,
+  /// поэтому локальный след надёжнее для той же сессии.
+  final _locallyResolvedCards = <String>{};
+
+  /// Stop нажат на этом экране: событие завершения не должно получить подпись.
+  var _locallyStopped = false;
+
+  static const _actionNoticeLifetime = Duration(seconds: 30);
 
   /// Подписки на сессию выбранного чата; меняются при смене чата.
   ChatSessionApi? _session;
@@ -419,6 +461,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   @override
   Future<void> close() async {
     _liveTimer?.cancel();
+    _clearActionNotices();
     for (final timer in _interactionDraftTimers.values) {
       timer.cancel();
     }
@@ -537,6 +580,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
   /// Снимает подписки на сессию чата, если они были.
   Future<void> _detach() async {
+    _clearActionNotices();
+    _locallyResolvedCards.clear();
+    _locallyStopped = false;
     await _sessionSub?.cancel();
     await _liveSub?.cancel();
     await _approvalSub?.cancel();
@@ -583,7 +629,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         .listen((_) => add(const _Refresh()));
     _resolutionSub = _hub.broker.resolutions
         .where((resolution) => resolution.chatId == chatId)
-        .listen((_) => add(const _Refresh()));
+        .listen((resolution) => add(_ResolutionReceived(resolution)));
     _interactionDraftSub = _hub.broker.interactionDrafts
         .where((change) => change.chatId == chatId)
         .listen((change) => add(_InteractionDraftChanged(change)));
@@ -1302,9 +1348,11 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _pendingInteractionDrafts.remove(event.requestId);
     _interactionDraftRetries.remove(event.requestId);
     final chatId = state.chatId;
+    _locallyResolvedCards.add(event.requestId);
     try {
       await _hub.broker.resolveApproval(event.requestId, event.decision);
     } on Object catch (error) {
+      _locallyResolvedCards.remove(event.requestId);
       final store = outbox;
       if (store != null && chatId != null && isOutboxTransportFailure(error)) {
         final request = state.approvals
@@ -1354,21 +1402,132 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
     if (isClosed || chatId == null) return;
     emit(
-      state.copyWith(
-        approvals: _hub.broker.pendingApprovals(chatId),
-        pendingActions: _outboxActions(chatId),
-      ),
+      _cardsSnapshot(
+        state,
+        chatId,
+      ).copyWith(pendingActions: _outboxActions(chatId)),
     );
   }
 
   void _onQuestion(ChatQuestionAnswered event, Emitter<ChatState> emit) {
+    final chatId = state.chatId;
+    if (chatId == null) return;
     _interactionDraftTimers.remove(event.questionId)?.cancel();
     _pendingInteractionDrafts.remove(event.questionId);
     _interactionDraftRetries.remove(event.questionId);
+    _locallyResolvedCards.add(event.questionId);
     _hub.broker.answer(event.questionId, event.text);
-    emit(
-      state.copyWith(questions: _hub.broker.pendingQuestions(state.chatId!)),
-    );
+    emit(_cardsSnapshot(state, chatId));
+  }
+
+  /// Карточка закрыта на одном из экранов: обновляет снимок и, если решение
+  /// пришло с другого устройства, оставляет короткую подпись в доке.
+  ///
+  /// Подпись не заменяет журнал аудита и не переживает открытие другого чата.
+  /// Её задача — объяснить, почему ожидавшая карточка исчезла, а не заставить
+  /// пользователя искать это в логах.
+  void _onResolutionReceived(
+    _ResolutionReceived event,
+    Emitter<ChatState> emit,
+  ) {
+    final resolution = event.resolution;
+    final chatId = state.chatId;
+    // Событие лежит в очереди блока: пока оно ждало, окно могло открыть другой
+    // чат. Снимок и подпись относятся к чату решения, а не к текущему экрану.
+    if (chatId == null || resolution.chatId != chatId) return;
+    final kind = switch (resolution) {
+      ApprovalResolved(:final action) => switch (action) {
+        ApprovalAction.deny => ChatActionNoticeKind.approvalDenied,
+        ApprovalAction.allowOnce ||
+        ApprovalAction.allowTurn ||
+        ApprovalAction.allowChat => ChatActionNoticeKind.approvalAllowed,
+        null => ChatActionNoticeKind.approvalDecided,
+      },
+      QuestionResolved() => ChatActionNoticeKind.questionAnswered,
+      EditFileChangesResolved() => ChatActionNoticeKind.filesChosen,
+    };
+    final cardId = switch (resolution) {
+      ApprovalResolved(:final requestId) => requestId,
+      QuestionResolved(:final questionId) => questionId,
+      EditFileChangesResolved(:final requestId) => requestId,
+    };
+    final local = _locallyResolvedCards.remove(cardId);
+    // `_foreignActionNotice` сам добавляет вид к id: здесь передаётся только
+    // карточка, иначе ключ получил бы двойной префикс.
+    final notice = local
+        ? null
+        : _foreignActionNotice(
+            state,
+            kind: kind,
+            origin: resolution.origin,
+            id: cardId,
+          );
+    final next = _cardsSnapshot(state, chatId);
+    final notices = notice == null
+        ? next.actionNotices
+        : _withActionNotice(next.actionNotices, notice);
+    emit(next.copyWith(actionNotices: notices));
+    if (notice != null) _scheduleActionNotice(notice);
+  }
+
+  /// Короткая подпись о действии другого устройства.
+  ///
+  /// Своё действие не подписывается: пользователь только что нажал кнопку и
+  /// не нуждается в объяснении. Старый сервер без origin и локальный режим
+  /// тоже ничего не показывают.
+  ChatActionNotice? _foreignActionNotice(
+    ChatState state, {
+    required ChatActionNoticeKind kind,
+    required ActionOrigin? origin,
+    required String id,
+  }) {
+    if (origin == null || !origin.isUser || origin.isAnonymous) return null;
+    final current = state.currentSession;
+    if (current == null) {
+      return ChatActionNotice(
+        id: '${kind.name}:$id',
+        kind: kind,
+        origin: origin,
+      );
+    }
+    if (origin.sessionFingerprint.isNotEmpty &&
+        origin.sessionFingerprint == current.id) {
+      return null;
+    }
+    final deviceKey = current.clientId.isNotEmpty
+        ? current.clientId
+        : current.deviceId;
+    if (deviceKey.isNotEmpty && origin.deviceKey == deviceKey) return null;
+    return ChatActionNotice(id: '${kind.name}:$id', kind: kind, origin: origin);
+  }
+
+  /// Добавляет подпись в начало и оставляет не больше трёх.
+  ///
+  /// Три — предел дока, а не политика хранения: старые подписи уже никому не
+  /// объясняют текущее состояние. Повтор с тем же id заменяет старую запись,
+  /// а не дублирует её.
+  List<ChatActionNotice> _withActionNotice(
+    List<ChatActionNotice> current,
+    ChatActionNotice notice,
+  ) => [
+    notice,
+    for (final item in current)
+      if (item.id != notice.id) item,
+  ].take(3).toList(growable: false);
+
+  void _scheduleActionNotice(ChatActionNotice notice) {
+    _actionNoticeTimers.remove(notice.id)?.cancel();
+    _actionNoticeTimers[notice.id] = Timer(_actionNoticeLifetime, () {
+      _actionNoticeTimers.remove(notice.id);
+      if (!isClosed) add(_ActionNoticeExpired(notice.id));
+    });
+  }
+
+  void _clearActionNotices() {
+    for (final timer in _actionNoticeTimers.values) {
+      timer.cancel();
+    }
+    _actionNoticeTimers.clear();
   }
 
   /// Текст поля ответа изменился на этом экране.
@@ -1976,14 +2135,11 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     ChatEditFileChangesAnswered event,
     Emitter<ChatState> emit,
   ) {
-    _hub.broker.resolveEditFileChanges(event.requestId, event.choice);
     final chatId = state.chatId;
     if (chatId == null) return;
-    emit(
-      state.copyWith(
-        editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
-      ),
-    );
+    _locallyResolvedCards.add(event.requestId);
+    _hub.broker.resolveEditFileChanges(event.requestId, event.choice);
+    emit(_cardsSnapshot(state, chatId));
   }
 
   Future<void> _onModelChanged(
@@ -2422,7 +2578,22 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             streamReasoning: '',
           ),
         );
-      case AgentTurnFinished(:final end):
+      case AgentTurnFinished(:final end, :final origin):
+        final localStop = _locallyStopped;
+        _locallyStopped = false;
+        final notice = end == TurnEnd.stopped && !localStop
+            ? _foreignActionNotice(
+                state,
+                kind: ChatActionNoticeKind.turnStopped,
+                origin: origin,
+                id:
+                    '${origin?.deviceKey ?? ''}:'
+                    '${origin?.at?.microsecondsSinceEpoch ?? ''}',
+              )
+            : null;
+        final notices = notice == null
+            ? state.actionNotices
+            : _withActionNotice(state.actionNotices, notice);
         emit(
           state.copyWith(
             isRunning: false,
@@ -2432,8 +2603,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             budgetReached: end == TurnEnd.budget,
             stalledReached: end == TurnEnd.stalled,
             queue: _visibleQueueItems(),
+            actionNotices: notices,
           ),
         );
+        if (notice != null) _scheduleActionNotice(notice);
         await _reload(emit);
       case AgentTurnSnapshot(:final text, :final reasoning, :final isRunning):
         emit(
@@ -3142,19 +3315,27 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Future<void> _onRefresh(_Refresh event, Emitter<ChatState> emit) async {
     final chatId = state.chatId;
     if (chatId == null) return;
+    emit(_cardsSnapshot(state, chatId));
+  }
+
+  /// Снимок карточек из брокера без потери несохранённого текста.
+  ///
+  /// Брокер знает только версию, принятую сервером, а набранный текст живёт в
+  /// состоянии до ответа на запись. Поэтому снимок объединяется с ним, а
+  /// отложенные записи и конфликты уже закрытых карточек снимаются: иначе чужая
+  /// резолюция затирала бы поле соседней карточки, пока пользователь печатает.
+  ChatState _cardsSnapshot(ChatState from, String chatId) {
     final next = _keepUnsavedInteractionDrafts(
-      state,
-      state.copyWith(
+      from,
+      from.copyWith(
         approvals: _hub.broker.pendingApprovals(chatId),
         questions: _hub.broker.pendingQuestions(chatId),
         editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
       ),
     );
     _pruneInteractionDraftPending(next, chatId);
-    emit(
-      next.copyWith(
-        interactionDraftConflicts: _prunedInteractionDraftConflicts(next),
-      ),
+    return next.copyWith(
+      interactionDraftConflicts: _prunedInteractionDraftConflicts(next),
     );
   }
 

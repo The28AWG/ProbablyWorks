@@ -7,6 +7,7 @@ import 'package:probably_works/core/notify/notification_action.dart';
 import 'package:probably_works/core/platform/client_info.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/core/notify/app_notifier.dart';
 import 'package:pw_agent/core/security/secret_store.dart';
@@ -153,6 +154,7 @@ final class _RecordingAgent implements AgentApi {
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   }) async {
     if (fail) throw StateError('approval is gone');
     approvalId = id;
@@ -164,6 +166,7 @@ final class _RecordingAgent implements AgentApi {
     String id,
     String? text, {
     String? answerId,
+    ActionOrigin? origin,
   }) async {
     if (fail) throw StateError('question is gone');
     this.answerId = id;

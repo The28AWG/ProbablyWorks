@@ -17,6 +17,7 @@ import 'package:probably_works/test_support/golden_fonts.dart';
 import 'package:probably_works/test_support/seeded_chat_bloc.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
@@ -551,6 +552,60 @@ void main() {
 
     expect(find.text(l10n.interactionDraftAuthor('iPhone')), findsOneWidget);
     expect(find.text('the second one'), findsOneWidget);
+  });
+
+  testWidgets('shows where another device resolved a card and queued work', (
+    tester,
+  ) async {
+    final phone = ActionOrigin(
+      actor: ActionActor.user,
+      sessionFingerprint: 's-phone',
+      deviceKey: 'phone',
+      clientId: 'phone',
+      deviceName: 'iPhone',
+      at: DateTime(2026, 11, 30, 14, 32),
+    );
+    final mac = ActionOrigin(
+      actor: ActionActor.user,
+      sessionFingerprint: 's-mac',
+      deviceKey: 'mac',
+      clientId: 'mac',
+      deviceName: 'Work Mac',
+      at: DateTime(2026, 11, 30, 14, 33),
+    );
+    final state = _state().copyWith(
+      clientSessions: [
+        _clientSession(
+          id: 's-this',
+          clientId: 'this',
+          deviceName: 'This Mac',
+          current: true,
+        ),
+      ],
+      actionNotices: [
+        ChatActionNotice(
+          id: 'approvalAllowed:a1',
+          kind: ChatActionNoticeKind.approvalAllowed,
+          origin: phone,
+        ),
+      ],
+      queue: [QueuedPrompt.user('queued', id: 'q1', origin: mac)],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(ChatAttentionDock(state: state), bloc: bloc),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(
+      find.text(l10n.chatActionApprovedOn('iPhone', '14:32')),
+      findsOneWidget,
+    );
+    expect(find.text(l10n.queueAddedFrom('Work Mac')), findsOneWidget);
   });
 
   testWidgets('a conflicting answer draft asks which version to keep', (

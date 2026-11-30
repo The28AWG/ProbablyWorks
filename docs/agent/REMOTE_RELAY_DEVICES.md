@@ -94,7 +94,7 @@ transport-путей**. Пользователь должен видеть «Р�
 | Attention inbox | A2/A3: решения, дайджест, входящие |
 | Per-device push | A6/A7/B2: адресная доставка, дедупликация, отмена |
 | Handoff через relay | Рабочая область и QR-гость: локальная передача чата и рабочей области уже реализованы, не хватает транспорта через relay и пробуждения offline-цели |
-| Action origin | D1: device key и транспорт в событиях и аудите |
+| Action origin через relay | Подпись `origin` в событиях и аудите уже есть (см. [MULTI_VIEW.md](MULTI_VIEW.md#92-подпись-действия-кто-откуда-когда)); не хватает транспорта device key через relay |
 | Control lease | D4: владелец PTY/терминала |
 | Device delegation | Доверенное устройство одобряет новое (локальное сопряжение уже есть) |
 | Multi-agent trust | Один device key у нескольких `agentId` |
@@ -332,7 +332,7 @@ NotificationDelivery {
 
 | Идея | Что даёт relay | На агенте | На клиенте |
 |---|---|---|---|
-| D1. Action ledger | Транспорт | `origin`, device key, eventId | Подпись «с iPhone» |
+| Action origin через relay | Транспорт | `origin`, device key и eventId уже есть; нужен их пронос через E2E-relay | Подпись «с iPhone» |
 | D2. Replay SSE | Транспорт потока | `seq`, ring buffer, reset | `Last-Event-ID` внутри E2E |
 | D3. Steering/pause | Транспорт | `steer`/`queue`/`paused` | Явные действия |
 | D4. Control lease | Транспорт | Claim, generation, expiry | «Управление на Mac» |

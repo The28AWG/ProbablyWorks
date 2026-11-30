@@ -7,6 +7,7 @@ import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_digest_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -426,20 +427,26 @@ final class _FakeAgent
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   }) async {
     if (failNext) throw StateError('denied');
     actions.add(action);
   }
 
   @override
-  Future<void> answerQuestion(String id, String? text, {String? answerId}) =>
-      Future<void>.value();
+  Future<void> answerQuestion(
+    String id,
+    String? text, {
+    String? answerId,
+    ActionOrigin? origin,
+  }) => Future<void>.value();
 
   @override
   Future<void> resolveEditFileChanges(
     String id,
-    EditFileChangesChoice choice,
-  ) => Future<void>.value();
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  }) => Future<void>.value();
 
   @override
   AgentStatus get status => AgentStatus.online;

@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/search.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
@@ -182,8 +183,9 @@ abstract interface class AgentApi {
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
+    ActionOrigin? origin,
   });
-  Future<void> stop(String chatId, {String? reason});
+  Future<void> stop(String chatId, {String? reason, ActionOrigin? origin});
 
   /// Продолжает незавершённые шаги после локального перезапуска.
   Future<void> resumeAfterRestart();
@@ -192,6 +194,7 @@ abstract interface class AgentApi {
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   });
 
   /// Отвечает на вопрос агента.
@@ -200,8 +203,17 @@ abstract interface class AgentApi {
   /// уведомления: платформа может доставить одно и то же нажатие дважды, а
   /// вопрос уже закрыт первым ответом. Сервер не создаёт второй ответ и не
   /// продолжает ход повторно. Обычный ответ из карточки передаёт `null`.
-  Future<void> answerQuestion(String id, String? text, {String? answerId});
-  Future<void> resolveEditFileChanges(String id, EditFileChangesChoice choice);
+  Future<void> answerQuestion(
+    String id,
+    String? text, {
+    String? answerId,
+    ActionOrigin? origin,
+  });
+  Future<void> resolveEditFileChanges(
+    String id,
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  });
 
   Future<List<ApprovalRequest>> pendingApprovals(String chatId);
   Future<List<UserQuestion>> pendingQuestions(String chatId);

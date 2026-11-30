@@ -742,6 +742,16 @@ SSE отдаёт `turnStarted`, `turnFinished`, `messageAdded`, `textDelta`,
 общей паузы уведомлений и несёт дайджест; окно показывает по нему одно
 системное уведомление.
 
+Каждое SSE-событие несёт `eventId` (в поле данных и в строке `id:`) и может
+нести `origin` — подпись действия: `actor` (`user`, `agent` или `system`),
+`sessionFingerprint`, `deviceKey`, `clientId`, `deviceName` и `at`. Сервер
+строит origin пользовательского действия из сессии рукопожатия, а не из тела
+запроса. `origin` есть у `approvalResolved` (вместе с `action`),
+`questionResolved`, `editFileChangesResolved` (вместе с `choice`),
+`turnFinished` при остановке хода и у элементов `queueChanged`; элемент
+очереди помнит устройство, с которого его поставили. Это подпись, а не
+разрешение: права по-прежнему проверяются до записи действия.
+
 `handoffRequested` приходит только целевому экрану и содержит `handoffId`,
 `chatId`, `chatTitle`, `fromSessionId`, `fromDeviceName`, `toSessionId`, `mode`,
 `expiresAt`, `revision` и необязательный `workspace` — набор открытых чатов,

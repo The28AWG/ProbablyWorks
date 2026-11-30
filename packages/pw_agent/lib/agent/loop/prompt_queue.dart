@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:uuid/uuid.dart';
 
@@ -14,9 +15,10 @@ class QueuedPrompt {
     this.mentions = const [],
     this.note,
     this.clientMessageId,
+    this.origin,
   }) : isEvent = false;
 
-  const QueuedPrompt.event(this.text, {this.id = ''})
+  const QueuedPrompt.event(this.text, {this.id = '', this.origin})
     : attachments = const [],
       mentions = const [],
       note = null,
@@ -39,9 +41,16 @@ class QueuedPrompt {
   /// который написал пользователь.
   final String? note;
 
+  /// Кто и с какого устройства поставил элемент в очередь.
+  ///
+  /// `null` — старый клиент или событие без источника. Для пользовательского
+  /// промпта сервер заполняет поле из клиентской сессии; это подпись, а не
+  /// разрешение на действие.
+  final ActionOrigin? origin;
+
   /// Копия элемента с назначенной identity.
   QueuedPrompt withId(String value) => isEvent
-      ? QueuedPrompt.event(text, id: value)
+      ? QueuedPrompt.event(text, id: value, origin: origin)
       : QueuedPrompt.user(
           text,
           id: value,
@@ -49,6 +58,7 @@ class QueuedPrompt {
           mentions: mentions,
           note: note,
           clientMessageId: clientMessageId,
+          origin: origin,
         );
 }
 

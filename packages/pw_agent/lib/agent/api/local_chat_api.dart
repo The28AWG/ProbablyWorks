@@ -10,6 +10,7 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/cleanup/chat_deletion_service.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -576,6 +577,7 @@ class LocalChatApi
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
+    ActionOrigin? origin,
   }) async {
     await requireChat(chatId);
     if (text.trim().isEmpty && attachments.isEmpty) {
@@ -589,13 +591,18 @@ class LocalChatApi
           mentions: mentions,
           sendNow: sendNow,
           clientMessageId: clientMessageId,
+          origin: origin,
         );
     _publishChats();
   }
 
-  Future<void> stop(String chatId, {String? reason}) async {
+  Future<void> stop(
+    String chatId, {
+    String? reason,
+    ActionOrigin? origin,
+  }) async {
     await requireChat(chatId);
-    await _hub.session(chatId).stop(reason: reason);
+    await _hub.session(chatId).stop(reason: reason, origin: origin);
     _publishChats();
   }
 
@@ -609,6 +616,7 @@ class LocalChatApi
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   }) {
     final decision = switch (action) {
       ApprovalAction.deny => ApprovalDecision.deny(reason: reason),
@@ -616,17 +624,26 @@ class LocalChatApi
       ApprovalAction.allowTurn => const ApprovalDecision.allowTurn(),
       ApprovalAction.allowChat => const ApprovalDecision.allowChat(),
     };
-    _hub.broker.resolveApproval(id, decision);
+    _hub.broker.resolveApproval(id, decision, origin: origin);
     return Future<void>.value();
   }
 
-  Future<void> answerQuestion(String id, String? text, {String? answerId}) {
-    _hub.broker.answer(id, text, answerId: answerId);
+  Future<void> answerQuestion(
+    String id,
+    String? text, {
+    String? answerId,
+    ActionOrigin? origin,
+  }) {
+    _hub.broker.answer(id, text, answerId: answerId, origin: origin);
     return Future<void>.value();
   }
 
-  Future<void> resolveEditFileChanges(String id, EditFileChangesChoice choice) {
-    _hub.broker.resolveEditFileChanges(id, choice);
+  Future<void> resolveEditFileChanges(
+    String id,
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  }) {
+    _hub.broker.resolveEditFileChanges(id, choice, origin: origin);
     return Future<void>.value();
   }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:test/test.dart';
@@ -34,6 +35,60 @@ void main() {
     broker.resolveApproval('a1', const ApprovalDecision.allowOnce());
     await Future<void>.delayed(Duration.zero);
     expect(resolutions.length, 1);
+  });
+
+  test('resolutions keep the action and its device origin', () async {
+    final resolutions = <InteractionResolution>[];
+    final sub = broker.resolutions.listen(resolutions.add);
+    addTearDown(sub.cancel);
+    final origin = ActionOrigin(
+      actor: ActionActor.user,
+      sessionFingerprint: 's1',
+      deviceKey: 'mac',
+      clientId: 'mac',
+      deviceName: 'Work Mac',
+      at: DateTime.utc(2026, 11, 30, 14, 32),
+    );
+
+    final pending = broker.requestApproval(approval('a1'));
+    broker.resolveApproval(
+      'a1',
+      const ApprovalDecision.deny(reason: 'not now'),
+      origin: origin,
+    );
+    await pending;
+    await Future<void>.delayed(Duration.zero);
+
+    final resolved = resolutions.single as ApprovalResolved;
+    expect(resolved.action, ApprovalAction.deny);
+    expect(resolved.origin, origin);
+  });
+
+  test('cancelChat signs every closed card with the stop origin', () async {
+    final resolutions = <InteractionResolution>[];
+    final sub = broker.resolutions.listen(resolutions.add);
+    addTearDown(sub.cancel);
+    final origin = ActionOrigin(
+      actor: ActionActor.user,
+      deviceKey: 'phone',
+      deviceName: 'iPhone',
+      at: DateTime.utc(2026, 11, 30, 14, 32),
+    );
+
+    broker
+      ..requestApproval(approval('a1'))
+      ..askUser('chat', 'q1', 'continue?')
+      ..cancelChat('chat', origin: origin);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(resolutions, hasLength(2));
+    for (final resolution in resolutions) {
+      expect(resolution.origin, origin);
+    }
+    expect(
+      resolutions.whereType<ApprovalResolved>().single.action,
+      ApprovalAction.deny,
+    );
   });
 
   test('publishes a resolved question and edit choice', () async {

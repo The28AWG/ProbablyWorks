@@ -2,6 +2,50 @@ part of 'chat_bloc.dart';
 
 // ---- state ------------------------------------------------------------------
 
+/// Что именно сделали на другом экране.
+///
+/// Карточка закрывается сразу, поэтому подпись показывается отдельным
+/// уведомлением в доке: пользователь видит, почему ожидавшее решение исчезло.
+enum ChatActionNoticeKind {
+  /// Подтверждение разрешено.
+  approvalAllowed,
+
+  /// Подтверждение отклонено.
+  approvalDenied,
+
+  /// Решение по подтверждению принято, но старый сервер не сказал какое.
+  approvalDecided,
+
+  /// Вопрос агента получил ответ.
+  questionAnswered,
+
+  /// Выбор по откату файлов сделан.
+  filesChosen,
+
+  /// Ход остановлен.
+  turnStopped,
+}
+
+/// Краткая подпись действия, совершённого на другом устройстве.
+final class ChatActionNotice extends Equatable {
+  const ChatActionNotice({
+    required this.id,
+    required this.kind,
+    required this.origin,
+  });
+
+  /// Устойчивый ключ для удаления по кнопке и замены повтора.
+  final String id;
+
+  final ChatActionNoticeKind kind;
+
+  /// Кто и с какого устройства. Время берётся из [ActionOrigin.at].
+  final ActionOrigin origin;
+
+  @override
+  List<Object?> get props => [id, kind, origin];
+}
+
 class ChatState extends Equatable {
   const ChatState({
     this.chatId,
@@ -17,6 +61,7 @@ class ChatState extends Equatable {
     this.approvals = const [],
     this.questions = const [],
     this.editFileChanges = const [],
+    this.actionNotices = const [],
     this.draftConflict,
     this.interactionDraftConflicts = const {},
     this.clientSessions = const [],
@@ -173,6 +218,12 @@ class ChatState extends Equatable {
   final List<ApprovalRequest> approvals;
   final List<UserQuestion> questions;
   final List<EditFileChangesRequest> editFileChanges;
+
+  /// Недавние действия других устройств, которые уже закрыли карточку.
+  ///
+  /// Список не переживает перезапуск и очищается по таймеру: это объяснение
+  /// «почему здесь уже закрыто», а не журнал аудита.
+  final List<ChatActionNotice> actionNotices;
 
   /// Возможности текущего устройства.
   ///
@@ -373,6 +424,7 @@ class ChatState extends Equatable {
     List<ApprovalRequest>? approvals,
     List<UserQuestion>? questions,
     List<EditFileChangesRequest>? editFileChanges,
+    List<ChatActionNotice>? actionNotices,
     DraftConflict? draftConflict,
     bool clearDraftConflict = false,
     Map<String, InteractionDraftConflict>? interactionDraftConflicts,
@@ -439,6 +491,7 @@ class ChatState extends Equatable {
     approvals: approvals ?? this.approvals,
     questions: questions ?? this.questions,
     editFileChanges: editFileChanges ?? this.editFileChanges,
+    actionNotices: actionNotices ?? this.actionNotices,
     draftConflict: clearDraftConflict
         ? null
         : (draftConflict ?? this.draftConflict),

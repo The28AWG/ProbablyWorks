@@ -1,4 +1,5 @@
 import 'package:pw_agent/agent/context/context_breakdown.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/turn/turn_changeset.dart';
@@ -17,9 +18,16 @@ final class AgentTurnStarted extends AgentEvent {
 }
 
 final class AgentTurnFinished extends AgentEvent {
-  const AgentTurnFinished(super.chatId, this.end);
+  const AgentTurnFinished(super.chatId, this.end, {this.origin});
 
   final TurnEnd end;
+
+  /// Источник остановки: устройство, с которого нажали Stop.
+  ///
+  /// Заполняется только для [TurnEnd.stopped]. Обычное завершение — решение
+  /// агента, а не действие пользователя, и подписывать его устройством
+  /// незачем.
+  final ActionOrigin? origin;
 }
 
 /// Сообщение записано в БД.

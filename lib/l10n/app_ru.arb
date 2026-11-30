@@ -666,6 +666,104 @@
   "@chatDockQueue": {
     "description": "Бейдж с числом сообщений в очереди чата."
   },
+  "queueAddedFrom": "Добавлено в очередь · {device}",
+  "@queueAddedFrom": {
+    "description": "Подпись под сообщением в очереди, добавленным с другого устройства.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      }
+    }
+  },
+  "chatActionAnotherDevice": "другое устройство",
+  "@chatActionAnotherDevice": {
+    "description": "Запасная подпись устройства, если имя источника действия неизвестно."
+  },
+  "chatActionApprovedOn": "Подтверждено: {device}, {time}",
+  "@chatActionApprovedOn": {
+    "description": "Уведомление после подтверждения карточки на другом устройстве.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionDeniedOn": "Отклонено: {device}, {time}",
+  "@chatActionDeniedOn": {
+    "description": "Уведомление после отказа по карточке на другом устройстве.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionDecidedOn": "Решение принято: {device}, {time}",
+  "@chatActionDecidedOn": {
+    "description": "Нейтральное уведомление о закрытой карточке, если старый сервер не сообщил, подтвердили её или отклонили.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPhone"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionAnsweredOn": "Ответ дан: {device}, {time}",
+  "@chatActionAnsweredOn": {
+    "description": "Уведомление после ответа на вопрос агента на другом устройстве.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionFilesChosenOn": "Выбор по файлам: {device}, {time}",
+  "@chatActionFilesChosenOn": {
+    "description": "Уведомление после решения карточки отката файлов на другом устройстве.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
+  "chatActionStoppedOn": "Ход остановлен: {device}, {time}",
+  "@chatActionStoppedOn": {
+    "description": "Уведомление после остановки хода с другого устройства.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "Рабочий Mac"
+      },
+      "time": {
+        "type": "String",
+        "example": "14:32"
+      }
+    }
+  },
   "chatConflictTitle": "Черновик изменён в другом окне",
   "@chatConflictTitle": {
     "description": "Draft conflict banner and actions."

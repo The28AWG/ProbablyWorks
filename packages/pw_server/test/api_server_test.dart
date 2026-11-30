@@ -20,6 +20,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -3708,6 +3709,104 @@ void main() {
 
       expect(status, HttpStatus.ok);
       expect(jsonDecode(body), containsPair('instanceId', instanceId));
+    });
+
+    test('actions carry the device origin from the request session', () async {
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-origin',
+          chatId: 'c1',
+          toolName: 'run_command',
+          summary: 'ls',
+          reason: 'ask',
+        ),
+      );
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events'),
+      );
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+      request.headers.set('x-client-session', sessionId);
+      final response = await request.close();
+      final lines = StreamIterator(
+        response.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      expect(await lines.moveNext(), isTrue);
+
+      final (decisionStatus, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-origin/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'allowOnce'},
+      );
+      expect(decisionStatus, HttpStatus.noContent);
+      final decisionOrigin = backend.decisionOrigins.single!;
+      expect(decisionOrigin.actor, ActionActor.user);
+      expect(decisionOrigin.deviceKey, 'client-install-1');
+      expect(decisionOrigin.clientId, 'client-install-1');
+      expect(decisionOrigin.sessionFingerprint, isNotEmpty);
+      expect(decisionOrigin.deviceName, isNotEmpty);
+      expect(decisionOrigin.at, isNotNull);
+
+      // Закрытие карточки подписано тем же устройством, а событие получило id.
+      backend.emit(
+        ApprovalResolved(
+          chatId: 'c1',
+          requestId: 'a-origin',
+          action: ApprovalAction.allowOnce,
+          origin: decisionOrigin,
+        ),
+      );
+      final resolved = await _waitSseEvent(lines, 'approvalResolved');
+      expect(resolved['action'], 'allowOnce');
+      expect(resolved['eventId'], isA<String>());
+      final resolvedOrigin = resolved['origin'] as Map;
+      expect(resolvedOrigin['actor'], 'user');
+      expect(resolvedOrigin['deviceKey'], 'client-install-1');
+      expect(resolvedOrigin['deviceName'], decisionOrigin.deviceName);
+
+      final (sendStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: sessionId,
+        body: {'text': 'queued from the same screen'},
+      );
+      expect(sendStatus, HttpStatus.accepted);
+      final sendOrigin = backend.sentOrigins.single!;
+      expect(sendOrigin.deviceKey, 'client-install-1');
+
+      backend.emit(
+        AgentQueueChanged('c1', [
+          QueuedPrompt.user('queued', id: 'q-origin', origin: sendOrigin),
+        ], revision: 1),
+      );
+      final queue = await _waitSseEvent(lines, 'queueChanged');
+      final item = (queue['items'] as List).single as Map;
+      expect((item['origin'] as Map)['deviceName'], sendOrigin.deviceName);
+
+      final (stopStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/chats/c1/turn',
+        token: _token,
+        session: sessionId,
+      );
+      expect(stopStatus, HttpStatus.noContent);
+      final stopOrigin = backend.stopOrigins.single!;
+      expect(stopOrigin.deviceKey, 'client-install-1');
+
+      backend.emit(
+        AgentTurnFinished('c1', TurnEnd.stopped, origin: stopOrigin),
+      );
+      final finished = await _waitSseEvent(lines, 'turnFinished');
+      expect((finished['origin'] as Map)['deviceName'], sendOrigin.deviceName);
+      await lines.cancel();
     });
 
     test('handshake announces side chat support', () async {
@@ -7546,6 +7645,11 @@ final class _FakeBackend
   String? savedChatId;
   String? savedChatTitle;
   final choices = <EditFileChangesChoice>[];
+  final sentOrigins = <ActionOrigin?>[];
+  final stopOrigins = <ActionOrigin?>[];
+  final decisionOrigins = <ActionOrigin?>[];
+  final answerOrigins = <ActionOrigin?>[];
+  final choiceOrigins = <ActionOrigin?>[];
   var opened = 0;
   var stopped = 0;
   List<String> deletedChatIds = const [];
@@ -7909,15 +8013,22 @@ final class _FakeBackend
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
+    ActionOrigin? origin,
   }) async {
     sent.add((chatId, text, sendNow));
     sentAttachments.add(attachments);
     clientMessageIds.add(clientMessageId);
+    sentOrigins.add(origin);
   }
 
   @override
-  Future<void> stop(String chatId, {String? reason}) async {
+  Future<void> stop(
+    String chatId, {
+    String? reason,
+    ActionOrigin? origin,
+  }) async {
     stopped++;
+    stopOrigins.add(origin);
   }
 
   @override
@@ -7925,8 +8036,10 @@ final class _FakeBackend
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   }) async {
     decisions.add(action);
+    decisionOrigins.add(origin);
   }
 
   @override
@@ -7934,16 +8047,20 @@ final class _FakeBackend
     String id,
     String? text, {
     String? answerId,
+    ActionOrigin? origin,
   }) async {
     answers.add(text);
+    answerOrigins.add(origin);
   }
 
   @override
   Future<void> resolveEditFileChanges(
     String id,
-    EditFileChangesChoice choice,
-  ) async {
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  }) async {
     choices.add(choice);
+    choiceOrigins.add(origin);
   }
 
   @override

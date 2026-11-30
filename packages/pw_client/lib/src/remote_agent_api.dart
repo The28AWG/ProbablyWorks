@@ -24,6 +24,7 @@ import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/api/state_events_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -2400,6 +2401,9 @@ class RemoteAgentApi
     List<AttachmentRef> attachments = const [],
     List<MentionRef> mentions = const [],
     String? clientMessageId,
+    // Удалённый сервер сам подписывает действие сессией рукопожатия:
+    // клиент не должен выбирать, с какого устройства он выглядит.
+    ActionOrigin? origin,
   }) async {
     await _send(
       'POST',
@@ -2452,7 +2456,11 @@ class RemoteAgentApi
   }
 
   @override
-  Future<void> stop(String chatId, {String? reason}) async {
+  Future<void> stop(
+    String chatId, {
+    String? reason,
+    ActionOrigin? origin,
+  }) async {
     final query = reason == null || reason.isEmpty
         ? ''
         : '?reason=${Uri.encodeQueryComponent(reason)}';
@@ -2464,6 +2472,7 @@ class RemoteAgentApi
     String id,
     ApprovalAction action, {
     String? reason,
+    ActionOrigin? origin,
   }) async {
     final body = <String, Object?>{'action': action.name};
     if (reason != null) body['reason'] = reason;
@@ -2480,6 +2489,7 @@ class RemoteAgentApi
     String id,
     String? text, {
     String? answerId,
+    ActionOrigin? origin,
   }) async {
     await _send(
       'PUT',
@@ -2535,8 +2545,9 @@ class RemoteAgentApi
   @override
   Future<void> resolveEditFileChanges(
     String id,
-    EditFileChangesChoice choice,
-  ) async {
+    EditFileChangesChoice choice, {
+    ActionOrigin? origin,
+  }) async {
     await _send(
       'PUT',
       '/edit-file-changes/$id/decision',
@@ -3869,14 +3880,27 @@ class RemoteAgentApi
         _approvalChats.remove(id);
         _approvalsById.remove(id);
         if (!_hasPending(chatId)) _waiting.remove(chatId);
-        _resolutions.add(ApprovalResolved(chatId: chatId, requestId: id));
+        _resolutions.add(
+          ApprovalResolved(
+            chatId: chatId,
+            requestId: id,
+            action: _approvalActionName(json['action']),
+            origin: ActionOrigin.fromJson(json['origin']),
+          ),
+        );
       case 'questionResolved':
         final chatId = _string(json, 'chatId');
         final id = _string(json, 'questionId');
         _questionChats.remove(id);
         _questionsById.remove(id);
         if (!_hasPending(chatId)) _waiting.remove(chatId);
-        _resolutions.add(QuestionResolved(chatId: chatId, questionId: id));
+        _resolutions.add(
+          QuestionResolved(
+            chatId: chatId,
+            questionId: id,
+            origin: ActionOrigin.fromJson(json['origin']),
+          ),
+        );
       case 'editFileChangesResolved':
         final chatId = _string(json, 'chatId');
         final id = _string(json, 'requestId');
@@ -3884,7 +3908,12 @@ class RemoteAgentApi
         _editsById.remove(id);
         if (!_hasPending(chatId)) _waiting.remove(chatId);
         _resolutions.add(
-          EditFileChangesResolved(chatId: chatId, requestId: id),
+          EditFileChangesResolved(
+            chatId: chatId,
+            requestId: id,
+            choice: _editChoiceName(json['choice']),
+            origin: ActionOrigin.fromJson(json['origin']),
+          ),
         );
       case 'clientSessionsChanged':
         if (json['sessions'] is List) {
@@ -4002,6 +4031,7 @@ class RemoteAgentApi
           AgentTurnFinished(
             chatId,
             TurnEnd.values.byName(_string(json, 'end')),
+            origin: ActionOrigin.fromJson(json['origin']),
           ),
         );
         _publishState('chats');
@@ -4697,7 +4727,10 @@ ToolRun _run(Map<String, dynamic> json) => ToolRun(
 QueuedPrompt _queuedPrompt(Map<String, dynamic> json) {
   final text = '${json['text'] ?? ''}';
   final id = '${json['id'] ?? ''}';
-  if (json['isEvent'] == true) return QueuedPrompt.event(text, id: id);
+  final origin = ActionOrigin.fromJson(json['origin']);
+  if (json['isEvent'] == true) {
+    return QueuedPrompt.event(text, id: id, origin: origin);
+  }
   return QueuedPrompt.user(
     text,
     id: id,
@@ -4712,8 +4745,25 @@ QueuedPrompt _queuedPrompt(Map<String, dynamic> json) {
           MentionRef.fromJson(Map<String, dynamic>.from(mention)),
     ],
     note: json['note'] as String?,
+    origin: origin,
   );
 }
+
+/// Разбирает решение по карточке подтверждения из SSE.
+///
+/// Старый сервер присылал только факт закрытия: неизвестное значение даёт
+/// `null`, и интерфейс показывает нейтральное «решено на устройстве», а не
+/// выдумывает подтверждение.
+ApprovalAction? _approvalActionName(Object? value) => switch (value) {
+  final String name => ApprovalAction.values.asNameMap()[name],
+  _ => null,
+};
+
+/// Разбирает выбор по карточке файлов из SSE. `null` — старый сервер.
+EditFileChangesChoice? _editChoiceName(Object? value) => switch (value) {
+  final String name => EditFileChangesChoice.values.asNameMap()[name],
+  _ => null,
+};
 
 Map<String, Object?> _attachmentBody(AttachmentRef attachment) => {
   'name': attachment.name,

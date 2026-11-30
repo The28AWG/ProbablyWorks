@@ -91,6 +91,16 @@ final class ChatStopped extends ChatEvent {
   const ChatStopped();
 }
 
+/// Убрать подпись действия, закрывшего карточку на другом устройстве.
+final class ChatActionNoticeDismissed extends ChatEvent {
+  const ChatActionNoticeDismissed(this.noticeId);
+
+  final String noticeId;
+
+  @override
+  List<Object?> get props => [noticeId];
+}
+
 /// Оставить локальный вариант черновика при конфликте.
 final class ChatDraftConflictKeepLocal extends ChatEvent {
   const ChatDraftConflictKeepLocal();
@@ -421,6 +431,23 @@ final class _LiveFlush extends ChatEvent {
 
 final class _Refresh extends ChatEvent {
   const _Refresh();
+}
+
+/// Карточка закрыта на одном из экранов; [origin] говорит, на каком.
+final class _ResolutionReceived extends ChatEvent {
+  const _ResolutionReceived(this.resolution);
+
+  final InteractionResolution resolution;
+}
+
+/// Срок показа подписи действия истёк.
+final class _ActionNoticeExpired extends ChatEvent {
+  const _ActionNoticeExpired(this.noticeId);
+
+  final String noticeId;
+
+  @override
+  List<Object?> get props => [noticeId];
 }
 
 /// Каталог моделей изменился (загружен, обновлён в фоне или запомнены детали моделей).
