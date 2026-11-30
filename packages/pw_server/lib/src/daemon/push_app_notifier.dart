@@ -168,8 +168,14 @@ final class PushAppNotifier implements AppNotifier {
         continue;
       }
       final device = devicesByKey[registration.deviceId];
+      // Живые сессии устройства объединяются: телефон и открытая на нём
+      // вторая вкладка не должны отнимать друг у друга действия, а предел
+      // payload берётся самым строгим. Офлайн-устройство использует
+      // последний сохранённый манифест.
       final capabilities =
-          _clientSessions?.capabilitiesOfDevice(registration.deviceId) ??
+          _clientSessions?.effectiveCapabilitiesOfDevice(
+            registration.deviceId,
+          ) ??
           device?.capabilities;
       // Доверие берём из реестра: он обновляется при сопряжении и отзыве и
       // живёт дольше сессий. Неизвестное устройство считается недоверенным.

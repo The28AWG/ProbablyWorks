@@ -42,7 +42,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 39;
+  static const currentSchemaVersion = 40;
 
   static const _uuid = Uuid();
 
@@ -307,6 +307,14 @@ class AppDatabase extends _$AppDatabase {
       // не иметь таблицы, тогда индексу нечего индексировать.
       if (from < 39 && await _hasTable('tool_runs')) {
         await _createToolRunsStatusIndex();
+      }
+      // Версия 40: ревизия манифеста возможностей устройства. Клиент меняет
+      // возможности без нового рукопожатия, а запоздавший запрос не должен
+      // вернуть отозванную камеру или кнопки подтверждения.
+      if (from < 40 &&
+          await _hasTable('client_devices') &&
+          !await _hasColumn('client_devices', 'capabilities_revision')) {
+        await m.addColumn(clientDevices, clientDevices.capabilitiesRevision);
       }
     },
   );

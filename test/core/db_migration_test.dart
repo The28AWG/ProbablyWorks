@@ -1248,6 +1248,24 @@ void main() {
     expect(index.read<String>('name'), 'tool_runs_status');
   });
 
+  test('v34 → v40 adds the capability manifest revision', () async {
+    final db = _openReadV34();
+    addTearDown(db.close);
+
+    final column = await db
+        .customSelect(
+          "SELECT name, dflt_value FROM pragma_table_info('client_devices') "
+          "WHERE name = 'capabilities_revision'",
+        )
+        .getSingle();
+    expect(column.read<String>('name'), 'capabilities_revision');
+    expect(column.read<String>('dflt_value'), '0');
+    final device = await db
+        .customSelect('SELECT capabilities_revision FROM client_devices')
+        .getSingle();
+    expect(device.read<int>('capabilities_revision'), 0);
+  });
+
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
     final db = _openSharedV26();
     addTearDown(db.close);

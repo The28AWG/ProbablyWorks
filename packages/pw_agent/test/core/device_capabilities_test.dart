@@ -84,6 +84,30 @@ void main() {
       expect(DeviceCapabilities.fromEncoded('{broken'), isNull);
     });
 
+    test(
+      'live sessions merge boolean capabilities and keep the strictest limit',
+      () {
+        final merged = DeviceCapabilities.combine([
+          const DeviceCapabilities(diffView: true, maxPayload: 4096),
+          const DeviceCapabilities(approvalActions: true, maxPayload: 2048),
+          null,
+          const DeviceCapabilities(terminal: true),
+        ]);
+
+        expect(merged, isNotNull);
+        expect(merged!.diffView, isTrue);
+        expect(merged.approvalActions, isTrue);
+        expect(merged.terminal, isTrue);
+        // Ноль — предел не заявлен и не должен победить положительный.
+        expect(merged.maxPayload, 2048);
+      },
+    );
+
+    test('combining only unknown manifests keeps the legacy behaviour', () {
+      expect(DeviceCapabilities.combine(const []), isNull);
+      expect(DeviceCapabilities.combine(const [null, null]), isNull);
+    });
+
     test('equality groups equal manifests together', () {
       const a = DeviceCapabilities(diffView: true, approvalActions: true);
       const b = DeviceCapabilities(diffView: true, approvalActions: true);

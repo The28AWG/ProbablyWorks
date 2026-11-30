@@ -64,6 +64,7 @@ GET    /api/v1/health
 GET    /api/v1/client/probe         проверка демона и токена без сессии
 POST   /api/v1/client/handshake
 PUT    /api/v1/client/session       heartbeat и присутствие
+PUT    /api/v1/client/capabilities  обновить манифест возможностей устройства
 DELETE /api/v1/client/session
 DELETE /api/v1/client/sessions/{id} убрать другое подключение по fingerprint
 GET    /api/v1/client/sessions
@@ -318,20 +319,23 @@ Content-Type: application/json
     "handoff": false,
     "workspace": false,
     "maxPayload": 0
-  }
+  },
+  "capabilitiesRevision": 3
 }
 ```
 
 Ответ содержит `sessionId`, `resumeSecret`, `instanceId`, отпечаток
 `deviceId`, стабильный `clientId`, `deviceName`, срок `expiresAt`, интервал
-heartbeat, текущую `presenceRevision`, принятый `capabilities`, а также
+heartbeat, текущую `presenceRevision`, принятый `capabilities` и
+`capabilitiesRevision`, а также
 `trusted`, `trustRequired`, `trustRevision`, `trustDegraded`, `recoveryKeySet`,
 `devicePaired` и `canPairCurrentDevice`. Новый сервер добавляет
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
 `supportsFollow`, `supportsMonitor`, `supportsSideChats`,
 `supportsHostHandoff`, `supportsSseReplay`, `supportsUndo`,
-`supportsRunControl`: клиент показывает передачу чата, перенос рабочей
+`supportsRunControl`, `supportsCapabilitiesUpdate`: клиент показывает передачу
+чата, перенос рабочей
 области, режим слежения, доску состояния, боковые ветки, перенос на другой
 `Host`, продолжение SSE с пропущенных событий, отмену действий или живой
 терминал запуска с lease, только если сервер их подтвердил. Дальше клиент
@@ -347,8 +351,8 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 другие значения. `active` и `attention` у такой сессии всегда `false`, ручной
 выбор основного устройства её не видит, а `hasLiveDevice` для неё ложно.
 Любой изменяющий запрос монитора, кроме `PUT /client/session`,
-`PUT /client/subscriptions` и `DELETE /client/session`, получает
-`403 monitor_read_only` до маршрута. Чтение, SSE и закрытие собственной
+`PUT /client/subscriptions`, `PUT /client/capabilities` и
+`DELETE /client/session`, получает `403 monitor_read_only` до маршрута. Чтение, SSE и закрытие собственной
 сессии остаются доступны.
 
 `deviceToken` — необязательный ключ сопряжённого устройства. Сервер хранит
@@ -394,6 +398,25 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
 карточки не предлагается, остаются deny и «открыть»; общая рассылка без
 адресатов действует так же. Сервер хранит последний манифест в реестре
 устройства, поэтому адресный push учитывает его и без живой сессии.
+
+Манифест можно обновить без нового рукопожатия:
+`PUT /api/v1/client/capabilities` с
+`{"capabilitiesRevision": N, "capabilities": {...}}`. Ревизия отдельная от
+`presenceRevision`. У каждого окна своя ревизия: запрос с номером не больше
+принятого этой сессией игнорируется, поэтому запоздавшая вкладка не возвращает
+отозванную камеру. Сохранённый в реестре манифест устройства меняется только
+более высокой ревизией, поэтому обновление одного окна не откатывается
+запоздавшим запросом другого. Ответ
+`{"accepted": bool, "capabilitiesRevision": N, "capabilities": {...}}` всегда
+несёт состояние сессии; если реестр уже ушёл вперёд, номер поднят до
+сохранённого, чтобы следующее обновление окна не считалось устаревшим.
+Манифест из рукопожатия описывает текущее окно и авторитетен для его сессии, а
+ревизия сессии продолжает максимум из присланной и сохранённой в
+`client_devices.capabilities_revision`. Для адресного push булевы возможности
+живых сессий устройства объединяются по «или», а `maxPayload` берётся
+минимальным из положительных; SSE и REST используют манифест конкретной
+сессии. `capabilitiesRevision` входит в снимки сессий и устройств и в событие
+`clientSessionsChanged`.
 
 `X-Client-Name` — необязательная подсказка имени устройства. HTTP-заголовок
 не несёт произвольный Unicode, поэтому клиент кодирует имя как компонент URL
@@ -472,7 +495,8 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   `followSession` (fingerprint источника в режиме follow), `lastVisibleSeq`
   (верхнее видимое сообщение), `mode` (`interactive` или `monitor`), `active`
   (экран действительно активен), `capabilities`
-  (присланный манифест или `null` у старого клиента), `attention`
+  (присланный манифест или `null` у старого клиента),
+  `capabilitiesRevision` (последняя принятая ревизия манифеста), `attention`
   (именно это устройство должно показывать системные уведомления) и `control`
   (пользователь вручную выбрал устройство основным). `active` считается для
   каждого экрана отдельно, `attention` — для устройства: адресат выбирается по
@@ -494,7 +518,7 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   присылает.
 - `GET /client/devices` возвращает постоянный реестр устройств: `id`, `name`,
   `platform`, `app`, `version`, `firstSeenAt`, `lastSeenAt`, `capabilities`,
-  `online`, `sessionCount`, `current` и `control`. В отличие от сессий
+  `capabilitiesRevision`, `online`, `sessionCount`, `current` и `control`. В отличие от сессий
   устройство остаётся в списке после закрытия всех окон и перезапуска сервера.
   `PATCH /client/devices/{id}` принимает `{"name": "Рабочий Mac"}` и сохраняет
   имя: пробелы обрезаются, управляющие символы удаляются, пустое имя и строка

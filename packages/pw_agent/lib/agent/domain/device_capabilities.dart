@@ -173,6 +173,64 @@ final class DeviceCapabilities {
   /// Предел `maxPayload`, дальше которого значение считается опечаткой.
   static const _maxPayloadLimit = 1 << 20;
 
+  /// Объединяет манифесты нескольких живых сессий одного устройства.
+  ///
+  /// Булевы возможности складываются по «или»: если хотя бы один экран умеет
+  /// показать diff или подтвердить действие, адресный push не должен терять
+  /// эту возможность из-за соседнего окна с урезанным набором. Предел payload
+  /// берётся минимальным из положительных значений: push обязан поместиться в
+  /// самый строгий транспорт, а ноль означает «предел не заявлен».
+  ///
+  /// Возвращает `null`, если ни одна сессия манифест не присылала. Это не то
+  /// же самое, что пустой манифест: `null` сохраняет прежнее поведение старого
+  /// клиента, а пустой объект явно запрещает все поверхности.
+  static DeviceCapabilities? combine(Iterable<DeviceCapabilities?> manifests) {
+    var seen = false;
+    var diffView = false;
+    var terminal = false;
+    var camera = false;
+    var voice = false;
+    var approvalActions = false;
+    var readState = false;
+    var handoff = false;
+    var workspace = false;
+    var follow = false;
+    var maxPayload = 0;
+    for (final manifest in manifests) {
+      if (manifest == null) continue;
+      seen = true;
+      diffView = diffView || manifest.diffView;
+      terminal = terminal || manifest.terminal;
+      camera = camera || manifest.camera;
+      voice = voice || manifest.voice;
+      approvalActions = approvalActions || manifest.approvalActions;
+      readState = readState || manifest.readState;
+      handoff = handoff || manifest.handoff;
+      workspace = workspace || manifest.workspace;
+      follow = follow || manifest.follow;
+      if (manifest.maxPayload > 0) {
+        maxPayload = maxPayload == 0
+            ? manifest.maxPayload
+            : manifest.maxPayload < maxPayload
+            ? manifest.maxPayload
+            : maxPayload;
+      }
+    }
+    if (!seen) return null;
+    return DeviceCapabilities(
+      diffView: diffView,
+      terminal: terminal,
+      camera: camera,
+      voice: voice,
+      approvalActions: approvalActions,
+      readState: readState,
+      handoff: handoff,
+      workspace: workspace,
+      follow: follow,
+      maxPayload: maxPayload,
+    );
+  }
+
   /// JSON-представление для рукопожатия и снимков.
   Map<String, Object?> toJson() => {
     'diffView': diffView,

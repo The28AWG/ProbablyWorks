@@ -164,6 +164,13 @@ class _FakeApi implements AgentApi, ClientSessionApi, ClientHandoffApi {
   Future<List<ClientSessionView>> refreshClientSessions() async => sessions;
 
   @override
+  bool get supportsCapabilitiesUpdate => false;
+
+  @override
+  // ignore: no-empty-block, тест не проверяет обновление манифеста
+  Future<void> updateCapabilities(DeviceCapabilities capabilities) async {}
+
+  @override
   // ignore: no-empty-block, тест не проверяет закрытие чужих сессий
   Future<void> closeClientSession(String id) async {}
 

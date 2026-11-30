@@ -19,6 +19,7 @@ final class ClientDevice {
     required this.lastSeenAt,
     this.nameCustom = false,
     this.capabilities,
+    this.capabilitiesRevision = 0,
     this.trusted = false,
     this.trustedAt,
   });
@@ -50,6 +51,14 @@ final class ClientDevice {
   /// устройства нет живой сессии. Это описание интерфейса, а не доверие.
   final DeviceCapabilities? capabilities;
 
+  /// Монотонная ревизия манифеста устройства.
+  ///
+  /// Растёт при каждом принятом обновлении возможностей и переживает
+  /// перезапуск вместе с записью. Ноль — манифест из старого рукопожатия или
+  /// клиент без ревизий. По ней сервер отбрасывает запоздавшие обновления и
+  /// сообщает клиенту, с какого значения продолжать после reload.
+  final int capabilitiesRevision;
+
   /// Устройство прошло сопряжение и имеет собственный ключ-секрет.
   ///
   /// Сам секрет в реестре не хранится: только его SHA-256. Флаг означает, что
@@ -62,10 +71,10 @@ final class ClientDevice {
 
   /// Копия записи с изменёнными полями.
   ///
-  /// [capabilities] нельзя сбросить в `null`: манифест обновляется только
-  /// новым рукопожатием, а старый клиент не должен стирать последний известный
-  /// набор. [trustedAt] тоже не сбрасывается неявно: отзыв доверия выполняется
-  /// отдельным методом репозитория.
+  /// [capabilities] нельзя сбросить в `null`: манифест приходит рукопожатием
+  /// или отдельным обновлением, а старый клиент не должен стирать последний
+  /// известный набор. [trustedAt] тоже не сбрасывается неявно: отзыв доверия
+  /// выполняется отдельным методом репозитория.
   ClientDevice copyWith({
     String? id,
     String? name,
@@ -76,6 +85,7 @@ final class ClientDevice {
     DateTime? firstSeenAt,
     DateTime? lastSeenAt,
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
     bool? trusted,
     DateTime? trustedAt,
   }) => ClientDevice(
@@ -88,6 +98,7 @@ final class ClientDevice {
     firstSeenAt: firstSeenAt ?? this.firstSeenAt,
     lastSeenAt: lastSeenAt ?? this.lastSeenAt,
     capabilities: capabilities ?? this.capabilities,
+    capabilitiesRevision: capabilitiesRevision ?? this.capabilitiesRevision,
     trusted: trusted ?? this.trusted,
     trustedAt: trustedAt ?? this.trustedAt,
   );

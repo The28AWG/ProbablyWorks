@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_server/pw_server.dart';
 import 'package:test/test.dart';
 
@@ -809,6 +810,68 @@ void main() {
       expect(session.workspaceChatIds, {'c1', 'c2'});
     },
   );
+
+  test('capability revisions are monotonic and merge live sessions', () {
+    final session = registry.handshake(
+      info: info,
+      capabilities: const DeviceCapabilities(approvalActions: true),
+      capabilitiesRevision: 2,
+    );
+    expect(session.capabilitiesRevision, 2);
+
+    expect(
+      registry.updateCapabilities(
+        session.id,
+        const DeviceCapabilities(diffView: true),
+        3,
+      ),
+      isTrue,
+    );
+    expect(session.capabilities?.diffView, isTrue);
+    expect(session.capabilitiesRevision, 3);
+
+    // Устаревшее обновление не возвращает отозванные возможности.
+    expect(
+      registry.updateCapabilities(
+        session.id,
+        const DeviceCapabilities(approvalActions: true),
+        2,
+      ),
+      isFalse,
+    );
+    expect(session.capabilities?.approvalActions, isFalse);
+
+    final second = registry.handshake(
+      info: info,
+      capabilities: const DeviceCapabilities(maxPayload: 2048),
+      capabilitiesRevision: 1,
+    );
+    final effective = registry.effectiveCapabilitiesOfDevice('client-a');
+    expect(effective?.diffView, isTrue);
+    expect(effective?.maxPayload, 2048);
+    expect(registry.capabilitiesRevisionOfDevice('client-a'), 3);
+    expect(second.capabilitiesRevision, 1);
+  });
+
+  test('resuming a session keeps the higher capability revision', () {
+    final first = registry.handshake(
+      info: info,
+      capabilities: const DeviceCapabilities(approvalActions: true),
+      capabilitiesRevision: 4,
+    );
+
+    final resumed = registry.handshake(
+      info: info,
+      capabilities: const DeviceCapabilities(diffView: true),
+      capabilitiesRevision: 2,
+      previousSessionId: first.id,
+      previousSessionSecret: first.resumeSecret,
+    );
+
+    expect(resumed.id, first.id);
+    expect(resumed.capabilities?.diffView, isTrue);
+    expect(resumed.capabilitiesRevision, 4);
+  });
 }
 
 final class _FakeResponse implements HttpResponse {

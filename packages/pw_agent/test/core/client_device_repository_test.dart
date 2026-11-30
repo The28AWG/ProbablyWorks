@@ -86,6 +86,120 @@ void main() {
     expect((await repository.list()).single.capabilities?.maxPayload, 4096);
   });
 
+  test(
+    'a stale revision keeps the stored manifest and a newer one replaces it',
+    () async {
+      const newer = DeviceCapabilities(diffView: true, maxPayload: 4096);
+      const older = DeviceCapabilities(approvalActions: true);
+
+      await repository.recordSeen(
+        id: 'phone',
+        name: 'Phone',
+        platform: 'android',
+        app: 'ProbablyWorks',
+        appVersion: '2.0.0',
+        lastSeenAt: DateTime.utc(2026, 11, 24, 10),
+        capabilities: newer,
+        capabilitiesRevision: 2,
+      );
+
+      // Запоздавшее рукопожатие с меньшим номером не откатывает набор.
+      final stale = await repository.recordSeen(
+        id: 'phone',
+        name: 'Phone',
+        platform: 'android',
+        app: 'ProbablyWorks',
+        appVersion: '2.0.0',
+        lastSeenAt: DateTime.utc(2026, 11, 24, 11),
+        capabilities: older,
+        capabilitiesRevision: 1,
+      );
+      expect(stale.capabilities?.encode(), newer.encode());
+      expect(stale.capabilitiesRevision, 2);
+
+      final fresh = await repository.recordSeen(
+        id: 'phone',
+        name: 'Phone',
+        platform: 'android',
+        app: 'ProbablyWorks',
+        appVersion: '2.0.0',
+        lastSeenAt: DateTime.utc(2026, 11, 24, 12),
+        capabilities: older,
+        capabilitiesRevision: 3,
+      );
+      expect(fresh.capabilities?.encode(), older.encode());
+      expect(fresh.capabilitiesRevision, 3);
+    },
+  );
+
+  test('a revision without a manifest does not advance the counter', () async {
+    const manifest = DeviceCapabilities(diffView: true);
+    await repository.recordSeen(
+      id: 'phone',
+      name: 'Phone',
+      platform: 'android',
+      app: 'ProbablyWorks',
+      appVersion: '2.0.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 10),
+      capabilities: manifest,
+      capabilitiesRevision: 2,
+    );
+
+    final after = await repository.recordSeen(
+      id: 'phone',
+      name: 'Phone',
+      platform: 'android',
+      app: 'ProbablyWorks',
+      appVersion: '2.0.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 11),
+      capabilitiesRevision: 5,
+    );
+    expect(after.capabilities?.encode(), manifest.encode());
+    expect(after.capabilitiesRevision, 2);
+  });
+
+  test('updateCapabilities is monotonic per device', () async {
+    const first = DeviceCapabilities(approvalActions: true);
+    const second = DeviceCapabilities(diffView: true);
+    await repository.recordSeen(
+      id: 'phone',
+      name: 'Phone',
+      platform: 'android',
+      app: 'ProbablyWorks',
+      appVersion: '2.0.0',
+      lastSeenAt: DateTime.utc(2026, 11, 24, 10),
+      capabilities: first,
+      capabilitiesRevision: 1,
+    );
+
+    final updated = await repository.updateCapabilities(
+      id: 'phone',
+      capabilities: second,
+      revision: 2,
+      at: DateTime.utc(2026, 11, 24, 11),
+    );
+    expect(updated?.capabilities?.encode(), second.encode());
+    expect(updated?.capabilitiesRevision, 2);
+
+    final stale = await repository.updateCapabilities(
+      id: 'phone',
+      capabilities: first,
+      revision: 1,
+      at: DateTime.utc(2026, 11, 24, 12),
+    );
+    expect(stale?.capabilities?.encode(), second.encode());
+    expect(stale?.capabilitiesRevision, 2);
+    expect(
+      await repository.updateCapabilities(
+        id: 'missing',
+        capabilities: first,
+        revision: 1,
+        at: DateTime.utc(2026, 11, 24, 12),
+      ),
+      isNull,
+    );
+  });
+
   test('a custom name survives a later handshake', () async {
     await repository.recordSeen(
       id: 'install-1',

@@ -19,6 +19,7 @@ import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -189,6 +190,15 @@ class LocalChatApi
 
   @override
   Future<List<ClientSessionView>> refreshClientSessions() async => const [];
+
+  @override
+  bool get supportsCapabilitiesUpdate => false;
+
+  @override
+  // ignore: no-empty-block, у встроенного агента нет соседних устройств
+  Future<void> updateCapabilities(DeviceCapabilities capabilities) async {
+    // Манифест меняется только для внешних сессий демона.
+  }
 
   @override
   // ignore: no-empty-block, у встроенного агента нет внешних клиентских сессий

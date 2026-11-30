@@ -412,7 +412,8 @@ undo-журнал и replay — готовая основа для E7 и E8. О�
 
 Сценарии ниже уже закреплены в тестах, но разными путями. Контрактная матрица
 и двухклиентный harness лежат в `packages/pw_server/test/sync_contract_test.dart`,
-а `test/support/sync_contract.dart` перечисляет маршруты, события и ресурсы.
+а `packages/pw_server/test/support/sync_contract.dart` перечисляет маршруты,
+события и ресурсы.
 Handoff и follow проверяются тем же harness; напоминания, пауза, адресный push,
 монитор, control lease, undo и offline-outbox — отдельными тестами сервера и
 клиента. Подробности — в

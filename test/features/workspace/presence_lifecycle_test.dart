@@ -6,6 +6,7 @@ import 'package:probably_works/features/workspace/presentation/bloc/workspace_ch
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/presence_lifecycle.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 
 /// Один вызов `setPresence`: так тест видит, что именно ушло на сервер.
 typedef _PresenceCall = ({
@@ -32,6 +33,13 @@ final class _RecordingSessionApi implements ClientSessionApi {
 
   @override
   Future<List<ClientSessionView>> refreshClientSessions() async => const [];
+
+  @override
+  bool get supportsCapabilitiesUpdate => false;
+
+  @override
+  // ignore: no-empty-block, тест не проверяет обновление манифеста
+  Future<void> updateCapabilities(DeviceCapabilities capabilities) async {}
 
   @override
   // ignore: no-empty-block, тест не проверяет закрытие чужих сессий

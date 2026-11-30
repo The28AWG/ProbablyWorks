@@ -240,6 +240,13 @@ const mutatingRoutes = <MutatingRouteContract>[
     note: 'Изменение присутствия публикует снимок сессий.',
   ),
   MutatingRouteContract(
+    'PUT',
+    '/api/v1/client/capabilities',
+    'session',
+    handler: '_updateCapabilities',
+    note: 'Новый манифест приходит в clientSessionsChanged и реестр устройств.',
+  ),
+  MutatingRouteContract(
     'DELETE',
     '/api/v1/client/session',
     'session',
@@ -1015,7 +1022,7 @@ const mutatingBranchBudget = <String, int>{
   '_routeActions': 1,
   '_routeAttention': 5,
   '_routeChats': 26,
-  '_routeClient': 27,
+  '_routeClient': 28,
   '_routeCompanion': 4,
   '_routeDevicePush': 3,
   '_routeGuestHandoff': 3,

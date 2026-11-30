@@ -109,7 +109,7 @@ class RemoteAgentApi
     required this.token,
     http.Client? client,
     this.clientHeaders = const {},
-    this.capabilities,
+    DeviceCapabilities? capabilities,
     this.mode = ClientSessionMode.interactive,
     this.timeout = const Duration(seconds: 30),
     this.reconnectBaseDelay = const Duration(seconds: 3),
@@ -124,6 +124,12 @@ class RemoteAgentApi
        _sessionStore = sessionStore ?? MemoryClientSessionStore(),
        _sessionChannel = sessionChannel ?? const NoopClientSessionChannel(),
        _deviceCredentials = deviceCredentials ?? MemoryDeviceCredentialStore() {
+    // Публичное имя параметра не может быть приватным полем, поэтому манифест
+    // присваивается в теле, а не через initializing formal.
+    _capabilities = capabilities;
+    // Ревизия переживает перезагрузку: иначе клиент снова пришлёт нулевой
+    // номер, и сервер сочтёт его текущий манифест запоздавшим.
+    _capabilitiesRevision = _storedCapabilitiesRevision();
     assert(
       reconnectBaseDelay > Duration.zero,
       'reconnectBaseDelay must be positive',
@@ -146,12 +152,16 @@ class RemoteAgentApi
   /// Заголовки с информацией о клиенте: приложение, версия, сборка, платформа.
   final Map<String, String> clientHeaders;
 
-  /// Манифест возможностей, который уходит в рукопожатии.
+  /// Текущий манифест возможностей устройства.
   ///
   /// `null` — старый клиент без манифеста: сервер сохраняет для него полный
   /// diff и все действия. Новый клиент объявляет поверхности, которые реально
-  /// показывает, чтобы не получать лишнее.
-  final DeviceCapabilities? capabilities;
+  /// показывает, чтобы не получать лишнее. Манифест меняется вызовом
+  /// [updateCapabilities], а не только новым рукопожатием.
+  DeviceCapabilities? _capabilities;
+
+  /// Текущий манифест возможностей для рукопожатия и наблюдателей.
+  DeviceCapabilities? get capabilities => _capabilities;
 
   /// Режим представления, который уходит в рукопожатии.
   ///
@@ -204,6 +214,14 @@ class RemoteAgentApi
   /// Ключ секрета сопряжённого устройства.
   String get _deviceCredentialKey =>
       '${deviceCredentialSessionKey ?? sessionKey}.deviceCredential';
+
+  /// Ключ ревизии манифеста.
+  ///
+  /// Назван по устройству, а не по окну: монитор и рабочая область профиля
+  /// используют один ключ, когда делят хранилище, и продолжают общую
+  /// нумерацию.
+  String get _capabilitiesRevisionKey =>
+      '${deviceCredentialSessionKey ?? sessionKey}.capabilitiesRevision';
 
   String? _sessionId;
   String? _instanceId;
@@ -262,6 +280,26 @@ class RemoteAgentApi
   /// heartbeat, ушедший раньше, мог бы прийти позже свежего запроса и вернуть
   /// presence назад.
   int _presenceRevision = 0;
+
+  /// Монотонный номер манифеста возможностей.
+  ///
+  /// Отдельный от [presenceRevision]: смена камеры или терминала не меняет
+  /// фокус и открытый чат. Номер хранится в [ClientSessionStore] рядом с
+  /// сессией: после перезагрузки клиент продолжает нумерацию, иначе сервер
+  /// счёл бы его текущий манифест запоздавшим.
+  int _capabilitiesRevision = 0;
+
+  /// Сервер принимает обновление манифеста отдельным маршрутом.
+  ///
+  /// Старый демон его не знает: тогда наблюдатель остаётся статичным, а
+  /// повторные запросы не уходят.
+  var _supportsCapabilitiesUpdate = false;
+
+  /// Очередь отправки манифеста: параллельные изменения схлопываются в
+  /// последнее состояние, чтобы выдача разрешения не создавала шторм запросов.
+  Future<void>? _capabilitiesInFlight;
+  bool _capabilitiesDirty = false;
+  DeviceCapabilities? _pendingCapabilities;
 
   /// Очередь отправки присутствия: одновременно выполняется не больше одного
   /// запроса, а накопленные изменения схлопываются в последнее состояние.
@@ -1142,6 +1180,105 @@ class RemoteAgentApi
       _clientSessionChanges.add(sessions);
     }
     return sessions;
+  }
+
+  @override
+  bool get supportsCapabilitiesUpdate => _supportsCapabilitiesUpdate;
+
+  /// Читает сохранённую ревизию манифеста.
+  ///
+  /// Битая или отрицательная запись считается отсутствующей: нумерация должна
+  /// продолжиться, а не сломать рукопожатие.
+  int _storedCapabilitiesRevision() {
+    final raw = _sessionStore.read(_capabilitiesRevisionKey);
+    if (raw == null) return 0;
+    final parsed = int.tryParse(raw);
+    return parsed == null || parsed < 0 ? 0 : parsed;
+  }
+
+  /// Запоминает ревизию и сохраняет её между перезагрузками.
+  ///
+  /// Номер только растёт: ответ сервера и локальный инкремент могут прийти в
+  /// любом порядке, а откат снова сделал бы текущий манифест «устаревшим».
+  void _rememberCapabilitiesRevision(int revision) {
+    if (revision <= _capabilitiesRevision) return;
+    _capabilitiesRevision = revision;
+    _sessionStore.write(_capabilitiesRevisionKey, '$revision');
+  }
+
+  @override
+  Future<void> updateCapabilities(DeviceCapabilities capabilities) {
+    _pendingCapabilities = capabilities;
+    _capabilitiesDirty = true;
+    final inFlight = _capabilitiesInFlight;
+    if (inFlight != null) return inFlight;
+    final done = Completer<void>();
+    _capabilitiesInFlight = done.future;
+    unawaited(_drainCapabilities(done));
+    return done.future;
+  }
+
+  /// Отправляет накопленные изменения манифеста по одному запросу.
+  ///
+  /// Разрешение на камеру и событие жизненного цикла могут прийти подряд:
+  /// отправлять каждое отдельно незачем. Пока запрос летит, следующее
+  /// состояние только помечается грязным, и цикл отправит последнее.
+  Future<void> _drainCapabilities(Completer<void> done) async {
+    try {
+      while (_capabilitiesDirty && !_disposed) {
+        _capabilitiesDirty = false;
+        final next = _pendingCapabilities;
+        if (next == null) continue;
+        await _sendCapabilities(next);
+      }
+    } finally {
+      _capabilitiesInFlight = null;
+      if (!done.isCompleted) done.complete();
+    }
+  }
+
+  /// Публикует один манифест и принимает серверное состояние.
+  ///
+  /// Локальное значение ставится сразу: интерфейс не должен ждать сети, чтобы
+  /// перестать показывать отозванное действие. Ответ авторитетен: при
+  /// конфликте ревизий сервер возвращает свой манифест, и клиент догоняет его,
+  /// а не остаётся со своим. Принятый номер сохраняется в [ClientSessionStore]:
+  /// после перезагрузки клиент продолжает нумерацию, а не шлёт ноль.
+  Future<void> _sendCapabilities(DeviceCapabilities capabilities) async {
+    _capabilities = capabilities;
+    try {
+      await _ensureSession();
+      if (_disposed || _sessionId == null) return;
+      _rememberCapabilitiesRevision(_capabilitiesRevision + 1);
+      final revision = _capabilitiesRevision;
+      final json = await _send(
+        'PUT',
+        '/client/capabilities',
+        body: {
+          'capabilitiesRevision': revision,
+          'capabilities': capabilities.toJson(),
+        },
+      );
+      _supportsCapabilitiesUpdate = true;
+      if (json is Map) {
+        final accepted = json['capabilitiesRevision'];
+        if (accepted is num && accepted.isFinite) {
+          _rememberCapabilitiesRevision(accepted.toInt());
+        }
+        final manifest = DeviceCapabilities.fromJson(json['capabilities']);
+        if (manifest != null) _capabilities = manifest;
+      }
+    } on AgentApiException catch (error) {
+      // Старый демон не знает маршрута: повторять бессмысленно. Сеть и
+      // временные ошибки сервера оставляют возможность включённой, чтобы
+      // следующее изменение попробовало снова.
+      if (error.status == 404 || error.status == 405) {
+        _supportsCapabilitiesUpdate = false;
+        return;
+      }
+    } on Object {
+      // Следующее изменение или рукопожатие синхронизирует манифест.
+    }
   }
 
   /// Закрывает другое подключение по fingerprint из списка экранов.
@@ -3595,7 +3732,10 @@ class RemoteAgentApi
           if (deviceToken != null && deviceToken.isNotEmpty)
             'deviceToken': deviceToken,
           if (isMonitor) 'mode': mode.name,
-          if (capabilities != null) 'capabilities': capabilities!.toJson(),
+          if (_capabilities != null) ...{
+            'capabilities': _capabilities!.toJson(),
+            'capabilitiesRevision': _capabilitiesRevision,
+          },
         },
         session: null,
       );
@@ -3659,6 +3799,19 @@ class RemoteAgentApi
     final revision = map['presenceRevision'];
     if (revision is num && revision.isFinite) {
       _presenceRevision = max(_presenceRevision, revision.toInt());
+    }
+    // Манифест тоже продолжает нумерацию с серверного значения: иначе после
+    // reload клиент отправил бы ревизию, которую сервер уже отклоняет.
+    // Номер сохраняется: следующий запуск использует его сразу в рукопожатии.
+    final capabilitiesRevision = map['capabilitiesRevision'];
+    if (capabilitiesRevision is num && capabilitiesRevision.isFinite) {
+      _rememberCapabilitiesRevision(capabilitiesRevision.toInt());
+    }
+    // Манифест открытого окна не подменяем ответом: сервер возвращает эхо
+    // присланного набора, а сохранённый в реестре набор может описывать другое
+    // окно или прошлую версию приложения.
+    if (map['supportsCapabilitiesUpdate'] == true) {
+      _supportsCapabilitiesUpdate = true;
     }
     if (map['supportsControl'] == true) _supportsControl = true;
     if (map['supportsHandoff'] == true) _supportsHandoff = true;
@@ -3740,6 +3893,9 @@ class RemoteAgentApi
     _supportsClientDevices = false;
     _supportsDevicePush = false;
     _supportsDeviceTrust = false;
+    // Новый сервер может быть старой версии: до рукопожатия не показываем
+    // динамическое обновление манифеста.
+    _supportsCapabilitiesUpdate = false;
     // Передача чата тоже живёт в памяти сервера: после restart старый
     // владелец не должен блокировать ввод, а события новой нумерации —
     // отбрасываться high-water mark прошлого экземпляра.
@@ -5143,6 +5299,7 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
         ? (item['lastVisibleSeq'] as num).toInt()
         : null,
     capabilities: DeviceCapabilities.fromJson(item['capabilities']),
+    capabilitiesRevision: _int(item, 'capabilitiesRevision'),
     // Старый сервер поле не присылает: сессия остаётся обычным экраном.
     mode: ClientSessionMode.parse(item['mode']),
   );
@@ -5171,6 +5328,7 @@ ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
       deviceId: '${item['id'] ?? ''}',
     ),
     capabilities: DeviceCapabilities.fromJson(item['capabilities']),
+    capabilitiesRevision: _int(item, 'capabilitiesRevision'),
   );
 }
 
@@ -5200,6 +5358,7 @@ bool _sameClientDevices(
         a.trustedAt != b.trustedAt ||
         a.control != b.control ||
         a.capabilities != b.capabilities ||
+        a.capabilitiesRevision != b.capabilitiesRevision ||
         !_sameDevicePush(a.push, b.push)) {
       return false;
     }

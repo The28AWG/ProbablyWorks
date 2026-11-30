@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
@@ -50,6 +51,19 @@ class ChatListState extends Equatable {
   /// Список приходит с сервера: встроенный агент всегда отдаёт пустой, а
   /// подключённый демон — все окна и устройства, которые ещё живы.
   final List<ClientSessionView> sessions;
+
+  /// Манифест текущего экрана из снимка присутствия.
+  ///
+  /// `null` — встроенный агент, старый сервер или сессия ещё не пришла:
+  /// вызывающий берёт платформенный манифест, как раньше. Живой снимок важнее
+  /// статичного: разрешение на камеру или потеря кнопок меняют возможности без
+  /// перезагрузки.
+  DeviceCapabilities? get currentCapabilities {
+    for (final session in sessions) {
+      if (session.current) return session.capabilities;
+    }
+    return null;
+  }
 
   /// Чаты с идущим ходом агента.
   final Set<String> runningIds;
@@ -365,6 +379,14 @@ class ChatListCubit extends Cubit<ChatListState> {
   /// снимок не должен вернуть уже принятый запрос.
   int _handoffRevision = -1;
 
+  /// Последняя ревизия манифеста текущего экрана.
+  ///
+  /// По её смене «Входящие» перечитывают снимок: сервер мог прислать diff
+  /// только после появления `diffView` или убрать действия после потери
+  /// `approvalActions`. Null — снимка ещё не было: первый снимок не должен
+  /// вызывать лишний запрос поверх начальной загрузки.
+  int? _capabilitiesRevision;
+
   void _clear() {
     if (!isClosed) {
       emit(
@@ -409,7 +431,25 @@ class ChatListCubit extends Cubit<ChatListState> {
   /// и общий счётчик других экранов. Ошибка начального чтения не критична:
   /// следующее событие присутствия повторит попытку.
   void _onSessions(List<ClientSessionView> sessions) {
-    if (!isClosed) emit(state.copyWith(sessions: sessions));
+    if (isClosed) return;
+    final previous = _capabilitiesRevision;
+    for (final session in sessions) {
+      if (session.current) {
+        _capabilitiesRevision = session.capabilitiesRevision;
+        break;
+      }
+    }
+    emit(state.copyWith(sessions: sessions));
+    // Открытые карточки должны получить diff после появления `diffView` и
+    // перестать предлагать действия после потери `approvalActions`. Снимок
+    // входящих — единственный источник их полей, поэтому перечитываем его, а
+    // не ждём следующего события внимания. Первый снимок пропускаем: начальная
+    // загрузка уже запросила входящие после рукопожатия.
+    if (previous != null &&
+        _capabilitiesRevision != previous &&
+        _attentionApi != null) {
+      unawaited(refreshAttention(force: true));
+    }
   }
 
   Future<void> _refreshSessions(ClientSessionApi presence) async {

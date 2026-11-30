@@ -17,6 +17,11 @@ abstract interface class ClientDeviceStore {
   ///
   /// [capabilities] — манифест из рукопожатия. `null` означает старого клиента:
   /// последний известный манифест при этом сохраняется, а не стирается.
+  ///
+  /// [capabilitiesRevision] — ревизия манифеста. Запись не откатывает её назад:
+  /// клиент мог обновить возможности, а рукопожатие прийти с опозданием. Номер
+  /// растёт только вместе с манифестом: ревизия без `capabilities` не меняет
+  /// сохранённое значение и не блокирует будущие обновления.
   Future<ClientDevice> recordSeen({
     required String id,
     required String name,
@@ -25,6 +30,19 @@ abstract interface class ClientDeviceStore {
     required String appVersion,
     required DateTime lastSeenAt,
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
+  });
+
+  /// Сохраняет обновлённый манифест без нового рукопожатия.
+  ///
+  /// [revision] строго больше сохранённой: устаревшее обновление не должно
+  /// вернуть отозванную возможность. Возвращает `null`, если устройства нет;
+  /// при устаревшей ревизии возвращает текущую запись без изменений.
+  Future<ClientDevice?> updateCapabilities({
+    required String id,
+    required DeviceCapabilities capabilities,
+    required int revision,
+    required DateTime at,
   });
 
   /// Переименовывает устройство.

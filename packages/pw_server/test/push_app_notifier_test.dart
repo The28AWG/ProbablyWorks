@@ -570,6 +570,70 @@ void main() {
     expect(body['deviceTokens'], ['phone-token']);
   });
 
+  test('targeted push merges capabilities of live sessions', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'phone',
+      token: 'phone-token',
+      platform: 'android',
+      at: at,
+    );
+    // Сохранённая запись узкая: без живой сессии push не обещал бы действия
+    // и обрезал бы описание. Живые окна устройства умеют больше.
+    final manifests = _ManifestDeviceStore({
+      'phone': const DeviceCapabilities(maxPayload: 1),
+    });
+    final registry = ClientSessionRegistry(
+      now: () => at,
+      sweepInterval: const Duration(hours: 1),
+    );
+    addTearDown(registry.dispose);
+    const info = ClientSessionInfo(
+      deviceId: 'phone-device',
+      clientId: 'phone',
+      app: 'ProbablyWorks',
+      package: 'probably_works',
+      version: '1.0.0',
+      build: '1',
+      platform: 'android',
+    );
+    registry
+      ..handshake(
+        info: info,
+        capabilities: const DeviceCapabilities(diffView: true),
+        capabilitiesRevision: 1,
+      )
+      ..handshake(
+        info: info,
+        capabilities: const DeviceCapabilities(
+          approvalActions: true,
+          maxPayload: 4096,
+        ),
+        capabilitiesRevision: 2,
+      );
+    final notifier = PushAppNotifier(
+      () => push,
+      clientSessions: registry,
+      pushDevices: () => devices,
+      clientDevices: () => manifests,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      detail: 'details that fit the wider transport',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['detail'], 'details that fit the wider transport');
+    expect(body['actions'], containsAll(['open', 'approve']));
+    expect(body['deviceTokens'], ['phone-token']);
+  });
+
   test('cancel reaches every registered device', () async {
     final at = DateTime.utc(2026, 11, 28, 12);
     final devices = DevicePushRepository(db, secrets);
@@ -630,7 +694,16 @@ final class _ManifestDeviceStore implements ClientDeviceStore {
     required String appVersion,
     required DateTime lastSeenAt,
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
   }) => throw UnimplementedError();
+
+  @override
+  Future<ClientDevice?> updateCapabilities({
+    required String id,
+    required DeviceCapabilities capabilities,
+    required int revision,
+    required DateTime at,
+  }) async => null;
 
   @override
   Future<ClientDevice?> rename(String id, String name) async => null;

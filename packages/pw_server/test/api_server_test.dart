@@ -4118,6 +4118,364 @@ void main() {
       expect((phone['capabilities'] as Map)['diffView'], isFalse);
     });
 
+    test(
+      'capabilities update refreshes snapshots and ignores stale revisions',
+      () async {
+        final (handshakeStatus, handshakeBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'live-install'},
+          body: {
+            'protocol': 1,
+            'capabilities': const DeviceCapabilities(approvalActions: true)
+                .toJson(),
+            'capabilitiesRevision': 2,
+          },
+        );
+        expect(handshakeStatus, HttpStatus.ok);
+        final handshake = jsonDecode(handshakeBody) as Map;
+        final liveSession = handshake['sessionId'] as String;
+        expect(handshake['capabilitiesRevision'], 2);
+        expect(handshake['supportsCapabilitiesUpdate'], isTrue);
+
+        final (updateStatus, updateBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/capabilities',
+          token: _token,
+          session: liveSession,
+          body: {
+            'capabilitiesRevision': 3,
+            'capabilities': const DeviceCapabilities(diffView: true).toJson(),
+          },
+        );
+        expect(updateStatus, HttpStatus.ok);
+        final updated = jsonDecode(updateBody) as Map;
+        expect(updated['accepted'], isTrue);
+        expect(updated['capabilitiesRevision'], 3);
+        expect((updated['capabilities'] as Map)['diffView'], isTrue);
+
+        // Запоздавшее обновление не возвращает старый манифест.
+        final (staleStatus, staleBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/capabilities',
+          token: _token,
+          session: liveSession,
+          body: {
+            'capabilitiesRevision': 2,
+            'capabilities': const DeviceCapabilities(approvalActions: true)
+                .toJson(),
+          },
+        );
+        expect(staleStatus, HttpStatus.ok);
+        final stale = jsonDecode(staleBody) as Map;
+        expect(stale['accepted'], isFalse);
+        expect(stale['capabilitiesRevision'], 3);
+        expect((stale['capabilities'] as Map)['diffView'], isTrue);
+
+        // Второе окно того же устройства объединяется по «или»: push не
+        // теряет diff из-за сессии с более узким манифестом.
+        final (secondStatus, secondBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'live-install'},
+          body: {
+            'protocol': 1,
+            'capabilities': const DeviceCapabilities(maxPayload: 2048).toJson(),
+            'capabilitiesRevision': 3,
+          },
+        );
+        expect(secondStatus, HttpStatus.ok);
+        final secondSession =
+            (jsonDecode(secondBody) as Map)['sessionId'] as String;
+        // Второе окно не откатывает устройство своей старой ревизией: реестр
+        // уже принял третью, и запоздавшее обновление игнорируется.
+        final (rollbackStatus, rollbackBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/capabilities',
+          token: _token,
+          session: secondSession,
+          body: {
+            'capabilitiesRevision': 2,
+            'capabilities': const DeviceCapabilities(terminal: true).toJson(),
+          },
+        );
+        expect(rollbackStatus, HttpStatus.ok);
+        final rollback = jsonDecode(rollbackBody) as Map;
+        expect(rollback['accepted'], isFalse);
+        expect(rollback['capabilitiesRevision'], 3);
+        expect((rollback['capabilities'] as Map)['maxPayload'], 2048);
+        expect((rollback['capabilities'] as Map)['terminal'], isFalse);
+
+        final (listStatus, listBody) = await _request(
+          client,
+          sessionBase,
+          'GET',
+          '/api/v1/client/sessions',
+          token: _token,
+          session: sessionId,
+        );
+        expect(listStatus, HttpStatus.ok);
+        final list = jsonDecode(listBody) as Map;
+        final sessions = list['sessions'] as List;
+        final live = sessions.cast<Map>().firstWhere(
+          (item) => item['clientId'] == 'live-install',
+        );
+        expect(live['capabilitiesRevision'], 3);
+        expect((live['capabilities'] as Map)['diffView'], isTrue);
+        final device = (list['devices'] as List).cast<Map>().firstWhere(
+          (item) => item['id'] == 'live-install',
+        );
+        expect(device['capabilitiesRevision'], 3);
+        expect((device['capabilities'] as Map)['diffView'], isTrue);
+        expect((device['capabilities'] as Map)['maxPayload'], 2048);
+        expect(deviceStore.devices['live-install']?.capabilitiesRevision, 3);
+      },
+    );
+
+    test(
+      'a stale handshake keeps the window manifest and the device revision',
+      () async {
+        const newest = DeviceCapabilities(diffView: true, maxPayload: 4096);
+        final (firstStatus, firstBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'stale-install'},
+          body: {
+            'protocol': 1,
+            'capabilities': newest.toJson(),
+            'capabilitiesRevision': 5,
+          },
+        );
+        expect(firstStatus, HttpStatus.ok);
+
+        // Второе окно перезапустилось: его локальный счётчик начался с нуля,
+        // но манифест описывает поверхности именно этого окна.
+        final (secondStatus, secondBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'stale-install'},
+          body: {
+            'protocol': 1,
+            'capabilities': const DeviceCapabilities(approvalActions: true)
+                .toJson(),
+            'capabilitiesRevision': 0,
+          },
+        );
+        expect(secondStatus, HttpStatus.ok);
+        final second = jsonDecode(secondBody) as Map;
+        final secondSession = second['sessionId'] as String;
+        // Сессия получает свой манифест, а ревизия продолжает сохранённую.
+        expect(second['capabilitiesRevision'], 5);
+        expect((second['capabilities'] as Map)['approvalActions'], isTrue);
+        // Реестр устройств не откатывается на старый набор.
+        expect(deviceStore.devices['stale-install']?.capabilitiesRevision, 5);
+        expect(
+          deviceStore.devices['stale-install']?.capabilities?.diffView,
+          isTrue,
+        );
+        expect(
+          deviceStore.devices['stale-install']?.capabilities?.approvalActions,
+          isFalse,
+        );
+
+        // Следующее изменение этого окна уже выше сохранённого и сохраняется.
+        final (updateStatus, updateBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/capabilities',
+          token: _token,
+          session: secondSession,
+          body: {
+            'capabilitiesRevision': 6,
+            'capabilities': const DeviceCapabilities(terminal: true).toJson(),
+          },
+        );
+        expect(updateStatus, HttpStatus.ok);
+        final update = jsonDecode(updateBody) as Map;
+        expect(update['accepted'], isTrue);
+        expect(update['capabilitiesRevision'], 6);
+        expect(deviceStore.devices['stale-install']?.capabilitiesRevision, 6);
+        expect(
+          deviceStore.devices['stale-install']?.capabilities?.terminal,
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'a window behind the device revision keeps its own manifest',
+      () async {
+        // Окно B подключается первым и остаётся на ревизии 1.
+        final (firstStatus, firstBody) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'two-windows'},
+          body: {
+            'protocol': 1,
+            'capabilities': const DeviceCapabilities(approvalActions: true)
+                .toJson(),
+            'capabilitiesRevision': 1,
+          },
+        );
+        expect(firstStatus, HttpStatus.ok);
+        final firstSession =
+            (jsonDecode(firstBody) as Map)['sessionId'] as String;
+
+        // Окно A поднимает ревизию устройства до 2 своим манифестом.
+        final (secondStatus, _) = await _request(
+          client,
+          sessionBase,
+          'POST',
+          '/api/v1/client/handshake',
+          token: _token,
+          headers: {...clientHeaders, 'x-client-id': 'two-windows'},
+          body: {
+            'protocol': 1,
+            'capabilities': const DeviceCapabilities(
+              diffView: true,
+              maxPayload: 4096,
+            ).toJson(),
+            'capabilitiesRevision': 2,
+          },
+        );
+        expect(secondStatus, HttpStatus.ok);
+        expect(deviceStore.devices['two-windows']?.capabilitiesRevision, 2);
+
+        // B отправляет своё изменение с ревизией 2. Номер не выше сохранённого,
+        // но он выше ревизии самой сессии, поэтому манифест окна принимается.
+        final (updateStatus, updateBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/capabilities',
+          token: _token,
+          session: firstSession,
+          body: {
+            'capabilitiesRevision': 2,
+            'capabilities': const DeviceCapabilities(terminal: true).toJson(),
+          },
+        );
+        expect(updateStatus, HttpStatus.ok);
+        final update = jsonDecode(updateBody) as Map;
+        expect(update['accepted'], isTrue);
+        expect(update['capabilitiesRevision'], 2);
+        expect((update['capabilities'] as Map)['terminal'], isTrue);
+        // Сохранённый манифест устройства остаётся от A: та же ревизия.
+        expect(
+          deviceStore.devices['two-windows']?.capabilities?.diffView,
+          isTrue,
+        );
+        expect(
+          deviceStore.devices['two-windows']?.capabilities?.terminal,
+          isFalse,
+        );
+
+        // Следующее изменение B уже выше сохранённого и обновляет реестр.
+        final (nextStatus, nextBody) = await _request(
+          client,
+          sessionBase,
+          'PUT',
+          '/api/v1/client/capabilities',
+          token: _token,
+          session: firstSession,
+          body: {
+            'capabilitiesRevision': 3,
+            'capabilities': const DeviceCapabilities(
+              terminal: true,
+              maxPayload: 2048,
+            ).toJson(),
+          },
+        );
+        expect(nextStatus, HttpStatus.ok);
+        expect((jsonDecode(nextBody) as Map)['accepted'], isTrue);
+        expect(deviceStore.devices['two-windows']?.capabilitiesRevision, 3);
+        expect(
+          deviceStore.devices['two-windows']?.capabilities?.terminal,
+          isTrue,
+        );
+      },
+    );
+
+    test('capabilities update reaches the SSE presence snapshot', () async {
+      final (handshakeStatus, handshakeBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {...clientHeaders, 'x-client-id': 'sse-install'},
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(approvalActions: true)
+              .toJson(),
+          'capabilitiesRevision': 1,
+        },
+      );
+      expect(handshakeStatus, HttpStatus.ok);
+      final liveSession =
+          (jsonDecode(handshakeBody) as Map)['sessionId'] as String;
+
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events'),
+      );
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $_token');
+      request.headers.set('x-client-session', liveSession);
+      final response = await request.close();
+      final lines = StreamIterator(
+        response.transform(utf8.decoder).transform(const LineSplitter()),
+      );
+      expect(await lines.moveNext(), isTrue);
+
+      final (status, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/capabilities',
+        token: _token,
+        session: liveSession,
+        body: {
+          'capabilitiesRevision': 2,
+          'capabilities': const DeviceCapabilities(diffView: true).toJson(),
+        },
+      );
+      expect(status, HttpStatus.ok);
+
+      final changed = await _waitSseEvent(lines, 'clientSessionsChanged');
+      final sessions = (changed['sessions'] as List).cast<Map>();
+      final live = sessions.firstWhere(
+        (item) => item['clientId'] == 'sse-install',
+      );
+      expect(live['capabilitiesRevision'], 2);
+      expect((live['capabilities'] as Map)['diffView'], isTrue);
+      final devices = (changed['devices'] as List).cast<Map>();
+      final device = devices.firstWhere((item) => item['id'] == 'sse-install');
+      expect(device['capabilitiesRevision'], 2);
+      expect((device['capabilities'] as Map)['diffView'], isTrue);
+      await lines.cancel();
+    });
+
     test('a manifest without approval actions cannot approve', () async {
       final (handshakeStatus, handshakeBody) = await _request(
         client,
@@ -7680,6 +8038,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
     required String appVersion,
     required DateTime lastSeenAt,
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
   }) async {
     final existing = devices[id];
     final fallback = ClientDevice.fallbackName(app: app, platform: platform);
@@ -7705,12 +8064,42 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       lastSeenAt: existing != null && existing.lastSeenAt.isAfter(lastSeenAt)
           ? existing.lastSeenAt
           : lastSeenAt,
-      capabilities: capabilities ?? existing?.capabilities,
+      capabilities:
+          capabilities != null &&
+              capabilitiesRevision != null &&
+              capabilitiesRevision < (existing?.capabilitiesRevision ?? 0)
+          ? existing?.capabilities
+          : capabilities ?? existing?.capabilities,
+      capabilitiesRevision:
+          capabilities != null &&
+              capabilitiesRevision != null &&
+              capabilitiesRevision > (existing?.capabilitiesRevision ?? 0)
+          ? capabilitiesRevision
+          : existing?.capabilitiesRevision ?? 0,
       trusted: existing?.trusted ?? false,
       trustedAt: existing?.trustedAt,
     );
     devices[id] = device;
     return device;
+  }
+
+  @override
+  Future<ClientDevice?> updateCapabilities({
+    required String id,
+    required DeviceCapabilities capabilities,
+    required int revision,
+    required DateTime at,
+  }) async {
+    final existing = devices[id];
+    if (existing == null) return null;
+    if (revision <= existing.capabilitiesRevision) return existing;
+    final updated = existing.copyWith(
+      capabilities: capabilities,
+      capabilitiesRevision: revision,
+      lastSeenAt: at.isAfter(existing.lastSeenAt) ? at : existing.lastSeenAt,
+    );
+    devices[id] = updated;
+    return updated;
   }
 
   @override
@@ -7727,6 +8116,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       firstSeenAt: existing.firstSeenAt,
       lastSeenAt: existing.lastSeenAt,
       capabilities: existing.capabilities,
+      capabilitiesRevision: existing.capabilitiesRevision,
       trusted: existing.trusted,
       trustedAt: existing.trustedAt,
     );
@@ -7748,6 +8138,7 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       firstSeenAt: existing.firstSeenAt,
       lastSeenAt: lastSeenAt,
       capabilities: existing.capabilities,
+      capabilitiesRevision: existing.capabilitiesRevision,
       trusted: existing.trusted,
       trustedAt: existing.trustedAt,
     );

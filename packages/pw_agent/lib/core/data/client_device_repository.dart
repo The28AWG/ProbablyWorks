@@ -41,6 +41,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     required String appVersion,
     required DateTime lastSeenAt,
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
   }) {
     final key = id.trim();
     if (key.isEmpty) {
@@ -82,8 +83,27 @@ final class ClientDeviceRepository implements ClientDeviceStore {
       // Старый клиент не присылает манифест: не стираем последний известный.
       // Иначе откат приложения на старую версию отнял бы у push сведения о
       // возможностях устройства до следующего обновления.
-      final nextCapabilities =
-          capabilities?.encode() ?? existing?.capabilities ?? '';
+      //
+      // Ревизия не откатывается: запоздавшее рукопожатие со старым манифестом
+      // не должно отменить уже принятое обновление возможностей. Поэтому
+      // манифест с меньшим номером сохраняет прежний набор.
+      final previousRevision = existing?.capabilitiesRevision ?? 0;
+      final staleManifest =
+          capabilities != null &&
+          capabilitiesRevision != null &&
+          capabilitiesRevision < previousRevision;
+      final nextCapabilities = staleManifest
+          ? existing?.capabilities ?? ''
+          : capabilities?.encode() ?? existing?.capabilities ?? '';
+      // Ревизия растёт только вместе с манифестом. Номер без манифеста
+      // (опечатка или чужой клиент) не должен блокировать будущие обновления
+      // устройства: они окажутся ниже сохранённого значения.
+      final nextCapabilitiesRevision =
+          capabilities != null &&
+              capabilitiesRevision != null &&
+              capabilitiesRevision > previousRevision
+          ? capabilitiesRevision
+          : previousRevision;
       if (existing == null) {
         await _db
             .into(table)
@@ -95,6 +115,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
                 app: Value(nextApp),
                 appVersion: Value(nextVersion),
                 capabilities: Value(nextCapabilities),
+                capabilitiesRevision: Value(nextCapabilitiesRevision),
                 firstSeenAt: lastSeenAt,
                 lastSeenAt: nextLastSeen,
               ),
@@ -109,6 +130,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
             app: Value(nextApp),
             appVersion: Value(nextVersion),
             capabilities: Value(nextCapabilities),
+            capabilitiesRevision: Value(nextCapabilitiesRevision),
             lastSeenAt: Value(nextLastSeen),
           ),
         );
@@ -123,8 +145,54 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         firstSeenAt: existing?.firstSeenAt ?? lastSeenAt,
         lastSeenAt: nextLastSeen,
         capabilities: DeviceCapabilities.fromEncoded(nextCapabilities),
+        capabilitiesRevision: nextCapabilitiesRevision,
         trusted: existing?.trusted ?? false,
         trustedAt: existing?.trustedAt,
+      );
+    });
+  }
+
+  @override
+  Future<ClientDevice?> updateCapabilities({
+    required String id,
+    required DeviceCapabilities capabilities,
+    required int revision,
+    required DateTime at,
+  }) {
+    final key = id.trim();
+    if (key.isEmpty) return Future.value();
+    return _db.transaction(() async {
+      final table = _db.clientDevices;
+      final existing = await (_db.select(
+        table,
+      )..where((row) => row.clientId.equals(key))).getSingleOrNull();
+      if (existing == null) return null;
+      if (revision <= existing.capabilitiesRevision) {
+        return _toDomain(existing);
+      }
+      final nextSeen = existing.lastSeenAt.isAfter(at)
+          ? existing.lastSeenAt
+          : at;
+      await (_db.update(table)..where((row) => row.clientId.equals(key))).write(
+        ClientDevicesCompanion(
+          capabilities: Value(capabilities.encode()),
+          capabilitiesRevision: Value(revision),
+          lastSeenAt: Value(nextSeen),
+        ),
+      );
+      return ClientDevice(
+        id: existing.clientId,
+        name: existing.name,
+        nameCustom: existing.nameCustom,
+        platform: existing.platform,
+        app: existing.app,
+        appVersion: existing.appVersion,
+        firstSeenAt: existing.firstSeenAt,
+        lastSeenAt: nextSeen,
+        capabilities: capabilities,
+        capabilitiesRevision: revision,
+        trusted: existing.trusted,
+        trustedAt: existing.trustedAt,
       );
     });
   }
@@ -160,6 +228,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         firstSeenAt: existing.firstSeenAt,
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+        capabilitiesRevision: existing.capabilitiesRevision,
         trusted: existing.trusted,
         trustedAt: existing.trustedAt,
       );
@@ -215,6 +284,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         firstSeenAt: existing.firstSeenAt,
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+        capabilitiesRevision: existing.capabilitiesRevision,
         trusted: true,
         trustedAt: at,
       );
@@ -251,6 +321,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         firstSeenAt: existing.firstSeenAt,
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+        capabilitiesRevision: existing.capabilitiesRevision,
       );
     });
   }
@@ -382,6 +453,7 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     firstSeenAt: row.firstSeenAt,
     lastSeenAt: row.lastSeenAt,
     capabilities: DeviceCapabilities.fromEncoded(row.capabilities),
+    capabilitiesRevision: row.capabilitiesRevision,
     trusted: row.trusted,
     trustedAt: row.trustedAt,
   );

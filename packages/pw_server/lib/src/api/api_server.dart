@@ -1018,9 +1018,10 @@ final class ApiServer {
   /// Разрешено ли монитору менять запрос.
   ///
   /// Чтение открыто всегда. Из записи остаются только продление присутствия,
-  /// подписки на тяжёлые события и закрытие собственной сессии: без них
-  /// монитор либо истечёт, либо начнёт получать лишний трафик. Всё остальное
-  /// меняет общее состояние и отклоняется кодом `monitor_read_only`.
+  /// подписки на тяжёлые события, обновление собственного манифеста и закрытие
+  /// сессии: без них монитор либо истечёт, либо начнёт получать лишний трафик.
+  /// Всё остальное меняет общее состояние и отклоняется кодом
+  /// `monitor_read_only`; манифест — описание интерфейса, а не данные агента.
   static bool _monitorMayMutate(HttpRequest request) {
     if (request.method == 'GET' || request.method == 'HEAD') return true;
     final path = request.uri.path;
@@ -1029,7 +1030,10 @@ final class ApiServer {
     }
     return request.method == 'PUT' &&
         (path == '/api/v1/client/session' ||
-            path == '/api/v1/client/subscriptions');
+            path == '/api/v1/client/subscriptions' ||
+            // Манифест — описание интерфейса, а не общее состояние: доска
+            // тоже может потерять или получить поверхность без права записи.
+            path == '/api/v1/client/capabilities');
   }
 
   /// Стабильный id установки из `X-Client-Id`.
@@ -1497,6 +1501,11 @@ final class ApiServer {
       return _clientSessionList(request);
     }
     if (rest.length == 1 &&
+        rest.first == 'capabilities' &&
+        request.method == 'PUT') {
+      return _updateCapabilities(request);
+    }
+    if (rest.length == 1 &&
         rest.first == 'devices' &&
         request.method == 'GET') {
       return _clientDeviceList(request);
@@ -1695,6 +1704,9 @@ final class ApiServer {
     // сохраняет для него прежнее поведение. Явно присланный объект читается
     // строго, поэтому опечатка не расширяет возможности устройства.
     final capabilities = DeviceCapabilities.fromJson(body['capabilities']);
+    // Ревизия необязательна вместе с манифестом. Старый клиент её не
+    // присылает, а без манифеста номер не имеет смысла.
+    final capabilitiesRevision = _nonNegativeInt(body['capabilitiesRevision']);
     // Режим необязателен: старый клиент его не присылает и остаётся обычным
     // экраном. Неизвестное значение тоже считается обычным, чтобы опечатка не
     // превращала рабочую область в монитор без ввода.
@@ -1752,10 +1764,24 @@ final class ApiServer {
     // Устройство записывается до создания сессии: событие присутствия уже
     // должно нести сохранённое имя, иначе первое подключение показывало бы
     // подпись без имени до следующего heartbeat.
-    final device = await _recordDevice(info, capabilities: capabilities);
+    final device = await _recordDevice(
+      info,
+      capabilities: capabilities,
+      capabilitiesRevision: capabilitiesRevision,
+    );
+    // Манифест сессии — описание конкретного окна, поэтому авторитетен
+    // присланный набор, а не сохранённый в реестре. Ревизия продолжает общий
+    // номер устройства: после перезапуска клиент начинает нумерацию с нуля,
+    // и без подъёма до сохранённого его следующее обновление выглядело бы
+    // устаревшим.
+    final deviceRevision = device?.capabilitiesRevision ?? 0;
+    final effectiveRevision = capabilities == null
+        ? null
+        : max(capabilitiesRevision ?? 0, deviceRevision);
     final session = _clientSessions.handshake(
       info: info,
       capabilities: capabilities,
+      capabilitiesRevision: effectiveRevision,
       previousSessionId: previous,
       previousSessionSecret: previousSecret,
       trusted: trusted,
@@ -1780,6 +1806,11 @@ final class ApiServer {
       // reload начинал бы ревизии заново, и сервер отклонял бы новые
       // обновления как устаревшие.
       'presenceRevision': session.presenceRevision,
+      // Клиент продолжает нумерацию манифеста с этого значения: reload не
+      // должен начинать ревизии заново и получать отказ как устаревший.
+      'capabilitiesRevision': session.capabilitiesRevision,
+      // Новый сервер принимает обновление манифеста без рукопожатия.
+      'supportsCapabilitiesUpdate': true,
       // Новый сервер умеет ручной выбор основного устройства. Старый клиент
       // просто не показывает действие, если поля нет.
       'supportsControl': true,
@@ -1950,6 +1981,103 @@ final class ApiServer {
       // сервер, а не остаётся незамеченным до перезагрузки.
       'presenceRevision': session.presenceRevision,
     });
+  }
+
+  /// Обновляет манифест возможностей без нового рукопожатия.
+  ///
+  /// Манифест применяется к сессии по её собственной ревизии: у каждого окна
+  /// свой номер, и запоздавший запрос этого окна не возвращает отозванную
+  /// камеру или кнопки. Общий номер устройства ведёт реестр: сохранённый
+  /// манифест меняется только более высокой ревизией и переживает окна без
+  /// сессий. Ответ всегда несёт состояние сессии, а номер поднят до
+  /// сохранённого, чтобы следующие обновления окна не оказались устаревшими.
+  Future<void> _updateCapabilities(HttpRequest request) async {
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'session_required',
+        'client session is required',
+      );
+    }
+    final body = await _body(request);
+    final revision = _nonNegativeInt(body['capabilitiesRevision']);
+    if (revision == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_capabilities_revision',
+        'capabilitiesRevision must be a non-negative integer',
+      );
+    }
+    final capabilities = DeviceCapabilities.fromJson(body['capabilities']);
+    if (capabilities == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_capabilities',
+        'capabilities must be an object',
+      );
+    }
+    final deviceKey = ClientSessionRegistry.deviceKeyOf(session);
+    // Ревизия сессии монотонна для этого окна. Ревизия устройства в реестре
+    // не должна отклонять манифест отставшего окна: иначе вторая вкладка
+    // навсегда теряла бы свои изменения после обновления первой.
+    var changed =
+        _clientSessions.updateCapabilities(
+          session.id,
+          capabilities,
+          revision,
+        ) ??
+        false;
+    if (changed) {
+      // Сначала сохраняем манифест, потом рассылаем снимок: иначе соседнее
+      // окно успело бы прочитать событие со старой записью реестра.
+      await _persistSessionCapabilities(session);
+    }
+    // Реестр мог уйти вперёд отдельным запросом соседнего окна. Поднимаем
+    // номер сессии до сохранённого, не подменяя её манифест: следующее
+    // обновление этого окна тогда сохранится, а не будет отброшено как
+    // устаревшее.
+    final significantRevision =
+        _deviceCache[deviceKey]?.capabilitiesRevision ?? 0;
+    if (significantRevision > session.capabilitiesRevision) {
+      changed =
+          (_clientSessions.updateCapabilities(
+                session.id,
+                session.capabilities ?? capabilities,
+                significantRevision,
+              ) ??
+              false) ||
+          changed;
+    }
+    if (changed) _clientSessions.notifyChanged();
+    _json(request.response, HttpStatus.ok, {
+      'accepted': changed,
+      'capabilitiesRevision': session.capabilitiesRevision,
+      'capabilities': session.capabilities?.toJson(),
+    });
+  }
+
+  /// Сохраняет принятый манифест сессии в реестр устройств.
+  ///
+  /// Ошибка хранилища не отменяет обновление в памяти: сессия уже работает с
+  /// новым набором, а адресный push сохранит его при следующем рукопожатии.
+  Future<void> _persistSessionCapabilities(ClientSession session) async {
+    final store = clientDevices;
+    final capabilities = session.capabilities;
+    if (store == null || capabilities == null) return;
+    final key = ClientSessionRegistry.deviceKeyOf(session);
+    if (key.isEmpty) return;
+    try {
+      final device = await store.updateCapabilities(
+        id: key,
+        capabilities: capabilities,
+        revision: session.capabilitiesRevision,
+        at: session.lastSeenAt,
+      );
+      if (device != null) _deviceCache[device.id] = device;
+    } on Object catch (error) {
+      AppLog.root.warning('cannot persist device capabilities', error);
+    }
   }
 
   Future<void> _deleteSession(HttpRequest request) {
@@ -4544,9 +4672,12 @@ final class ApiServer {
   ///
   /// [capabilities] сохраняется последним известным манифестом: адресный push
   /// должен знать возможности устройства и тогда, когда живой сессии уже нет.
+  /// [capabilitiesRevision] не даёт запоздавшему рукопожатию откатить
+  /// обновление, которое клиент успел прислать отдельным запросом.
   Future<ClientDevice?> _recordDevice(
     ClientSessionInfo info, {
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
   }) async {
     final store = clientDevices;
     if (store == null) return null;
@@ -4561,6 +4692,7 @@ final class ApiServer {
         appVersion: info.version,
         lastSeenAt: _clientSessions.now,
         capabilities: capabilities,
+        capabilitiesRevision: capabilitiesRevision,
       );
       _deviceCache[device.id] = device;
       return device;
@@ -4683,12 +4815,17 @@ final class ApiServer {
         firstSeenAt = session.createdAt;
       }
     }
-    // Манифест берём у самой свежей живой сессии: после обновления клиента
-    // набор мог измениться, а база обновляется только при рукопожатии.
-    // Сохранённая запись остаётся запасным вариантом для устройства без
-    // сессий.
+    // Для устройства булевы возможности объединяются по живым сессиям, а
+    // предел payload берётся минимальным из положительных. Сохранённая запись
+    // остаётся запасным вариантом для устройства без сессий.
     final capabilities =
-        _clientSessions.capabilitiesOfDevice(key) ?? cached?.capabilities;
+        _clientSessions.effectiveCapabilitiesOfDevice(key) ??
+        cached?.capabilities;
+    final liveRevision = _clientSessions.capabilitiesRevisionOfDevice(key);
+    final capabilitiesRevision =
+        liveRevision > (cached?.capabilitiesRevision ?? 0)
+        ? liveRevision
+        : cached?.capabilitiesRevision ?? 0;
     return {
       'id': key,
       'name': name,
@@ -4698,6 +4835,7 @@ final class ApiServer {
       'firstSeenAt': firstSeenAt.toUtc().toIso8601String(),
       'lastSeenAt': lastSeenAt.toUtc().toIso8601String(),
       'capabilities': capabilities?.toJson(),
+      'capabilitiesRevision': capabilitiesRevision,
       'online': sessions.any((session) => !session.isExpiredAt(now)),
       'sessionCount': sessions.length,
       'current': sessions.any((session) => session.id == currentSessionId),
@@ -4767,6 +4905,7 @@ final class ApiServer {
       // null — старый клиент без манифеста. Интерфейс тогда ведёт себя как
       // раньше и не скрывает действия, которых на самом деле не знает.
       'capabilities': session.capabilities?.toJson(),
+      'capabilitiesRevision': session.capabilitiesRevision,
       'activeChatId': session.activeChatId,
       'activeChatAtEnd': session.activeChatAtEnd,
       // Рабочая область экрана: набор открытых чатов и активный раздел.
@@ -8058,6 +8197,16 @@ final class ApiServer {
       different |= value.codeUnitAt(i) ^ _token.codeUnitAt(i);
     }
     return different == 0;
+  }
+
+  /// Необязательное целое неотрицательное поле.
+  ///
+  /// Возвращает `null` для отсутствующего поля и для отрицательного или
+  /// нечислового значения: старое рукопожатие без ревизии и опечатка должны
+  /// разбираться одинаково, не выдавая лишних прав.
+  static int? _nonNegativeInt(Object? value) {
+    if (value is! num || !value.isFinite || value < 0) return null;
+    return value.toInt();
   }
 
   static String _string(Map<String, dynamic> body, String key) {

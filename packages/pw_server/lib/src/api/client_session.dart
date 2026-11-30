@@ -73,6 +73,7 @@ final class ClientSession {
     required this.lastSeenAt,
     required this.ttl,
     this.capabilities,
+    this.capabilitiesRevision = 0,
     this.trusted = false,
     this.mode = ClientSessionMode.interactive,
   }) : deviceId = info.deviceId,
@@ -119,6 +120,28 @@ final class ClientSession {
   /// сохраняет прежнее поведение и считает доступными все поверхности. Само
   /// поле не даёт прав: это описание интерфейса, а не доверие устройства.
   DeviceCapabilities? capabilities;
+
+  /// Последняя принятая ревизия манифеста этой сессии.
+  ///
+  /// Отдельная от [presenceRevision]: обновление возможностей не меняет
+  /// фокус и открытый чат. Запрос с ревизией не больше принятой игнорируется,
+  /// чтобы запоздавшее окно не вернуло отозванную камеру или кнопки.
+  int capabilitiesRevision = 0;
+
+  /// Применяет обновлённый манифест и возвращает true, если состояние
+  /// изменилось.
+  ///
+  /// Сравнение включает ревизию: даже тот же набор возможностей с новым
+  /// номером должен попасть в снимок, иначе клиент после reload не узнает,
+  /// с какого значения продолжать нумерацию.
+  bool applyCapabilities(DeviceCapabilities capabilities, int revision) {
+    if (revision <= capabilitiesRevision) return false;
+    final changed =
+        capabilities != this.capabilities || revision != capabilitiesRevision;
+    this.capabilities = capabilities;
+    capabilitiesRevision = revision;
+    return changed;
+  }
 
   /// Режим представления: обычный экран или доска состояния.
   ///
@@ -627,6 +650,7 @@ final class ClientSessionRegistry {
   ClientSession handshake({
     required ClientSessionInfo info,
     DeviceCapabilities? capabilities,
+    int? capabilitiesRevision,
     String? previousSessionId,
     String? previousSessionSecret,
     bool trusted = false,
@@ -641,9 +665,17 @@ final class ClientSessionRegistry {
         } else if (_canResume(previous, info, previousSessionSecret)) {
           previous
             ..updateInfo(info)
-            // Манифест заменяем целиком: после обновления клиента набор
-            // возможностей мог измениться, а `null` означает старый клиент.
+            // Манифест заменяем целиком: после обновления клиента или
+            // перезапуска он описывает поверхности этого окна. Ревизию не
+            // откатываем: клиент может начать нумерацию заново, и старое
+            // значение не должно прийти позже сохранённого.
             ..capabilities = capabilities
+            ..capabilitiesRevision = capabilities == null
+                ? previous.capabilitiesRevision
+                : (capabilitiesRevision != null &&
+                          capabilitiesRevision > previous.capabilitiesRevision
+                      ? capabilitiesRevision
+                      : previous.capabilitiesRevision)
             ..trusted = trusted
             // Страница монитора и рабочая область одного устройства — разные
             // представления, но reload того же маршрута сохраняет режим.
@@ -668,6 +700,9 @@ final class ClientSessionRegistry {
       lastSeenAt: at,
       ttl: ttl,
       capabilities: capabilities,
+      capabilitiesRevision: capabilities == null
+          ? 0
+          : (capabilitiesRevision ?? 0),
       trusted: trusted,
       mode: mode,
     );
@@ -778,6 +813,22 @@ final class ClientSessionRegistry {
     );
     if (changed) _notify();
     return session;
+  }
+
+  /// Применяет обновлённый манифест возможностей без нового рукопожатия.
+  ///
+  /// Ревизия должна быть строго больше принятой: запоздавший запрос не должен
+  /// вернуть отозванную возможность. Возвращает `null`, если сессии уже нет;
+  /// при устаревшей или повторной ревизии — false.
+  bool? updateCapabilities(
+    String id,
+    DeviceCapabilities capabilities,
+    int revision,
+  ) {
+    final session = _sessions[id];
+    if (session == null) return null;
+    session.touch(now);
+    return session.applyCapabilities(capabilities, revision);
   }
 
   /// Включает режим слежения для [followerId] за [sourceId].
@@ -996,26 +1047,44 @@ final class ClientSessionRegistry {
   static String deviceKeyOf(ClientSession session) =>
       session.clientId.isNotEmpty ? session.clientId : session.deviceId;
 
-  /// Манифест возможностей для устройства из живых сессий.
+  /// Эффективный манифест возможностей устройства из живых сессий.
   ///
-  /// Берётся у самой свежей сессии, которая манифест присылала. Если таких нет,
-  /// возвращается `null`: вызывающий решает, взять сохранённую запись реестра
-  /// или сохранить прежнее поведение для старого клиента.
-  DeviceCapabilities? capabilitiesOfDevice(String deviceKey) {
-    DeviceCapabilities? result;
-    DateTime? latest;
+  /// Булевы возможности объединяются по «или», а `maxPayload` берётся
+  /// минимальным из положительных: адресный push должен уметь всё, что умеет
+  /// хотя бы один экран, но помещаться в самый строгий транспорт. Если живых
+  /// сессий с манифестом нет, возвращается `null`: вызывающий берёт сохранённую
+  /// запись реестра или сохраняет прежнее поведение старого клиента.
+  ///
+  /// Для SSE и REST это правило не используется: там авторитетен манифест
+  /// конкретной сессии, иначе заблокированный экран получал бы diff только
+  /// потому, что рядом открыт умеющий.
+  DeviceCapabilities? effectiveCapabilitiesOfDevice(String deviceKey) {
+    final at = now;
+    return DeviceCapabilities.combine([
+      for (final session in _sessions.values)
+        if (ClientSessionRegistry.deviceKeyOf(session) == deviceKey &&
+            !session.isExpiredAt(at))
+          session.capabilities,
+    ]);
+  }
+
+  /// Максимальная ревизия манифеста среди живых сессий устройства.
+  ///
+  /// Нужна снимку реестра: даже если манифест не изменился, номер должен
+  /// переживать закрытие окон и перезапуск сервера.
+  int capabilitiesRevisionOfDevice(String deviceKey) {
+    final at = now;
+    var revision = 0;
     for (final session in _sessions.values) {
-      final capabilities = session.capabilities;
-      if (capabilities == null ||
-          ClientSessionRegistry.deviceKeyOf(session) != deviceKey) {
+      if (ClientSessionRegistry.deviceKeyOf(session) != deviceKey ||
+          session.isExpiredAt(at)) {
         continue;
       }
-      if (latest == null || session.lastSeenAt.isAfter(latest)) {
-        latest = session.lastSeenAt;
-        result = capabilities;
+      if (session.capabilitiesRevision > revision) {
+        revision = session.capabilitiesRevision;
       }
     }
-    return result;
+    return revision;
   }
 
   /// Активен ли экран этой сессии к моменту [now].

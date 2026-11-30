@@ -116,7 +116,9 @@ class _InboxBody extends StatelessWidget {
         message: l10n.inboxUnavailable,
       );
     }
-    final capabilities = currentDeviceCapabilities;
+    // Живой снимок присутствия важнее статичного манифеста: возможность
+    // могла измениться без перезагрузки (камера, терминал, действия).
+    final capabilities = state.currentCapabilities ?? currentDeviceCapabilities;
     final error = state.attentionError;
     if (state.attentionLoading && state.attention.items.isEmpty) {
       return const Center(child: CircularProgressIndicator());

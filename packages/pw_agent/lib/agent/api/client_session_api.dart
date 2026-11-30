@@ -72,6 +72,7 @@ final class ClientSessionView {
     this.followSession,
     this.lastVisibleSeq,
     this.capabilities,
+    this.capabilitiesRevision = 0,
     this.mode = ClientSessionMode.interactive,
   });
 
@@ -142,9 +143,15 @@ final class ClientSessionView {
   /// прав на действия: это маршрутизация внимания, а не авторизация.
   final bool control;
 
-  /// Манифест возможностей из рукопожатия. `null` — старый клиент или сервер
-  /// без поля. Это описание интерфейса, а не доверие устройства.
+  /// Манифест возможностей из рукопожатия или последнего обновления.
+  /// `null` — старый клиент или сервер без поля. Это описание интерфейса, а не
+  /// доверие устройства.
   final DeviceCapabilities? capabilities;
+
+  /// Монотонная ревизия манифеста. Ноль — старый сервер или клиент без
+  /// ревизий. По смене номера открытая карточка понимает, что манифест
+  /// изменился, и перечитывает снимок, не закрывая чат.
+  final int capabilitiesRevision;
 
   /// Чаты, открытые в рабочей области этого экрана.
   ///
@@ -253,6 +260,22 @@ abstract interface class ClientSessionApi {
   Stream<List<ClientSessionView>> get clientSessions;
 
   Future<List<ClientSessionView>> refreshClientSessions();
+
+  /// Умеет ли сервер обновлять манифест без нового рукопожатия.
+  ///
+  /// false — старый демон или встроенный агент: наблюдатель возможностей
+  /// остаётся статичным, а повторный запрос бессмыслен.
+  bool get supportsCapabilitiesUpdate;
+
+  /// Публикует изменившийся манифест возможностей.
+  ///
+  /// Клиент увеличивает ревизию при каждом изменении, хранит её между
+  /// перезагрузками и продолжает нумерацию с сохранённого или серверного
+  /// значения. Сервер применяет запрос к сессии этого окна, если ревизия
+  /// больше принятой ею, поэтому запоздавшая вкладка не откатывает возможности
+  /// соседней. Встроенный агент ничего не делает: соседних устройств у него
+  /// нет.
+  Future<void> updateCapabilities(DeviceCapabilities capabilities);
 
   /// Убирает другое подключение по fingerprint из списка экранов.
   ///
@@ -791,6 +814,7 @@ final class ClientDeviceView {
     this.control = false,
     this.push,
     this.capabilities,
+    this.capabilitiesRevision = 0,
   });
 
   /// `clientId` установки или запасной `deviceId` старого клиента.
@@ -835,6 +859,9 @@ final class ClientDeviceView {
   ///
   /// `null` — старый клиент, запись до появления манифеста или старый сервер.
   final DeviceCapabilities? capabilities;
+
+  /// Ревизия последнего сохранённого или эффективного манифеста.
+  final int capabilitiesRevision;
 
   /// Подпись устройства: имя пользователя или приложение и платформа.
   ///

@@ -67,7 +67,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     this._settings,
     this.outbox,
     this.outboxProfile = ChatOutbox.defaultProfile,
-    this.capabilities = DeviceCapabilities.legacy,
+    DeviceCapabilities capabilities = DeviceCapabilities.legacy,
   }) : _runtimeOverride = modelRuntime,
        super(
          initialState ??
@@ -227,8 +227,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   ///
   /// Это тот же манифест, который уходит в рукопожатии. Блок не решает, что
   /// можно отправить серверу, — он лишь скрывает поверхности, которых нет на
-  /// экране.
-  final DeviceCapabilities capabilities;
+  /// экране. Геттер читает состояние: сервер может обновить манифест بدون
+  /// перезапуска, и открытая карточка должна увидеть новый набор.
+  DeviceCapabilities get capabilities => state.capabilities;
 
   /// Локальные настройки клиента: подсказка имени текущего устройства.
   ///
@@ -317,6 +318,14 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   StreamSubscription<List<ClientSessionView>>? _sessionsSub;
   StreamSubscription<ClientHandoffEvent>? _handoffSub;
   List<ClientSessionView> _sessionsList = const [];
+
+  /// Последняя применённая ревизия манифеста текущей сессии.
+  ///
+  /// Нужна, чтобы перечитать карточки после появления `diffView` или потери
+  /// `approvalActions`, но не дёргать сервер на каждый снимок присутствия.
+  /// Null — снимка ещё не было: первый снимок не считается сменой и не
+  /// требует лишнего перечитывания.
+  int? _capabilitiesRevision;
 
   /// Чаты, управление которыми передано другому экрану: имя экрана для
   /// баннера и id передачи для возврата управления.
@@ -3442,12 +3451,51 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
 
   void _onSessionsChanged(_SessionsChanged event, Emitter<ChatState> emit) {
     _sessionsList = event.sessions;
+    // Манифест принадлежит текущему экрану: сервер мог принять обновление
+    // возможностей без рукопожатия. Раньше карточка жила со статичным
+    // набором, поэтому выданная камера или потерянные действия не доходили
+    // до открытого чата. Снимок приходит вместе с присутствием.
+    final current = _currentSession();
+    final capabilities = current?.capabilities;
+    final revision = current?.capabilitiesRevision ?? 0;
+    final previousRevision = _capabilitiesRevision;
+    final capabilitiesChanged =
+        capabilities != null &&
+        (capabilities != state.capabilities ||
+            (previousRevision != null && revision != previousRevision));
+    if (current != null) _capabilitiesRevision = revision;
     emit(
       state.copyWith(
+        capabilities: capabilities ?? state.capabilities,
         clientSessions: _sessionsList,
         otherSessions: _otherSessions(state.chatId),
       ),
     );
+    // Перечитываем карточки без закрытия чата: уже показанная карточка должна
+    // получить diff после появления `diffView` и перестать предлагать
+    // действия после потери `approvalActions`.
+    final chatId = state.chatId;
+    if (capabilitiesChanged && chatId != null) {
+      unawaited(_refreshCardsForCapabilities(chatId));
+    }
+  }
+
+  /// Текущая клиентская сессия из последнего снимка присутствия.
+  ClientSessionView? _currentSession() {
+    for (final session in _sessionsList) {
+      if (session.current) return session;
+    }
+    return null;
+  }
+
+  /// Перечитывает карточки после смены манифеста.
+  Future<void> _refreshCardsForCapabilities(String chatId) async {
+    try {
+      await _hub.broker.refresh(chatId);
+    } on Object {
+      // Следующее событие или открытие чата перечитает снимок снова.
+    }
+    if (!isClosed && state.chatId == chatId) add(const _Refresh());
   }
 
   void _onLiveChunk(_LiveChunk event, Emitter<ChatState> emit) {
