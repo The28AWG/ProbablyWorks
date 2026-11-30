@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:plugin_api/plugin_api.dart' as plugins;
@@ -34,6 +35,7 @@ import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/search.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
@@ -54,6 +56,7 @@ import 'package:pw_agent/core/domain/mcp_server.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/security/security_audit.dart';
+import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/local_models.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
@@ -491,6 +494,13 @@ class RemoteAgentApi
   /// Старый демон не знает маршрута `/chats/{id}/host-handoff`, поэтому
   /// смена хоста с копированием папки не предлагается.
   var _supportsHostHandoff = false;
+
+  /// Поддерживает ли сервер живой PTY и lease терминала.
+  ///
+  /// Признак — `supportsRunControl` в рукопожатии или снимке присутствия.
+  /// Старый демон не отдаёт поток терминала, поэтому удалённый экран
+  /// показывает сохранённый вывод, как раньше.
+  var _supportsRunControl = false;
 
   /// Поддерживает ли сервер окно «Добавить с телефона».
   ///
@@ -978,6 +988,7 @@ class RemoteAgentApi
     if (json['supportsFollow'] == true) _supportsFollow = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
+    if (json['supportsRunControl'] == true) _supportsRunControl = true;
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -1065,6 +1076,9 @@ class RemoteAgentApi
 
   @override
   bool get supportsHostHandoff => _supportsHostHandoff;
+
+  /// Сервер отдаёт живой PTY и lease терминала.
+  bool get supportsRunControl => _supportsRunControl;
 
   @override
   bool get supportsCompanionUpload => _supportsCompanionUpload;
@@ -1860,6 +1874,7 @@ class RemoteAgentApi
     if (json['supportsFollow'] == true) _supportsFollow = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsHostHandoff'] == true) _supportsHostHandoff = true;
+    if (json['supportsRunControl'] == true) _supportsRunControl = true;
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
     }
@@ -1908,8 +1923,10 @@ class RemoteAgentApi
   @override
   late final HostStore hostStore = _RemoteHosts(this);
 
+  late final _RemoteExec _remoteExec = _RemoteExec(this);
+
   @override
-  late final ExecStore registry = const _RemoteExec();
+  late final ExecStore registry = _remoteExec;
 
   @override
   late final InteractionsStore broker = _RemoteInteractions(this);
@@ -3483,6 +3500,7 @@ class RemoteAgentApi
       _supportsGuestHandoff = true;
     }
     if (map['supportsSseReplay'] == true) _supportsSseReplay = true;
+    if (map['supportsRunControl'] == true) _supportsRunControl = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
       _heartbeatInterval = Duration(
@@ -3552,6 +3570,7 @@ class RemoteAgentApi
     _supportsFollow = false;
     _supportsSideChats = false;
     _supportsHostHandoff = false;
+    _supportsRunControl = false;
     _supportsCompanionUpload = false;
     _supportsGuestHandoff = false;
     _supportsSseReplay = false;
@@ -3640,6 +3659,100 @@ class RemoteAgentApi
 
   Future<Object?> sendJson(String method, String path, {Object? body}) =>
       _send(method, path, body: body);
+
+  /// Забирает управление терминалом запуска или просит его.
+  Future<RunControlState> claimRunControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool request = false,
+  }) async {
+    final json = await _send(
+      'POST',
+      '/chats/$chatId/runs/$runId/claim',
+      body: {
+        'kind': RunControlKind.terminal.name,
+        'expectedGeneration': ?expectedGeneration,
+        if (request) 'request': true,
+      },
+    );
+    return _runControlState(json, runId: runId, chatId: chatId);
+  }
+
+  /// Освобождает управление или снимает собственный запрос.
+  Future<RunControlState> releaseRunControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool handoffToRequester = false,
+  }) async {
+    final json = await _send(
+      'DELETE',
+      '/chats/$chatId/runs/$runId/claim',
+      body: {
+        'expectedGeneration': ?expectedGeneration,
+        if (handoffToRequester) 'handoffToRequester': true,
+      },
+    );
+    return _runControlState(json, runId: runId, chatId: chatId);
+  }
+
+  RunControlState _runControlState(
+    Object? json, {
+    required String runId,
+    required String chatId,
+  }) {
+    final map = _asMap(json);
+    return RunControlState.fromJson(map['claim'] ?? map) ??
+        RunControlState(
+          runId: runId,
+          chatId: chatId,
+          kind: RunControlKind.terminal,
+          generation: 0,
+        );
+  }
+
+  /// Открывает отдельный SSE-поток терминала запуска.
+  ///
+  /// Это не общий журнал событий: поток живёт, пока открыт терминал, не
+  /// участвует в replay и не сдвигает `Last-Event-ID`.
+  Future<http.StreamedResponse> openTerminalStream(
+    String chatId,
+    String runId,
+  ) async {
+    await _ensureSession();
+    final session = _sessionId;
+    if (session == null) {
+      throw const AgentApiException(
+        503,
+        'session_unavailable',
+        'client session is not available',
+      );
+    }
+    final request = http.Request(
+      'GET',
+      _url('/chats/$chatId/runs/$runId/terminal'),
+    );
+    request.headers['Authorization'] = 'Bearer $token';
+    request.headers['Accept'] = 'text/event-stream';
+    for (final entry in clientHeaders.entries) {
+      request.headers[entry.key] = entry.value;
+    }
+    request.headers[_clientSessionHeader] = session;
+    request.headers['x-request-id'] = _uuid.v4();
+    final response = await _client.send(request);
+    if (response.statusCode == 200) return response;
+    final body = await response.stream.bytesToString();
+    throw _error(
+      http.Response(
+        body,
+        response.statusCode,
+        headers: response.headers,
+        request: response.request,
+        reasonPhrase: response.reasonPhrase,
+      ),
+    );
+  }
 
   Map<String, dynamic> _asMap(Object? value) {
     if (value is Map) return Map<String, dynamic>.from(value);
@@ -4268,12 +4381,21 @@ class RemoteAgentApi
           ),
         );
       case 'runChanged':
-        _events.add(
-          AgentRunChanged(
-            _string(json, 'chatId'),
-            _run(Map<String, dynamic>.from(json['run'] as Map)),
-          ),
-        );
+        final run = _run(Map<String, dynamic>.from(json['run'] as Map));
+        if (!run.isActive) _remoteExec.forget(run.id);
+        _events.add(AgentRunChanged(_string(json, 'chatId'), run));
+      case 'runClaimChanged':
+        final claim = RunControlState.fromJson(json['claim']);
+        if (claim != null) {
+          _events.add(
+            AgentRunClaimChanged(
+              _string(json, 'chatId'),
+              runId: claim.runId,
+              claim: claim,
+              reason: _string(json, 'reason'),
+            ),
+          );
+        }
       case 'queueChanged':
         final chatId = _string(json, 'chatId');
         final revision = _int(json, 'queueRevision');
@@ -4949,6 +5071,7 @@ ToolRun _run(Map<String, dynamic> json) => ToolRun(
   pendingCard: json['pendingCard'] == null
       ? null
       : jsonEncode(json['pendingCard']),
+  control: RunControlState.fromJson(json['claim']),
 );
 
 QueuedPrompt _queuedPrompt(Map<String, dynamic> json) {
@@ -5824,7 +5947,17 @@ final class _RemoteHosts implements HostStore {
 }
 
 final class _RemoteExec implements ExecStore {
-  const _RemoteExec();
+  _RemoteExec(this._api);
+
+  final RemoteAgentApi _api;
+
+  /// По одному терминалу на запуск: `CommandOutput` сравнивает объекты по
+  /// идентичности и при новом экземпляре переподключался бы на каждой
+  /// перерисовке.
+  final _terminals = <String, _RemoteRunTerminal>{};
+
+  @override
+  bool get supportsRunControl => _api.supportsRunControl;
 
   @override
   ActiveExec? find(String runId) => null;
@@ -5832,6 +5965,225 @@ final class _RemoteExec implements ExecStore {
   @override
   Future<void> stop(ActiveExec exec, {required bool force}) =>
       Future<void>.value();
+
+  @override
+  HostTerminal? terminal(
+    String chatId,
+    String runId, {
+    RunControlState? control,
+  }) {
+    if (!supportsRunControl || control == null || !control.terminal) {
+      return null;
+    }
+    return _terminals.putIfAbsent(
+        runId,
+        () => _RemoteRunTerminal(_api, chatId: chatId, runId: runId),
+      )
+      ..chatId = chatId
+      ..generation = control.generation;
+  }
+
+  @override
+  Future<RunControlState> claimControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool request = false,
+  }) => _api.claimRunControl(
+    chatId,
+    runId,
+    expectedGeneration: expectedGeneration,
+    request: request,
+  );
+
+  @override
+  Future<RunControlState> releaseControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool handoffToRequester = false,
+  }) => _api.releaseRunControl(
+    chatId,
+    runId,
+    expectedGeneration: expectedGeneration,
+    handoffToRequester: handoffToRequester,
+  );
+
+  /// Забывает терминал завершившегося запуска: поток уже закрыт сервером,
+  /// а карта не должна расти вместе с историей чата.
+  void forget(String runId) => _terminals.remove(runId);
+}
+
+/// Терминал запуска поверх HTTP-потока сервера.
+///
+/// Вывод приходит отдельным SSE-потоком, ввод и размер уходят обычными
+/// запросами. Lease проверяет сервер: если этот экран не владелец, ввод
+/// отклоняется с `409`, поэтому интерфейс заранее делает терминал read-only.
+final class _RemoteRunTerminal implements HostTerminal {
+  _RemoteRunTerminal(this._api, {required this.chatId, required this.runId});
+
+  final RemoteAgentApi _api;
+  String chatId;
+  final String runId;
+
+  /// Поколение lease из последнего снимка. `null` — управление ещё не
+  /// загружено; сервер тогда принимает ввод без проверки поколения.
+  int? generation;
+
+  final _exit = Completer<int?>();
+
+  /// Хвост очереди запросов в PTY: следующий встаёт за предыдущим.
+  ///
+  /// xterm отдаёт по чанку на каждое нажатие, а каждый запрос — отдельный
+  /// HTTP-вызов, который `http` отправляет по своему соединению. Без очереди
+  /// сервер применял бы их к PTY в произвольном порядке, и на сети с задержкой
+  /// символы перемешивались бы.
+  Future<void> _tail = Future<void>.value();
+
+  /// Ввод, который ещё не ушёл в PTY. Соседние нажатия сливаются в один
+  /// запрос: иначе каждая буква ждала бы полный round-trip предыдущей.
+  final _input = BytesBuilder();
+
+  /// Ввод уже стоит в очереди на отправку; новые байты ждут её.
+  var _inputQueued = false;
+
+  @override
+  Stream<Uint8List> attach() => _open();
+
+  @override
+  Future<int?> get pid => Future<int?>.value();
+
+  @override
+  Future<int?> get exitCode => _exit.future;
+
+  @override
+  void write(Uint8List data) {
+    if (data.isEmpty) return;
+    _input.add(data);
+    if (_inputQueued) return;
+    _inputQueued = true;
+    _enqueue(_flushInput);
+  }
+
+  @override
+  void resize(int columns, int rows) {
+    _enqueue(
+      () => _send('resize', {
+        'columns': columns,
+        'rows': rows,
+        if (generation != null) 'expectedGeneration': generation,
+      }),
+    );
+  }
+
+  /// Отправляет накопленный ввод одним запросом.
+  ///
+  /// Флаг снимается в начале, а не в конце: то, что пришло во время отправки,
+  /// должно попасть в следующий запрос, а не потеряться.
+  Future<void> _flushInput() async {
+    _inputQueued = false;
+    final bytes = _input.takeBytes();
+    if (bytes.isEmpty) return;
+    await _send('input', {
+      'data': base64Encode(bytes),
+      if (generation != null) 'expectedGeneration': generation,
+    });
+  }
+
+  /// Ставит запрос в очередь за предыдущим. [_send] не бросает исключений,
+  /// поэтому цепочка не обрывается на отказе владельца.
+  void _enqueue(Future<void> Function() task) {
+    _tail = _runAfter(_tail, task);
+  }
+
+  /// Ждёт [previous] и выполняет [task]: запросы уходят строго по очереди.
+  static Future<void> _runAfter(
+    Future<void> previous,
+    Future<void> Function() task,
+  ) async {
+    await previous;
+    await task();
+  }
+
+  Future<void> _send(String action, Map<String, Object?> body) async {
+    try {
+      await _api.sendJson(
+        'POST',
+        '/chats/$chatId/runs/$runId/terminal/$action',
+        body: body,
+      );
+    } on Object catch (error) {
+      // Гонка с передачей управления не должна ронять поток UI. Следующий
+      // снимок lease покажет, почему ввод больше не принимается.
+      AppLog.root.fine('terminal $action rejected for $runId', error);
+    }
+  }
+
+  Stream<Uint8List> _open() async* {
+    http.StreamedResponse response;
+    try {
+      response = await _api.openTerminalStream(chatId, runId);
+    } on Object catch (error) {
+      if (!_exit.isCompleted) _exit.complete(null);
+      AppLog.root.fine('cannot open terminal stream for $runId', error);
+      return;
+    }
+    String? event;
+    final data = StringBuffer();
+    try {
+      final lines = response.stream
+          .transform(utf8.decoder)
+          .transform(const LineSplitter());
+      await for (final line in lines) {
+        if (line.isEmpty) {
+          if (event == 'terminalOutput') {
+            final bytes = _decodeOutput(data.toString());
+            if (bytes != null) yield bytes;
+          } else if (event == 'terminalClosed') {
+            final json = _decodeJson(data.toString());
+            final code = json?['exitCode'];
+            if (!_exit.isCompleted) {
+              _exit.complete(
+                code is num && code.isFinite ? code.toInt() : null,
+              );
+            }
+            return;
+          }
+          event = null;
+          data.clear();
+          continue;
+        }
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          event = line.replaceFirst('event:', '').trim();
+        } else if (line.startsWith('data:')) {
+          data.writeln(line.replaceFirst('data:', '').trimLeft());
+        }
+      }
+    } finally {
+      if (!_exit.isCompleted) _exit.complete(null);
+    }
+  }
+
+  Uint8List? _decodeOutput(String raw) {
+    final json = _decodeJson(raw);
+    final encoded = json?['data'];
+    if (encoded is! String) return null;
+    try {
+      return base64Decode(encoded);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Map<String, dynamic>? _decodeJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } on FormatException {
+      return null;
+    }
+  }
 }
 
 final class _RemoteInteractions implements InteractionsStore {

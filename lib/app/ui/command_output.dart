@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:app_ui/app_ui.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/core/util/utf8_chunk_decoder.dart';
 import 'package:pw_agent/host/host_terminal.dart';
 import 'package:xterm2/xterm.dart';
@@ -33,6 +34,10 @@ class CommandOutput extends StatefulWidget {
     this.exitCode,
     this.active = false,
     this.terminal,
+    this.control,
+    this.onTakeControl,
+    this.onRequestControl,
+    this.onReleaseControl,
     this.maxHeight = 240,
     this.controller,
     super.key,
@@ -53,6 +58,18 @@ class CommandOutput extends StatefulWidget {
 
   /// Терминал команды на Host (PTY). Вывод, ввод и размер идут через него, пока команда активна.
   final HostTerminal? terminal;
+
+  /// Lease терминала. `null` — локальный запуск без ограничений.
+  final RunControlState? control;
+
+  /// Взять свободный терминал.
+  final void Function()? onTakeControl;
+
+  /// Попросить управление у владельца.
+  final void Function()? onRequestControl;
+
+  /// Отпустить управление или передать его ожидающему экрану.
+  final void Function({required bool handoffToRequester})? onReleaseControl;
 
   /// Предел высоты видимой части. Бесконечный предел: видна вся запись по содержимому.
   /// Для команды с живым PTY предел должен быть конечным: высота задаёт размер экрана, а значит и размер PTY.
@@ -261,6 +278,8 @@ class _CommandOutputState extends State<CommandOutput> {
     final cell = _measureCell();
     final exitCode = widget.exitCode;
     final live = _host != null;
+    final control = widget.control;
+    final canType = live && (control == null || control.ownedByCurrent);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.codeSurface,
@@ -331,8 +350,9 @@ class _CommandOutputState extends State<CommandOutput> {
                                   textStyle: _style,
                                   padding: _padding,
                                   // У живой команды можно ответить на приглашение; у сохранённого
-                                  // вывода клавиатура неактивна.
-                                  readOnly: !live,
+                                  // вывода клавиатура неактивна. Терминал, которым управляет другое
+                                  // окно, тоже только для чтения: ввод отклонит сервер.
+                                  readOnly: !canType,
                                 ),
                               ),
                             ),
@@ -342,6 +362,13 @@ class _CommandOutputState extends State<CommandOutput> {
                     ),
                   ),
                 ),
+                if (control case final claim? when live)
+                  _RunControlBar(
+                    control: claim,
+                    onTakeControl: widget.onTakeControl,
+                    onRequestControl: widget.onRequestControl,
+                    onReleaseControl: widget.onReleaseControl,
+                  ),
                 if (exitCode case final code? when !widget.active)
                   Padding(
                     padding: const EdgeInsets.only(
@@ -431,6 +458,121 @@ class _CommandOutputState extends State<CommandOutput> {
       searchHitBackground: palette.searchHitBackground,
       searchHitBackgroundCurrent: palette.searchHitBackgroundCurrent,
       searchHitForeground: palette.searchHitForeground,
+    );
+  }
+}
+
+/// Строка управления терминалом: кто им владеет и как передать управление.
+///
+/// Живёт внутри блока вывода, чтобы действие стояло рядом с терминалом. Для
+/// локального запуска lease нет и строка не показывается.
+String _requesterName(RunControlRequester requester, AppLocalizations l10n) =>
+    requester.deviceName.isEmpty
+    ? l10n.terminalControlAnotherDevice
+    : requester.deviceName;
+
+class _RunControlBar extends StatelessWidget {
+  const _RunControlBar({
+    required this.control,
+    this.onTakeControl,
+    this.onRequestControl,
+    this.onReleaseControl,
+  });
+
+  final RunControlState control;
+  final void Function()? onTakeControl;
+  final void Function()? onRequestControl;
+  final void Function({required bool handoffToRequester})? onReleaseControl;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final colors = context.appColors;
+    final owner = control.ownerName.isEmpty
+        ? l10n.terminalControlAnotherDevice
+        : control.ownerName;
+    final requester = control.requests.firstOrNull;
+    final label = control.ownedByCurrent
+        ? l10n.terminalControlOwnedHere
+        : control.isFree
+        ? l10n.terminalControlFree
+        : l10n.terminalControlOwnedBy(owner);
+    return Container(
+      key: const ValueKey('terminal-control-bar'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.xs,
+      ),
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: colors.codeText.withValues(alpha: 0.08)),
+        ),
+      ),
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.xs,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Icon(
+            control.ownedByCurrent
+                ? Icons.pan_tool_alt_outlined
+                : Icons.visibility_outlined,
+            size: 14,
+            color: colors.codeText.withValues(alpha: 0.65),
+          ),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colors.codeText.withValues(alpha: 0.8),
+            ),
+          ),
+          if (control.isFree && onTakeControl != null)
+            TextButton(
+              key: const ValueKey('terminal-control-take'),
+              onPressed: onTakeControl,
+              child: Text(l10n.terminalControlTake),
+            ),
+          if (!control.isFree && !control.ownedByCurrent)
+            if (control.requestedByCurrent)
+              Text(
+                l10n.terminalControlRequested,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.codeText.withValues(alpha: 0.65),
+                ),
+              )
+            else if (onRequestControl != null)
+              TextButton(
+                key: const ValueKey('terminal-control-request'),
+                onPressed: onRequestControl,
+                child: Text(l10n.terminalControlRequest),
+              ),
+          if (control.ownedByCurrent && requester != null) ...[
+            Text(
+              l10n.terminalControlRequestedBy(_requesterName(requester, l10n)),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colors.codeText.withValues(alpha: 0.8),
+              ),
+            ),
+            if (onReleaseControl != null)
+              TextButton(
+                key: const ValueKey('terminal-control-handoff'),
+                onPressed: () => onReleaseControl!(handoffToRequester: true),
+                child: Text(l10n.terminalControlHandoff),
+              ),
+          ],
+          if (control.ownedByCurrent && onReleaseControl != null)
+            TextButton(
+              key: const ValueKey('terminal-control-release'),
+              onPressed: () => onReleaseControl!(handoffToRequester: false),
+              child: Text(l10n.terminalControlRelease),
+            ),
+        ],
+      ),
     );
   }
 }

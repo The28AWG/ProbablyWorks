@@ -23,6 +23,7 @@ import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
+import 'package:pw_agent/agent/api/run_terminal_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
@@ -34,6 +35,7 @@ import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/search.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
@@ -49,6 +51,7 @@ import 'package:pw_agent/core/domain/mcp_server.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/security/security_audit.dart';
+import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/local_models.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
@@ -61,6 +64,7 @@ import 'package:pw_server/src/api/client_session.dart';
 import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/api/device_pairing.dart';
 import 'package:pw_server/src/api/guest_handoff.dart';
+import 'package:pw_server/src/api/run_control.dart';
 import 'package:pw_server/src/api/sse_replay.dart';
 import 'package:pw_server/src/web/companion_page.dart';
 import 'package:pw_server/src/web/guest_handoff_page.dart';
@@ -98,6 +102,7 @@ final class ApiServer {
     CompanionUploadRegistry? companionUploads,
     CompanionUploadStore? companionUploadStore,
     GuestHandoffRegistry? guestHandoffs,
+    RunControlRegistry? runControls,
     this.companionBaseUrl,
     this.clientDevices,
     this.devicePush,
@@ -115,6 +120,7 @@ final class ApiServer {
        _companionUploads = companionUploads ?? CompanionUploadRegistry(),
        _companionStore = companionUploadStore ?? MemoryCompanionUploadStore(),
        _guestHandoffs = guestHandoffs ?? GuestHandoffRegistry(),
+       _runControls = runControls ?? RunControlRegistry(),
        _pairing = pairing ?? DevicePairingService(),
        _journal = SseEventJournal(),
        instanceId = instanceId ?? ApiTokenStore.generateApiToken(),
@@ -177,6 +183,13 @@ final class ApiServer {
         );
       }
     };
+    // Lease терминала истёк: пользователь закрыл ноутбук, а ресурс должен
+    // освободиться сам, иначе второе устройство не смогло бы взять ввод.
+    _runControls.onExpired = (expired) {
+      for (final lease in expired) {
+        _emitRunClaimChanged(lease, reason: 'expired');
+      }
+    };
     // Сессия исчезает раньше следующего снимка: сохраняем её последнюю
     // активность в реестре устройств, иначе офлайн-устройство показывало бы
     // время рукопожатия вместо последнего запроса.
@@ -223,6 +236,11 @@ final class ApiServer {
             'reason': 'session_gone',
           },
         );
+      }
+      // Закрытый экран больше не может вводить в терминал. Освобождаем его
+      // lease и снимаем его запросы, чтобы ввод не остался заблокированным.
+      for (final lease in _runControls.cleanupSession(session.id)) {
+        _emitRunClaimChanged(lease, reason: 'session_gone');
       }
     };
     // Одна подписка на весь сервер: иначе каждая SSE-подписка добавляла бы
@@ -280,6 +298,10 @@ final class ApiServer {
 
   static const _maxBodyBytes = 8 << 20;
   static const _eventHeartbeat = Duration(seconds: 15);
+
+  /// Предел одного ввода в PTY. Клавиатурный ввод и вставка много меньше;
+  /// ограничение не даёт забить очередь сервера одной огромной строкой.
+  static const _maxTerminalInputBytes = 64 << 10;
 
   /// Сколько чатов переносить вместе с рабочей областью.
   ///
@@ -347,6 +369,12 @@ final class ApiServer {
 
   /// Одноразовые коды сопряжения. Живут только в памяти процесса.
   final DevicePairingService _pairing;
+
+  /// Владельцы терминалов запусков.
+  ///
+  /// Отдельно от handoff чата: терминал можно передать, не отдавая весь чат,
+  /// а handoff чата не должен молча забирать ввод в PTY.
+  final RunControlRegistry _runControls;
 
   /// Требовать ли доверенное устройство для рукопожатия.
   ///
@@ -526,6 +554,7 @@ final class ApiServer {
     _companionUploads.dispose();
     _companionStore.dispose();
     _guestHandoffs.dispose();
+    _runControls.dispose();
     await _stateEvents.close();
     await _server?.close(force: true);
     _server = null;
@@ -676,6 +705,10 @@ final class ApiServer {
           }
         }
         sse = request.method == 'GET' && request.uri.path == '/api/v1/events';
+        final streaming =
+            sse ||
+            (request.method == 'GET' &&
+                _isRunTerminalStreamPath(request.uri.path));
         if (sse) {
           _writeAccess(
             request,
@@ -688,7 +721,7 @@ final class ApiServer {
             durationMs: 0,
           );
         }
-        await _routeWithTimeout(request, sse: sse);
+        await _routeWithTimeout(request, sse: streaming);
       } finally {
         _activeRequests--;
       }
@@ -825,6 +858,18 @@ final class ApiServer {
   /// случайно оказался в web-каталоге.
   static bool _isApiPath(String path) =>
       path == '/api' || path.startsWith('/api/');
+
+  /// Поток PTY живёт, пока команда выполняется, и не должен упираться в
+  /// общий таймаут HTTP-запроса.
+  static bool _isRunTerminalStreamPath(String path) {
+    final segments = path.split('/');
+    return segments.length == 8 &&
+        segments[1] == 'api' &&
+        segments[2] == 'v1' &&
+        segments[3] == 'chats' &&
+        segments[5] == 'runs' &&
+        segments[7] == 'terminal';
+  }
 
   /// Лёгкая страница «Добавить с телефона».
   static bool _isCompanionPagePath(String path) =>
@@ -1575,6 +1620,7 @@ final class ApiServer {
       // Новый сервер продолжает SSE по `Last-Event-ID`, а не только
       // перечитывает снимки. Старый клиент поле игнорирует.
       'supportsSseReplay': true,
+      'supportsRunControl': _supportsRunControl,
     });
     return Future<void>.value();
   }
@@ -1703,6 +1749,7 @@ final class ApiServer {
       // Новый сервер продолжает SSE по `Last-Event-ID` и сообщает об этом
       // заголовком `x-sse-replay`.
       'supportsSseReplay': true,
+      'supportsRunControl': _supportsRunControl,
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
       'supportsSideChats': _supportsSideChats,
@@ -1940,6 +1987,7 @@ final class ApiServer {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSseReplay': true,
+      'supportsRunControl': _supportsRunControl,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
       'supportsHostHandoff': _supportsHostHandoff,
@@ -1982,6 +2030,7 @@ final class ApiServer {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSseReplay': true,
+      'supportsRunControl': _supportsRunControl,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
       'supportsHostHandoff': _supportsHostHandoff,
@@ -4170,6 +4219,28 @@ final class ApiServer {
     );
   }
 
+  /// Рассылает новое состояние управления терминалом.
+  ///
+  /// Снимок собирается без текущей сессии: признаки `ownedByCurrent` и
+  /// `requestedByCurrent` добавляются при отправке конкретному соединению,
+  /// потому что событие одно на все окна.
+  void _emitRunClaimChanged(RunControlLease lease, {required String reason}) {
+    if (_stateEvents.isClosed) return;
+    _stateEvents.add(
+      _RunClaimChanged(
+        chatId: lease.chatId,
+        runId: lease.runId,
+        claim: _runControlState(
+          lease,
+          null,
+          terminal:
+              _terminalApi?.terminalForRun(lease.chatId, lease.runId) != null,
+        ),
+        reason: reason,
+      ),
+    );
+  }
+
   /// Сообщает о принятой передаче всем окнам.
   void _emitHandoffAccepted(ClientHandoffRequest request) {
     final target = _clientSessions.byId(request.toSessionId);
@@ -4322,6 +4393,12 @@ final class ApiServer {
       // владельца они обходят. Следящий экран при этом отдельно отклоняется в
       // `_markChatRead`: курсор прочтения общий, и наблюдатель не должен
       // гасить непрочитанное у источника. Присутствие наблюдателю разрешено.
+      return false;
+    }
+    if (rest.length >= 4 && rest[1] == 'runs') {
+      // Терминал запуска — отдельный ресурс со своим lease. Передача чата не
+      // должна блокировать владельцу освобождение ввода, иначе старый экран
+      // не смог бы передать терминал новому.
       return false;
     }
     return true;
@@ -4869,6 +4946,7 @@ final class ApiServer {
               },
             );
           }
+          _runControls.cleanupChat(chatId);
           _emitChatDeleted(chatId);
         }
         return _json(request.response, HttpStatus.ok, {'chatIds': ids});
@@ -4907,6 +4985,30 @@ final class ApiServer {
         case 'runs':
           if (rest.length == 2 && request.method == 'GET') {
             return _runs(request, chatId);
+          }
+          if (rest.length == 4 && rest[3] == 'claim') {
+            if (request.method == 'GET') {
+              return _runClaim(request, chatId, rest[2]);
+            }
+            if (request.method == 'POST') {
+              return _claimRunTerminal(request, chatId, rest[2]);
+            }
+            if (request.method == 'DELETE') {
+              return _releaseRunTerminal(request, chatId, rest[2]);
+            }
+          }
+          if (rest.length == 4 &&
+              rest[3] == 'terminal' &&
+              request.method == 'GET') {
+            return _runTerminalStream(request, chatId, rest[2]);
+          }
+          if (rest.length == 5 && rest[3] == 'terminal') {
+            if (rest[4] == 'input' && request.method == 'POST') {
+              return _runTerminalInput(request, chatId, rest[2]);
+            }
+            if (rest[4] == 'resize' && request.method == 'POST') {
+              return _runTerminalResize(request, chatId, rest[2]);
+            }
           }
         case 'usage':
           if (rest.length == 2 && request.method == 'GET') {
@@ -5689,6 +5791,9 @@ final class ApiServer {
     return backend is HostHandoffApi;
   }
 
+  /// Умеет ли бэкенд отдавать живой PTY и принимать lease.
+  bool get _supportsRunControl => _terminalApi != null;
+
   Future<void> _sideChats(HttpRequest request, String chatId) async {
     final chats = await _requireSideChatsApi().sideChats(chatId);
     _json(request.response, HttpStatus.ok, {
@@ -5754,7 +5859,10 @@ final class ApiServer {
         waiting: _backend.waitingChatIds.contains(chat.id),
       ),
       'messages': [for (final message in messages) _messageJson(message)],
-      'runs': [for (final run in runs) _runJson(run)],
+      'runs': [
+        for (final run in runs)
+          _runJson(run, claim: _runClaimJsonFor(run, session)),
+      ],
       'approvals': [
         for (final approval in approvals)
           _approvalJson(
@@ -6394,9 +6502,453 @@ final class ApiServer {
 
   Future<void> _runs(HttpRequest request, String chatId) async {
     final runs = await _backend.runs(chatId);
+    final session = _requestSession(request);
     _json(request.response, HttpStatus.ok, {
-      'runs': [for (final run in runs) _runJson(run)],
+      'runs': [
+        for (final run in runs)
+          _runJson(run, claim: _runClaimJsonFor(run, session)),
+      ],
     });
+  }
+
+  /// Терминал запуска, если агент вообще умеет его отдавать.
+  RunTerminalApi? get _terminalApi {
+    final Object backend = _backend;
+    return backend is RunTerminalApi ? backend : null;
+  }
+
+  /// Снимок lease для запуска в ответе списка.
+  ///
+  /// Возвращает `null` для завершённых запусков без записи в реестре: не
+  /// нужно обещать управление терминалом, которого уже нет.
+  Map<String, Object?>? _runClaimJsonFor(ToolRun run, ClientSession? session) =>
+      _runControlStateForRun(run, session)?.toJson();
+
+  /// Снимок lease для запуска или `null`, если терминала нет и lease не было.
+  RunControlState? _runControlStateForRun(
+    ToolRun run, [
+    ClientSession? session,
+  ]) {
+    final terminal = _terminalApi;
+    if (terminal == null) return null;
+    final live = terminal.terminalForRun(run.chatId, run.id) != null;
+    if (!live && !run.isActive && !_runControls.has(run.id)) return null;
+    final lease = _runControls.view(
+      runId: run.id,
+      chatId: run.chatId,
+      kind: RunControlKind.terminal,
+    );
+    return _runControlState(lease, session, terminal: live);
+  }
+
+  /// Собирает состояние lease для конкретного соединения.
+  ///
+  /// Сырые id сессий остаются в реестре, наружу уходят только fingerprint и
+  /// подпись устройства. Признаки «мой» считаются здесь, потому что одно
+  /// событие получают все окна.
+  RunControlState _runControlState(
+    RunControlLease lease,
+    ClientSession? session, {
+    bool terminal = true,
+  }) {
+    final ownerSession = lease.ownerSessionId == null
+        ? null
+        : _clientSessions.byId(lease.ownerSessionId!);
+    final ownerAcquiredAt = lease.ownerAcquiredAt;
+    final owner = ownerSession == null || ownerAcquiredAt == null
+        ? null
+        : RunControlOwner(
+            sessionFingerprint: ApiAccessLog.fingerprint(ownerSession.id),
+            deviceKey: ClientSessionRegistry.deviceKeyOf(ownerSession),
+            clientId: ownerSession.clientId,
+            deviceName: _deviceNameFor(ownerSession),
+            acquiredAt: ownerAcquiredAt,
+          );
+    final requests = <RunControlRequester>[];
+    for (final entry in lease.requests.entries) {
+      final requester = _clientSessions.byId(entry.key);
+      if (requester == null) continue;
+      requests.add(
+        RunControlRequester(
+          sessionFingerprint: ApiAccessLog.fingerprint(requester.id),
+          deviceKey: ClientSessionRegistry.deviceKeyOf(requester),
+          deviceName: _deviceNameFor(requester),
+          requestedAt: entry.value,
+        ),
+      );
+    }
+    requests.sort((a, b) => a.requestedAt.compareTo(b.requestedAt));
+    final currentId = session?.id;
+    return RunControlState(
+      runId: lease.runId,
+      chatId: lease.chatId,
+      kind: lease.kind,
+      generation: lease.generation,
+      owner: owner,
+      requests: requests,
+      ownedByCurrent: currentId != null && lease.ownerSessionId == currentId,
+      requestedByCurrent:
+          currentId != null && lease.requests.containsKey(currentId),
+      terminal: terminal,
+    );
+  }
+
+  /// Снимок текущего lease терминала.
+  Future<void> _runClaim(HttpRequest request, String chatId, String runId) {
+    final session = _requireRunSession(request);
+    _requireRunTerminalCapability(request);
+    _requireRunTerminal(chatId, runId);
+    final lease = _runControls.view(
+      runId: runId,
+      chatId: chatId,
+      kind: RunControlKind.terminal,
+    );
+    _json(request.response, HttpStatus.ok, {
+      'claim': _runControlState(lease, session).toJson(),
+    });
+    return Future<void>.value();
+  }
+
+  /// Забирает терминал или просит управление у владельца.
+  Future<void> _claimRunTerminal(
+    HttpRequest request,
+    String chatId,
+    String runId,
+  ) async {
+    final session = _requireRunSession(request);
+    _requireRunTerminalCapability(request);
+    _requireNotFollowing(session);
+    _requireRunTerminal(chatId, runId);
+    final body = await _body(request);
+    final kind = body.containsKey('kind')
+        ? RunControlKind.parse(body['kind'])
+        : RunControlKind.terminal;
+    if (kind != RunControlKind.terminal) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_field',
+        'unsupported run control kind',
+      );
+    }
+    final expected = _optionalInt(body, 'expectedGeneration');
+    final wantsTransfer = body['request'] == true;
+    final result = _runControls.claim(
+      runId: runId,
+      chatId: chatId,
+      kind: kind!,
+      sessionId: session.id,
+      expectedGeneration: expected,
+      request: wantsTransfer,
+    );
+    _throwRunControlFailure(result);
+    final lease = result.lease!;
+    if (result.changed) {
+      _emitRunClaimChanged(
+        lease,
+        reason: wantsTransfer && lease.ownerSessionId != session.id
+            ? 'requested'
+            : 'claimed',
+      );
+    }
+    _json(request.response, HttpStatus.ok, {
+      'claim': _runControlState(lease, session).toJson(),
+    });
+  }
+
+  /// Освобождает терминал или снимает собственный запрос.
+  Future<void> _releaseRunTerminal(
+    HttpRequest request,
+    String chatId,
+    String runId,
+  ) async {
+    final session = _requireRunSession(request);
+    _requireRunTerminalCapability(request);
+    _requireNotFollowing(session);
+    _requireRunTerminal(chatId, runId);
+    final body = await _body(request);
+    final expected = _optionalInt(body, 'expectedGeneration');
+    final handoff = body['handoffToRequester'] == true;
+    final result = _runControls.release(
+      runId: runId,
+      sessionId: session.id,
+      expectedGeneration: expected,
+      handoffToRequester: handoff,
+    );
+    _throwRunControlFailure(result);
+    final lease = result.lease!;
+    if (result.changed) {
+      // Причина объясняет окнам, что произошло. Свободный ресурс — это
+      // освобождение; занятый — либо передача ожидающему, либо, если передачу
+      // не просили, снятие собственного запроса. Передачу просит только
+      // владелец, а запрос снимает только ожидающий.
+      _emitRunClaimChanged(
+        lease,
+        reason: lease.ownerSessionId == null
+            ? 'released'
+            : handoff
+            ? 'handoff'
+            : 'request_cancelled',
+      );
+    }
+    _json(request.response, HttpStatus.ok, {
+      'claim': _runControlState(lease, session).toJson(),
+    });
+  }
+
+  /// Ввод в PTY. Сервер принимает его только от владельца lease.
+  Future<void> _runTerminalInput(
+    HttpRequest request,
+    String chatId,
+    String runId,
+  ) async {
+    final session = _requireRunSession(request);
+    _requireRunTerminalCapability(request);
+    _requireNotFollowing(session);
+    final terminal = _requireRunTerminal(chatId, runId);
+    final body = await _body(request);
+    final encoded = _string(body, 'data');
+    Uint8List? decoded;
+    try {
+      decoded = base64Decode(encoded);
+    } on FormatException {
+      decoded = null;
+    }
+    if (decoded == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_field',
+        'field "data" must be base64',
+      );
+    }
+    final bytes = decoded;
+    if (bytes.length > _maxTerminalInputBytes) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_field',
+        'terminal input is too large',
+      );
+    }
+    final result = _runControls.touch(
+      runId: runId,
+      sessionId: session.id,
+      expectedGeneration: _optionalInt(body, 'expectedGeneration'),
+    );
+    _throwRunControlFailure(result);
+    terminal.write(bytes);
+    _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Новый размер PTY. Тот же владелец, что и у ввода.
+  Future<void> _runTerminalResize(
+    HttpRequest request,
+    String chatId,
+    String runId,
+  ) async {
+    final session = _requireRunSession(request);
+    _requireRunTerminalCapability(request);
+    _requireNotFollowing(session);
+    final terminal = _requireRunTerminal(chatId, runId);
+    final body = await _body(request);
+    final columns = _optionalInt(body, 'columns')?.clamp(1, 1000);
+    final rows = _optionalInt(body, 'rows')?.clamp(1, 1000);
+    if (columns == null || rows == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'missing_field',
+        'expected integer fields "columns" and "rows"',
+      );
+    }
+    final result = _runControls.touch(
+      runId: runId,
+      sessionId: session.id,
+      expectedGeneration: _optionalInt(body, 'expectedGeneration'),
+    );
+    _throwRunControlFailure(result);
+    terminal.resize(columns, rows);
+    _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Поток вывода PTY. Читать может любой экран, ввод — только владелец.
+  Future<void> _runTerminalStream(
+    HttpRequest request,
+    String chatId,
+    String runId,
+  ) async {
+    final session = _requireRunSession(request);
+    _requireRunTerminalCapability(request);
+    final terminal = _requireRunTerminal(chatId, runId);
+    final response = request.response
+      ..bufferOutput = false
+      ..statusCode = HttpStatus.ok
+      ..headers.contentType = ContentType(
+        'text',
+        'event-stream',
+        charset: 'utf-8',
+      )
+      ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache')
+      ..headers.set(HttpHeaders.connectionHeader, 'keep-alive');
+    _clients.add(response);
+    _clientSessions.attach(session.id, response);
+    response.write(': connected\n\n');
+    await response.flush();
+
+    void writeTerminalEvent(String event, Map<String, Object?> data) {
+      try {
+        response.write(
+          'event: $event\n'
+          'data: ${jsonEncode({'runId': runId, ...data})}\n\n',
+        );
+      } on Object {
+        // Клиент уже закрыл поток; отмену сделает `response.done`.
+      }
+    }
+
+    StreamSubscription<Uint8List>? output;
+    Timer? heartbeat;
+    var pinging = false;
+    Future<void> ping() async {
+      if (pinging) return;
+      pinging = true;
+      try {
+        response.write(': ping\n\n');
+        await response.flush();
+        _clientSessions.keepAlive(session.id);
+      } on Object {
+        // Ответ закрыт: окончательную очистку сделает `response.done`.
+      } finally {
+        pinging = false;
+      }
+    }
+
+    /// Завершает поток одним `terminalClosed`.
+    ///
+    /// Ошибка и обычный конец приходят подряд (`cancelOnError` выключен),
+    /// поэтому событие пишется только один раз, а ответ закрывается сразу:
+    /// иначе клиент, ждавший ошибку, остался бы на пустом потоке с ping.
+    var finished = false;
+    Future<void> finish({int? exitCode, bool error = false}) async {
+      if (finished) return;
+      finished = true;
+      writeTerminalEvent(
+        'terminalClosed',
+        error ? {'error': true} : {'exitCode': exitCode},
+      );
+      try {
+        await response.close();
+      } on Object {
+        // Клиент уже закрыл соединение.
+      }
+    }
+
+    try {
+      output = terminal.attach().listen(
+        (bytes) =>
+            writeTerminalEvent('terminalOutput', {'data': base64Encode(bytes)}),
+        onError: (Object _) => unawaited(finish(error: true)),
+        onDone: () async {
+          int? exitCode;
+          try {
+            exitCode = await terminal.exitCode.timeout(
+              const Duration(seconds: 2),
+            );
+          } on Object {
+            // Код выхода не обязателен: поток уже закрыт.
+          }
+          await finish(exitCode: exitCode);
+        },
+      );
+      heartbeat = Timer.periodic(_eventHeartbeat, (_) => unawaited(ping()));
+      try {
+        await response.done;
+      } on Object {
+        // Клиент закрыл соединение.
+      }
+    } finally {
+      heartbeat?.cancel();
+      await output?.cancel();
+      _clients.remove(response);
+      _clientSessions.detach(session.id, response);
+    }
+  }
+
+  /// Сессия, без которой нельзя определить владельца терминала.
+  ClientSession _requireRunSession(HttpRequest request) {
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'session_required',
+        'run control requires a client session',
+      );
+    }
+    return session;
+  }
+
+  /// Устройство без терминала не получает и поток PTY.
+  void _requireRunTerminalCapability(HttpRequest request) {
+    final capabilities = _requestCapabilities(request);
+    if (capabilities != null && !capabilities.supportsTerminal) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'capability_not_supported',
+        'this device does not support terminals',
+      );
+    }
+  }
+
+  HostTerminal _requireRunTerminal(String chatId, String runId) {
+    final api = _terminalApi;
+    if (api == null) {
+      throw const AgentApiException(
+        HttpStatus.notImplemented,
+        'not_supported',
+        'run terminals are not available',
+      );
+    }
+    final terminal = api.terminalForRun(chatId, runId);
+    if (terminal == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'run_terminal_unavailable',
+        'the run has no live terminal',
+      );
+    }
+    return terminal;
+  }
+
+  void _throwRunControlFailure(RunControlResult result) {
+    final failure = result.failure;
+    if (failure == null) return;
+    throw switch (failure) {
+      RunControlFailure.stale => const AgentApiException(
+        HttpStatus.conflict,
+        'run_claim_conflict',
+        'the run control generation is stale',
+      ),
+      RunControlFailure.owned => const AgentApiException(
+        HttpStatus.conflict,
+        'run_claimed',
+        'the run is controlled by another screen',
+      ),
+      RunControlFailure.notOwner => const AgentApiException(
+        HttpStatus.conflict,
+        'run_not_owned',
+        'the run is not controlled by this screen',
+      ),
+    };
+  }
+
+  static int? _optionalInt(Map<String, dynamic> body, String key) {
+    final value = body[key];
+    if (value == null) return null;
+    if (value is! num || !value.isFinite) {
+      throw AgentApiException(
+        HttpStatus.badRequest,
+        'bad_field',
+        'expected integer field "$key"',
+      );
+    }
+    return value.toInt();
   }
 
   ChatSessionApi _session(String chatId) {
@@ -6807,10 +7359,21 @@ final class ApiServer {
 
     /// Собирает событие под это соединение и записывает его в поток.
     void writeEvent(Object event) {
+      // Lease терминала живёт в памяти и не попадает в журнал вместе с
+      // запуском. Добавляем его в момент отправки: к этому времени PTY уже
+      // открыт, а окно сразу получает кнопку управления.
+      var outgoing = event;
+      if (outgoing is AgentRunChanged) {
+        outgoing = _RunChanged(
+          outgoing.chatId,
+          outgoing.run,
+          _runControlStateForRun(outgoing.run),
+        );
+      }
       // Манифест читается на каждое событие: capabilities приходят в
       // рукопожатии и могут обновиться вместе с сессией, а поток живёт долго.
       final encoded = _event(
-        event,
+        outgoing,
         currentSessionFingerprint: currentSessionFingerprint,
         currentSessionId: sessionId,
         capabilities: _requestCapabilities(request),
@@ -7012,8 +7575,16 @@ final class ApiServer {
           )) {
             continue;
           }
+          var outgoing = event;
+          if (outgoing is AgentRunChanged) {
+            outgoing = _RunChanged(
+              outgoing.chatId,
+              outgoing.run,
+              _runControlStateForRun(outgoing.run),
+            );
+          }
           final encoded = _event(
-            event,
+            outgoing,
             currentSessionFingerprint: currentSessionFingerprint,
             currentSessionId: sessionId,
             capabilities: _requestCapabilities(request),
@@ -7192,6 +7763,10 @@ final class ApiServer {
       chatId: _eventChatId(event),
       heavy: _isHeavyChatEvent(event),
     );
+    if (event is AgentRunChanged && !event.run.isActive) {
+      // Терминала больше нет: не держим владельца и запросы до перезапуска.
+      _runControls.cleanupRun(event.run.id);
+    }
   }
 
   /// Склеивает журнал и карточки в один поток для SSE.
@@ -7796,7 +8371,7 @@ Map<String, Object?> _messageJson(ChatMessage message) => {
   'createdAt': message.createdAt.toUtc().toIso8601String(),
 };
 
-Map<String, Object?> _runJson(ToolRun run) => {
+Map<String, Object?> _runJson(ToolRun run, {Map<String, Object?>? claim}) => {
   'id': run.id,
   'chatId': run.chatId,
   'messageId': run.messageId,
@@ -7816,6 +8391,7 @@ Map<String, Object?> _runJson(ToolRun run) => {
   'finishedAt': run.finishedAt?.toUtc().toIso8601String(),
   'toolCallId': run.toolCallId,
   'pendingCard': run.pendingCard == null ? null : jsonDecode(run.pendingCard!),
+  'claim': ?claim,
 };
 
 Map<String, Object?> _turnSnapshotJson(TurnSnapshot snapshot) => {
@@ -7999,6 +8575,7 @@ String? _eventChatId(Object event) => switch (event) {
   _DraftChanged value => value.chatId,
   _AttentionDue value => value.chatId,
   _HandoffEvent value => value.chatId,
+  _RunClaimChanged value => value.chatId,
   _CompanionEvent value => value.chatId,
   _GuestHandoffEvent value => value.chatId,
   _ => null,
@@ -8052,6 +8629,22 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   );
 }
 
+/// Владеет ли этот экран терминалом запуска.
+///
+/// Сравнение через `==` с nullable fingerprint опасно: у соединения без сессии
+/// обе стороны `null`, и свободный терминал выглядел бы занятым этим экраном.
+/// Поэтому отсутствие сессии всегда даёт `false`.
+bool _ownedBySession(RunControlOwner? owner, String? fingerprint) =>
+    fingerprint != null && owner?.sessionFingerprint == fingerprint;
+
+/// Ждёт ли передачу именно этот экран.
+bool _requestedBySession(
+  List<RunControlRequester> requests,
+  String? fingerprint,
+) =>
+    fingerprint != null &&
+    requests.any((request) => request.sessionFingerprint == fingerprint);
+
 (String, Map<String, Object?>) _event(
   Object event, {
   String? currentSessionFingerprint,
@@ -8098,6 +8691,25 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
   AgentRunChanged value => (
     'runChanged',
     {'chatId': value.chatId, 'run': _runJson(value.run)},
+  ),
+  _RunChanged value => (
+    'runChanged',
+    {
+      'chatId': value.chatId,
+      'run': _runJson(
+        value.run,
+        claim: value.claim?.toJson(
+          ownedByCurrent: _ownedBySession(
+            value.claim?.owner,
+            currentSessionFingerprint,
+          ),
+          requestedByCurrent: _requestedBySession(
+            value.claim?.requests ?? const [],
+            currentSessionFingerprint,
+          ),
+        ),
+      ),
+    },
   ),
   AgentQueueChanged value => (
     'queueChanged',
@@ -8201,6 +8813,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSseReplay': true,
+      'supportsRunControl': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
       'trustRevision': value.trustRevision,
@@ -8274,6 +8887,24 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
                 value.data['fromSessionId'] == currentSessionFingerprint,
           }
         : value.data,
+  ),
+  _RunClaimChanged value => (
+    'runClaimChanged',
+    {
+      'chatId': value.chatId,
+      'runId': value.runId,
+      'reason': value.reason,
+      'claim': value.claim.toJson(
+        ownedByCurrent: _ownedBySession(
+          value.claim.owner,
+          currentSessionFingerprint,
+        ),
+        requestedByCurrent: _requestedBySession(
+          value.claim.requests,
+          currentSessionFingerprint,
+        ),
+      ),
+    },
   ),
   _ => ('unknown', {'type': event.runtimeType.toString()}),
 };
@@ -8434,6 +9065,40 @@ final class _HandoffEvent {
   final String chatId;
   final Map<String, Object?> data;
   final String? targetSessionId;
+}
+
+/// Запуск изменился, вместе с текущим lease терминала.
+///
+/// Событие собирается в момент отправки, а не в модели агента: lease живёт в
+/// сервере, и агент о нём не знает.
+final class _RunChanged {
+  const _RunChanged(this.chatId, this.run, this.claim);
+
+  final String chatId;
+  final ToolRun run;
+  final RunControlState? claim;
+}
+
+/// Терминал запуска сменил владельца, получил запрос или освободился.
+///
+/// [claim] собран без текущего соединения. При отправке сервер добавляет
+/// признаки «мой экран», потому что одно событие получают все окна.
+///
+/// Событие лёгкое и приходит всем экранам: запрос на подписку к тяжёлым
+/// событиям чата мог ещё не дойти, а экран с устаревшей подписью
+/// «Управление на …» показал бы ввод там, где сервер его уже отклоняет.
+final class _RunClaimChanged {
+  const _RunClaimChanged({
+    required this.chatId,
+    required this.runId,
+    required this.claim,
+    required this.reason,
+  });
+
+  final String chatId;
+  final String runId;
+  final RunControlState claim;
+  final String reason;
 }
 
 final class _DraftChanged {

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/host/host_terminal.dart';
 import 'package:xterm2/src/ui/render.dart';
 import 'package:xterm2/xterm.dart';
@@ -309,6 +310,78 @@ void _liveGroup() {
       tester.widget<TerminalView>(find.byType(TerminalView)).readOnly,
       isTrue,
     );
+  });
+
+  testWidgets('terminal control bar takes, requests and releases the lease', (
+    tester,
+  ) async {
+    final host = _FakeHostTerminal();
+    var took = 0;
+    var requested = 0;
+    var released = false;
+    final startedAt = DateTime.utc(2026, 11, 30, 12);
+
+    Future<void> pump(RunControlState control) async {
+      await tester.pumpWidget(
+        _TestHost(
+          CommandOutput(
+            text: '',
+            active: true,
+            terminal: host,
+            control: control,
+            maxHeight: 200,
+            onTakeControl: () => took++,
+            onRequestControl: () => requested++,
+            onReleaseControl: ({required handoffToRequester}) =>
+                released = handoffToRequester,
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    RunControlState claim({RunControlOwner? owner, bool owned = false}) =>
+        RunControlState(
+          runId: 'r1',
+          chatId: 'c1',
+          kind: RunControlKind.terminal,
+          generation: 1,
+          owner: owner,
+          ownedByCurrent: owned,
+        );
+
+    await pump(claim());
+    expect(find.text('Terminal control is free'), findsOneWidget);
+    expect(
+      tester.widget<TerminalView>(find.byType(TerminalView)).readOnly,
+      isTrue,
+    );
+    await tester.tap(find.byKey(const ValueKey('terminal-control-take')));
+    expect(took, 1);
+
+    await pump(
+      claim(
+        owner: RunControlOwner(
+          sessionFingerprint: 'abc',
+          deviceKey: 'mac-a',
+          clientId: 'client-a',
+          deviceName: 'Mac A',
+          acquiredAt: startedAt,
+        ),
+      ),
+    );
+    expect(find.text('Control: Mac A'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('terminal-control-request')));
+    expect(requested, 1);
+
+    await pump(claim(owned: true));
+    expect(find.text('Controlled from this screen'), findsOneWidget);
+    expect(
+      tester.widget<TerminalView>(find.byType(TerminalView)).readOnly,
+      isFalse,
+    );
+    await tester.tap(find.byKey(const ValueKey('terminal-control-release')));
+    expect(released, isFalse);
   });
 
   testWidgets('scrolled-up view keeps its line when the buffer drops lines', (

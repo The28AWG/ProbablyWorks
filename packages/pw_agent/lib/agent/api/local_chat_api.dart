@@ -9,6 +9,7 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
+import 'package:pw_agent/agent/api/run_terminal_api.dart';
 import 'package:pw_agent/agent/cleanup/chat_deletion_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
@@ -17,6 +18,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/search.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
@@ -33,6 +35,7 @@ import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/domain/chat_usage.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
+import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
 import 'package:pw_agent/providers/ai/model_runtime_service.dart';
@@ -55,7 +58,8 @@ class LocalChatApi
         ApprovalLookupApi,
         InteractionLookupApi,
         SideChatsApi,
-        HostHandoffApi {
+        HostHandoffApi,
+        RunTerminalApi {
   LocalChatApi(
     AgentHub hub, [
     this.runtime,
@@ -90,6 +94,15 @@ class LocalChatApi
 
   @override
   bool get supportsHostHandoff => _hostHandoffs != null;
+
+  /// Терминал запуска в этом же процессе: окно встроенного агента видит его
+  /// напрямую, а демон отдаёт через HTTP-поток.
+  @override
+  HostTerminal? terminalForRun(String chatId, String runId) {
+    final exec = _hub.registry.find(runId);
+    if (exec == null || exec.chatId != chatId) return null;
+    return exec.terminal;
+  }
 
   late final MentionSearchService _mentions;
   late final ChatDeletionService _deletion;
@@ -952,6 +965,47 @@ final class _LocalExec implements ExecStore {
   @override
   Future<void> stop(ActiveExec exec, {required bool force}) =>
       _registry.stop(exec, force: force);
+
+  /// Встроенному агенту отдельный lease не нужен: окно одно.
+  @override
+  bool get supportsRunControl => false;
+
+  @override
+  HostTerminal? terminal(
+    String chatId,
+    String runId, {
+    RunControlState? control,
+  }) {
+    final exec = _registry.find(runId);
+    if (exec == null || exec.chatId != chatId) return null;
+    return exec.terminal;
+  }
+
+  /// Встроенный агент — одно окно: lease ему не нужен, управление всегда
+  /// у текущего экрана. Удалённый сервер отдаёт реальный снимок.
+  @override
+  Future<RunControlState> claimControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool request = false,
+  }) async => _localControl(chatId, runId);
+
+  @override
+  Future<RunControlState> releaseControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool handoffToRequester = false,
+  }) async => _localControl(chatId, runId);
+
+  RunControlState _localControl(String chatId, String runId) => RunControlState(
+    runId: runId,
+    chatId: chatId,
+    kind: RunControlKind.terminal,
+    generation: 0,
+    ownedByCurrent: true,
+  );
 }
 
 final class _LocalInteractions implements InteractionsStore {

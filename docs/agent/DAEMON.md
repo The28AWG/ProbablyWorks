@@ -146,6 +146,12 @@ DELETE /api/v1/attention/{chatId}    убрать проблемное заве�
 GET    /api/v1/chats/{id}/messages
 POST   /api/v1/chats/{id}/messages   {"text": "...", "sendNow": false, "kind": "steer|queue", "clientMessageId": "..."}
 GET    /api/v1/chats/{id}/runs
+GET    /api/v1/chats/{id}/runs/{runId}/claim       текущий владелец терминала
+POST   /api/v1/chats/{id}/runs/{runId}/claim       {"kind": "terminal", "expectedGeneration": 0, "request": false}
+DELETE /api/v1/chats/{id}/runs/{runId}/claim       {"expectedGeneration": 1, "handoffToRequester": true}
+GET    /api/v1/chats/{id}/runs/{runId}/terminal    поток вывода PTY
+POST   /api/v1/chats/{id}/runs/{runId}/terminal/input  {"data": "base64", "expectedGeneration": 1}
+POST   /api/v1/chats/{id}/runs/{runId}/terminal/resize {"columns": 100, "rows": 30, "expectedGeneration": 1}
 GET    /api/v1/chats/{id}/events     Server-Sent Events по чату
 
 `clientMessageId` необязателен и уникален в пределах чата. Повтор запроса с
@@ -163,6 +169,23 @@ GET    /api/v1/chats/{id}/events     Server-Sent Events по чату
 пауза без хода безопасны. `PUT /chats/{id}/turn` продолжает и паузу, и лимит
 шагов без нового сообщения. `GET /chats/{id}/session` отдаёт `paused` и
 `pauseRequested`, а `turnSnapshot` — те же поля.
+
+Терминал запуска — общий ресурс со своим lease. `GET .../claim` и поле `claim`
+в `GET /chats/{id}/runs` отдают `runId`, `kind`, `generation`, владельца,
+список ожидающих, признаки `ownedByCurrent`/`requestedByCurrent` и `terminal`
+(есть ли живой PTY). Свободный
+терминал забирает `POST .../claim` с `expectedGeneration`; занятый возвращает
+`409 run_claimed`. Тот же запрос с `request: true` добавляет экран в очередь
+ожидающих и не отбирает ввод. `DELETE .../claim` с `handoffToRequester: true`
+передаёт управление первому ожидающему, без поля — освобождает ресурс;
+устаревшее поколение получает `409 run_claim_conflict`. Ввод и размер
+принимаются только от владельца и продлевают lease; чужой экран получает
+`409 run_not_owned`. Поток `GET .../terminal` может читать любой экран с
+манифестом `terminal`: он присылает `terminalOutput` с base64-чанками и ровно
+один `terminalClosed` — с кодом выхода или с `error: true`, если канал
+оборвался, — после чего поток закрывается. Чтение не открывает ввод. Lease
+живёт две минуты без продления и освобождается при закрытии сессии или
+завершении запуска.
 
 PUT    /api/v1/approvals/{id}/decision         {"action": "allowOnce|allowTurn|allowChat|deny"}
 PUT    /api/v1/approvals/{id}/draft            {"text": "...", "expectedRevision": 1}
@@ -280,10 +303,11 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
 `supportsFollow` и
-`supportsSideChats`, `supportsHostHandoff`, `supportsSseReplay`: клиент
-показывает передачу чата, перенос рабочей области, режим слежения, боковые
-ветки, перенос на другой `Host` или продолжение SSE с пропущенных событий,
-только если сервер их подтвердил. Дальше клиент передаёт
+`supportsSideChats`, `supportsHostHandoff`, `supportsSseReplay`,
+`supportsRunControl`: клиент показывает передачу чата, перенос рабочей
+области, режим слежения, боковые ветки, перенос на другой `Host`, продолжение
+SSE с пропущенных событий или живой терминал запуска с lease, только если
+сервер их подтвердил. Дальше клиент передаёт
 `X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
@@ -734,7 +758,8 @@ snooze_in_past`, неизвестный чат — `404 chat_not_found`. По н
 not_supported`.
 
 SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, `textDelta`,
-`reasoningDelta`, `turnSnapshot`, `runChanged`, `queueChanged`, `failure`,
+`reasoningDelta`, `turnSnapshot`, `runChanged`, `runClaimChanged`,
+`queueChanged`, `failure`,
 `trustNeeded`, `usage`, `stateChanged`, `chatChanged`, `chatDeleted`,
 `chatReadChanged`, `stateAreaChanged`, `draftChanged`, `approval`,
 `approvalResolved`, `approvalDraftChanged`, `question`,
@@ -836,6 +861,12 @@ SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, 
 `queueChanged` несёт полную очередь и
 `queueRevision` только подписчикам этого чата; `turnSnapshot` позволяет догнать
 уже начатый ответ и несёт `paused`/`pauseRequested`.
+`runClaimChanged` несёт `chatId`, `runId`, `reason` (`claimed`, `requested`,
+`released`, `handoff`, `expired`, `session_gone` или `request_cancelled`) и
+`claim` в той же форме, что и снимок. `ownedByCurrent` и `requestedByCurrent`
+вычисляются для каждого соединения: событие одно на все окна. Lease истекает
+через две минуты без ввода/изменения размера/повторного claim, поэтому
+закрытый экран не блокирует терминал навсегда.
 У каждого элемента очереди есть устойчивый `id` и `kind` (`steer` или `queue`). Изменение принимает этот
 `id` и `expectedRevision`; если снимок уже устарел или элемент исчез, сервер
 возвращает `409 queue_conflict` и ничего не меняет. Клиент перечитывает

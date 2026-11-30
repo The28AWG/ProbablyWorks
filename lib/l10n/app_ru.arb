@@ -2621,6 +2621,56 @@
       }
     }
   },
+  "terminalControlFree": "Управление терминалом свободно",
+  "@terminalControlFree": {
+    "description": "Строка управления терминалом, когда владельца нет."
+  },
+  "terminalControlTake": "Взять управление",
+  "@terminalControlTake": {
+    "description": "Кнопка, которая забирает свободный терминал."
+  },
+  "terminalControlOwnedHere": "Управление с этого экрана",
+  "@terminalControlOwnedHere": {
+    "description": "Строка управления терминалом, когда им владеет текущий экран."
+  },
+  "terminalControlOwnedBy": "Управление: {device}",
+  "@terminalControlOwnedBy": {
+    "description": "Строка управления терминалом, когда им владеет другое устройство.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "terminalControlAnotherDevice": "другое устройство",
+  "@terminalControlAnotherDevice": {
+    "description": "Запасное имя устройства в строке управления терминалом."
+  },
+  "terminalControlRequest": "Запросить управление",
+  "@terminalControlRequest": {
+    "description": "Кнопка, которая просит владельца передать управление терминалом."
+  },
+  "terminalControlRequested": "Запрос отправлен",
+  "@terminalControlRequested": {
+    "description": "Строка управления терминалом после отправки запроса."
+  },
+  "terminalControlRequestedBy": "{device} просит управление",
+  "@terminalControlRequestedBy": {
+    "description": "Строка владельцу, когда другой экран просит управление терминалом.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "terminalControlHandoff": "Передать управление",
+  "@terminalControlHandoff": {
+    "description": "Кнопка, которая передаёт управление ожидающему экрану."
+  },
+  "terminalControlRelease": "Отпустить управление",
+  "@terminalControlRelease": {
+    "description": "Кнопка, которая освобождает терминал."
+  },
   "chatModelSwitched": "Модель сменена: {name}",
   "@chatModelSwitched": {
     "description": "Snackbar after the user changes the model in the middle of a chat.",

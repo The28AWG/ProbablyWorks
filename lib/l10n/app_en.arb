@@ -2621,6 +2621,56 @@
       }
     }
   },
+  "terminalControlFree": "Terminal control is free",
+  "@terminalControlFree": {
+    "description": "Terminal control bar when no screen owns the terminal."
+  },
+  "terminalControlTake": "Take control",
+  "@terminalControlTake": {
+    "description": "Terminal control bar button that claims an unowned terminal."
+  },
+  "terminalControlOwnedHere": "Controlled from this screen",
+  "@terminalControlOwnedHere": {
+    "description": "Terminal control bar when the current screen owns the terminal."
+  },
+  "terminalControlOwnedBy": "Control: {device}",
+  "@terminalControlOwnedBy": {
+    "description": "Terminal control bar when another device owns the terminal.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "terminalControlAnotherDevice": "another device",
+  "@terminalControlAnotherDevice": {
+    "description": "Fallback device name in the terminal control bar."
+  },
+  "terminalControlRequest": "Request control",
+  "@terminalControlRequest": {
+    "description": "Terminal control bar button that asks the owner to hand over control."
+  },
+  "terminalControlRequested": "Control requested",
+  "@terminalControlRequested": {
+    "description": "Terminal control bar after this screen requested control."
+  },
+  "terminalControlRequestedBy": "{device} requests control",
+  "@terminalControlRequestedBy": {
+    "description": "Terminal control bar shown to the owner when another screen asks for control.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "terminalControlHandoff": "Hand over",
+  "@terminalControlHandoff": {
+    "description": "Terminal control bar button that transfers control to the waiting screen."
+  },
+  "terminalControlRelease": "Release control",
+  "@terminalControlRelease": {
+    "description": "Terminal control bar button that gives the terminal back."
+  },
   "chatModelSwitched": "Model switched to {name}",
   "@chatModelSwitched": {
     "description": "Snackbar after the user changes the model in the middle of a chat.",

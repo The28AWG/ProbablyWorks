@@ -328,6 +328,33 @@ final class ChatRunStopRequested extends ChatEvent {
   List<Object?> get props => [runId];
 }
 
+/// Взять управление терминалом запуска или запросить его у владельца.
+final class ChatRunControlTakeRequested extends ChatEvent {
+  const ChatRunControlTakeRequested(this.runId, {this.request = false});
+
+  final String runId;
+
+  /// true — ресурс занят, экран просит передачу, а не забирает lease.
+  final bool request;
+
+  @override
+  List<Object?> get props => [runId, request];
+}
+
+/// Освободить управление терминалом или передать его ожидающему экрану.
+final class ChatRunControlReleaseRequested extends ChatEvent {
+  const ChatRunControlReleaseRequested(
+    this.runId, {
+    this.handoffToRequester = false,
+  });
+
+  final String runId;
+  final bool handoffToRequester;
+
+  @override
+  List<Object?> get props => [runId, handoffToRequester];
+}
+
 final class ChatEditFileChangesAnswered extends ChatEvent {
   const ChatEditFileChangesAnswered(this.requestId, this.choice);
 

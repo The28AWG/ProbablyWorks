@@ -295,6 +295,12 @@ ANSI-последовательности и возврат каретки. Кн
 - **Текстовый** (`terminal` не передан, завершённый или сохранённый запуск): вывод воспроизводится из `text`.
   Высота растёт по содержимому от одной строки до `maxHeight`.
 
+Для живого терминала можно передать `control` и обработчики `onTakeControl`,
+`onRequestControl`, `onReleaseControl`. Тогда над кодом выхода появляется строка
+«Управление на …» / «Взять управление» / «Запросить управление». Пока lease
+принадлежит другому экрану, терминал остаётся read-only; сам ввод всё равно
+проверяет сервер.
+
 `exitCode` выводит код выхода под выводом, когда команда завершилась.
 
 ```dart
@@ -302,7 +308,11 @@ CommandOutput(
   text: output,
   exitCode: run.exitCode,
   active: active,
-  terminal: active ? terminalFor(run.id) : null,
+  terminal: binding?.terminal,
+  control: binding?.control,
+  onTakeControl: binding?.onTakeControl,
+  onRequestControl: binding?.onRequestControl,
+  onReleaseControl: binding?.onReleaseControl,
   maxHeight: active ? 320 : 220,
 )
 ```

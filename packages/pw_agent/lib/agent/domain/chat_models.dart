@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
 
@@ -621,6 +622,7 @@ class ToolRun {
     this.finishedAt,
     this.toolCallId,
     this.pendingCard,
+    this.control,
   });
 
   final String id;
@@ -653,6 +655,13 @@ class ToolRun {
   /// JSON карточки подтверждения, пока пользователь не ответил. После ответа очищается.
   final String? pendingCard;
 
+  /// Текущий lease терминала запуска.
+  ///
+  /// Не хранится в БД: это ephemeral-состояние живого процесса. `null` у
+  /// локального встроенного запуска означает «терминал доступен этому окну»;
+  /// удалённый сервер присылает снимок даже для свободного ресурса.
+  final RunControlState? control;
+
   bool get isActive =>
       status == ToolRunStatus.running ||
       status == ToolRunStatus.backgroundRunning ||
@@ -682,6 +691,8 @@ class ToolRun {
     String? toolCallId,
     String? pendingCard,
     bool clearPendingCard = false,
+    RunControlState? control,
+    bool clearControl = false,
   }) => ToolRun(
     id: id ?? this.id,
     chatId: chatId ?? this.chatId,
@@ -703,5 +714,6 @@ class ToolRun {
     finishedAt: finishedAt ?? this.finishedAt,
     toolCallId: toolCallId ?? this.toolCallId,
     pendingCard: clearPendingCard ? null : (pendingCard ?? this.pendingCard),
+    control: clearControl ? null : (control ?? this.control),
   );
 }

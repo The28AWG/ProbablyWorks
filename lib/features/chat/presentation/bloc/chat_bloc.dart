@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
+import 'package:probably_works/app/ui/run_terminal_binding.dart';
 import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/outbox/pending_action.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
@@ -21,6 +22,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/project.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
@@ -35,7 +37,6 @@ import 'package:pw_agent/core/domain/chat_usage.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
-import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
@@ -132,6 +133,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatWorkspaceChanged>(_onWorkspaceChanged);
     on<ChatWorkspaceTrusted>(_onTrusted);
     on<ChatRunStopRequested>(_onRunStop);
+    on<ChatRunControlTakeRequested>(_onRunControlTake);
+    on<ChatRunControlReleaseRequested>(_onRunControlRelease);
     on<ChatEditFileChangesAnswered>(_onEditFileChanges);
     on<ChatQueueSendNow>(_onQueueSendNow);
     on<ChatQueueRemoved>(_onQueueRemoved);
@@ -354,9 +357,45 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   /// чтобы прогресс не перестраивал ленту.
   ModelRuntimeSource get modelRuntime => _runtimeOverride ?? _hub.models;
 
-  /// Терминал, в котором сейчас выполняется запуск; `null`, если он не выполняется в PTY или уже завершён.
-  HostTerminal? terminalFor(String runId) =>
-      _hub.registry.find(runId)?.terminal;
+  /// Живой терминал запуска вместе с lease для этого экрана.
+  ///
+  /// `null` — запуск не в PTY, уже завершён или экран не должен показывать
+  /// терминал. Локальный встроенный запуск не несёт lease: управление у
+  /// текущего окна.
+  RunTerminalBinding? terminalFor(String runId) {
+    final chatId = state.chatId;
+    if (chatId == null) return null;
+    final run = state.runs.where((item) => item.id == runId).firstOrNull;
+    final control = run?.control;
+    final terminal = _hub.registry.terminal(chatId, runId, control: control);
+    if (terminal == null || (control != null && !control.terminal)) return null;
+    // Следящий экран только наблюдает: сервер отклонит claim и release с
+    // `follow_mode_read_only`, поэтому кнопки не показываем. Строка lease при
+    // этом остаётся и объясняет, на каком устройстве управление.
+    final mayControl = !state.following;
+    return RunTerminalBinding(
+      terminal: terminal,
+      control: control,
+      onTakeControl: mayControl && control != null && control.isFree
+          ? () => add(ChatRunControlTakeRequested(runId))
+          : null,
+      onRequestControl:
+          mayControl &&
+              control != null &&
+              !control.isFree &&
+              !control.ownedByCurrent
+          ? () => add(ChatRunControlTakeRequested(runId, request: true))
+          : null,
+      onReleaseControl: mayControl && control != null && control.ownedByCurrent
+          ? ({required handoffToRequester}) => add(
+              ChatRunControlReleaseRequested(
+                runId,
+                handoffToRequester: handoffToRequester,
+              ),
+            )
+          : null,
+    );
+  }
 
   /// Состояние на время смены чата. Композер (чат для настроек, модель, папка, хосты, черновик) и каталог
   /// остаются от прежнего чата, пока не придут данные нового: без пустого кадра и мелькания. Лента,
@@ -2596,6 +2635,77 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _hub.registry.stop(exec, force: false);
   }
 
+  /// Забирает управление терминалом или просит его у владельца.
+  ///
+  /// Ошибку не глотаем в состоянии: событие `runClaimChanged` уже принесёт
+  /// актуальный снимок, а ответ сервера нужен для мгновенной реакции. Если
+  /// запрос отклонён, интерфейс останется на прежнем состоянии.
+  Future<void> _onRunControlTake(
+    ChatRunControlTakeRequested event,
+    Emitter<ChatState> emit,
+  ) async {
+    final chatId = state.chatId;
+    if (chatId == null) return;
+    final run = state.runs.where((item) => item.id == event.runId).firstOrNull;
+    final expected = run?.control?.generation;
+    try {
+      final claim = await _hub.registry.claimControl(
+        chatId,
+        event.runId,
+        expectedGeneration: expected,
+        request: event.request,
+      );
+      _applyRunControl(chatId, claim, emit);
+    } on AgentApiException catch (error) {
+      if (error.status == 409) return;
+      rethrow;
+    }
+  }
+
+  /// Освобождает управление или передаёт его ожидающему экрану.
+  Future<void> _onRunControlRelease(
+    ChatRunControlReleaseRequested event,
+    Emitter<ChatState> emit,
+  ) async {
+    final chatId = state.chatId;
+    if (chatId == null) return;
+    final run = state.runs.where((item) => item.id == event.runId).firstOrNull;
+    final expected = run?.control?.generation;
+    try {
+      final claim = await _hub.registry.releaseControl(
+        chatId,
+        event.runId,
+        expectedGeneration: expected,
+        handoffToRequester: event.handoffToRequester,
+      );
+      _applyRunControl(chatId, claim, emit);
+    } on AgentApiException catch (error) {
+      if (error.status == 409) return;
+      rethrow;
+    }
+  }
+
+  /// Заменяет lease одного запуска, не перечитывая журнал шагов.
+  ///
+  /// Ответ приходит асинхронно: пользователь мог за это время уйти с чата или
+  /// закрыть экран. Тогда lease относится к прежнему состоянию, и выпускать
+  /// его незачем: блок закрывается или уже показывает другой чат.
+  void _applyRunControl(
+    String chatId,
+    RunControlState claim,
+    Emitter<ChatState> emit,
+  ) {
+    if (isClosed || state.chatId != chatId) return;
+    emit(
+      state.copyWith(
+        runs: [
+          for (final run in state.runs)
+            run.id == claim.runId ? run.copyWith(control: claim) : run,
+        ],
+      ),
+    );
+  }
+
   Future<void> _onSessionEvent(
     _SessionEvent wrapper,
     Emitter<ChatState> emit,
@@ -2684,10 +2794,30 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
           ),
         );
       case AgentRunChanged(:final run):
+        // `runChanged` не несёт lease: он живёт в памяти. Активный запуск
+        // сохраняет уже известное управление, завершившийся — теряет его
+        // вместе с терминалом.
+        final existing = state.runs
+            .where((item) => item.id == run.id)
+            .firstOrNull
+            ?.control;
+        final active = run.isActive;
+        final nextRun = run.control == null && existing != null && active
+            ? run.copyWith(control: existing)
+            : run.copyWith(clearControl: !active);
         emit(
           state.copyWith(
-            runs: withRun(state.runs, run),
-            live: liveWithRuns(state.live, state.runs, run),
+            runs: withRun(state.runs, nextRun),
+            live: liveWithRuns(state.live, state.runs, nextRun),
+          ),
+        );
+      case AgentRunClaimChanged(:final runId, :final claim):
+        emit(
+          state.copyWith(
+            runs: [
+              for (final run in state.runs)
+                run.id == runId ? run.copyWith(control: claim) : run,
+            ],
           ),
         );
       case AgentTurnChangesetChanged():

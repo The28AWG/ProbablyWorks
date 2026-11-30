@@ -2,6 +2,7 @@ import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
 import 'package:pw_agent/agent/exec/active_exec_registry.dart';
@@ -12,6 +13,7 @@ import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/domain/chat_usage.dart';
 import 'package:pw_agent/core/domain/host.dart';
+import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
@@ -229,6 +231,40 @@ abstract interface class HostStore {
 abstract interface class ExecStore {
   ActiveExec? find(String runId);
   Future<void> stop(ActiveExec exec, {required bool force});
+
+  /// Поддерживает ли сервер lease терминала.
+  ///
+  /// Локальный встроенный агент — одно окно, ему lease не нужен. Удалённый
+  /// сервер объявляет поддержку в рукопожатии; старый сервер её не присылает,
+  /// и терминал остаётся недоступен, как раньше.
+  bool get supportsRunControl;
+
+  /// Живой терминал запуска для этого экрана.
+  ///
+  /// Локальный адаптер отдаёт тот же объект PTY; удалённый — ленивую обёртку
+  /// над HTTP-потоком. [control] передаёт текущее поколение lease, чтобы ввод
+  /// не отправлялся с устаревшим `expectedGeneration`.
+  HostTerminal? terminal(
+    String chatId,
+    String runId, {
+    RunControlState? control,
+  });
+
+  /// Забирает управление ресурсом или просит его у текущего владельца.
+  Future<RunControlState> claimControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool request = false,
+  });
+
+  /// Освобождает управление или снимает собственный запрос.
+  Future<RunControlState> releaseControl(
+    String chatId,
+    String runId, {
+    int? expectedGeneration,
+    bool handoffToRequester = false,
+  });
 }
 
 abstract interface class InteractionsStore {

@@ -1,10 +1,10 @@
+import 'package:probably_works/app/ui/run_terminal_binding.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/data/chat_repository.dart';
-import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
 
 /// Блок чата, который сразу показывает заготовленное состояние. Агент и БД не нужны:
@@ -33,7 +33,7 @@ class SeededChatBloc extends ChatBloc {
 
   /// Без агента терминалов нет: активные шаги показывают текстовый вывод.
   @override
-  HostTerminal? terminalFor(String runId) => null;
+  RunTerminalBinding? terminalFor(String runId) => null;
 }
 
 class _UnusedHub implements ChatApi {

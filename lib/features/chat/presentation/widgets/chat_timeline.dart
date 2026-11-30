@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:probably_works/app/ui/run_terminal_binding.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/features/chat/presentation/widgets/anchored_sliver_list.dart';
@@ -16,7 +17,6 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/tools/tool_catalog.dart';
 import 'package:pw_agent/core/domain/host.dart';
-import 'package:pw_agent/host/host_terminal.dart';
 
 /// Лента чата: сообщения, журнал шагов и текст, который сейчас печатается.
 ///
@@ -70,7 +70,7 @@ class ChatTimeline extends StatefulWidget {
   final ValueChanged<int?>? onAnchorChanged;
 
   /// Терминал активного запуска по его id; `null`, если запуск не выполняется в PTY.
-  final HostTerminal? Function(String runId)? terminalFor;
+  final RunTerminalBinding? Function(String runId)? terminalFor;
 
   /// Сообщение пользователя, пузырь которого заменён композером правки.
   final String? editingMessageId;

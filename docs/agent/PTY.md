@@ -147,6 +147,18 @@ workspace и не должен предлагать обновление `flutte
 - `tool/ci/check_bundle.dart` — проверяет `libflutter_pty2` в демоне и
   framework `flutter_pty2` в iOS-приложении.
 
+## Удалённый PTY и control lease
+
+Локальное окно встроенного агента пишет в PTY напрямую. Демон отдаёт тот же
+поток через `GET /chats/{id}/runs/{runId}/terminal`: клиент получает
+`terminalOutput` с base64-чанками и отправляет ввод отдельным запросом.
+Чтобы два окна не печатали в один процесс одновременно, сервер хранит lease
+на запуск. Свободный терминал забирает первый экран, остальные видят
+read-only и могут попросить передачу. Ввод и размер проверяют владельца и
+`expectedGeneration`, а lease без продления истекает через две минуты.
+Подробности протокола — в [DAEMON.md](DAEMON.md), пользовательская модель — в
+[MULTI_VIEW.md](MULTI_VIEW.md#управление-терминалом-control-lease).
+
 ## Как обновлять
 
 1. Проверить upstream: https://pub.dev/packages/flutter_pty2 и

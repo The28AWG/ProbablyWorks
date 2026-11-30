@@ -19,7 +19,7 @@ class _StepRow extends StatefulWidget {
 
   final ToolRun run;
   final String? live;
-  final HostTerminal? terminal;
+  final RunTerminalBinding? terminal;
   final bool inGroup;
 
   /// Вывод раскрыт, пока пользователь сам не переключил строку.
@@ -365,7 +365,7 @@ class _StepOutput extends StatelessWidget {
   final bool callFailed;
   final ToolRun run;
   final bool active;
-  final HostTerminal? terminal;
+  final RunTerminalBinding? terminal;
   final CommandOutputController controller;
   final double viewport;
   final double collapsedHeight;
@@ -395,7 +395,11 @@ class _StepOutput extends StatelessWidget {
             command: run.command,
             exitCode: run.exitCode,
             active: active,
-            terminal: terminal,
+            terminal: terminal?.terminal,
+            control: terminal?.control,
+            onTakeControl: terminal?.onTakeControl,
+            onRequestControl: terminal?.onRequestControl,
+            onReleaseControl: terminal?.onReleaseControl,
             maxHeight: limit,
           ),
         if (file != null && note.isNotEmpty) ...[

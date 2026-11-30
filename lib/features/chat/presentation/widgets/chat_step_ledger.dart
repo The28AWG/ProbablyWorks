@@ -4,6 +4,7 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/router/app_router.gr.dart';
+import 'package:probably_works/app/ui/run_terminal_binding.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
 import 'package:probably_works/features/chat/presentation/file_change.dart';
@@ -16,7 +17,6 @@ import 'package:pw_agent/agent/tools/tool_catalog.dart';
 import 'package:pw_agent/core/util/ansi_text.dart';
 import 'package:pw_agent/core/util/char_substring.dart';
 import 'package:pw_agent/core/util/workspace_path.dart';
-import 'package:pw_agent/host/host_terminal.dart';
 import 'package:pw_agent/host/read_file_output.dart';
 
 part 'chat_step_ledger_thought.dart';
@@ -75,7 +75,7 @@ class ChatStepLedger extends StatefulWidget {
   final Map<String, String> live;
 
   /// Терминал активного запуска по его id; `null`, если запуск не выполняется в PTY.
-  final HostTerminal? Function(String runId)? terminalFor;
+  final RunTerminalBinding? Function(String runId)? terminalFor;
 
   /// Рассуждения и вывод команд раскрыты сразу. Журнал при этом тоже открыт.
   final bool expandThoughts;
@@ -278,7 +278,7 @@ class _LedgerStepRow extends StatelessWidget {
 
   final LedgerStep step;
   final Map<String, String> live;
-  final HostTerminal? Function(String runId)? terminalFor;
+  final RunTerminalBinding? Function(String runId)? terminalFor;
   final bool expandThoughts;
   final bool expandTools;
   final bool inGroup;

@@ -1,6 +1,7 @@
 import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/turn/turn_changeset.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
@@ -98,6 +99,28 @@ final class AgentRunChanged extends AgentEvent {
   const AgentRunChanged(super.chatId, this.run);
 
   final ToolRun run;
+}
+
+/// Терминал запуска сменил владельца или получил запрос на передачу.
+///
+/// Событие отдельное от [AgentRunChanged]: lease живёт в памяти и меняется
+/// без записи запуска в БД. Окна обновляют подпись «Управление на …» и
+/// доступность ввода, не перечитывая весь журнал шагов.
+final class AgentRunClaimChanged extends AgentEvent {
+  const AgentRunClaimChanged(
+    super.chatId, {
+    required this.runId,
+    required this.claim,
+    required this.reason,
+  });
+
+  final String runId;
+  final RunControlState claim;
+
+  /// `claimed`, `requested`, `released`, `handoff`, `expired` или
+  /// `session_gone`. Нужен для объяснения в интерфейсе; состояние уже
+  /// содержит всё остальное.
+  final String reason;
 }
 
 /// Снимок изменений файлов хода (manifest на диске обновился).
