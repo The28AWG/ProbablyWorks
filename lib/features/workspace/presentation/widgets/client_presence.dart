@@ -1237,7 +1237,13 @@ class _SessionRow extends StatelessWidget {
               ),
               PopupMenuItem(
                 value: _HandoffChoice.mirror,
-                child: Text(l10n.chatPresenceHandoffMirror),
+                child: Text(
+                  // Новый экран умеет остаться наблюдателем; старый только
+                  // откроет чат. Один и тот же mirror-запрос, разная подпись.
+                  session.capabilities.supportsFollow
+                      ? l10n.chatPresenceHandoffFollow
+                      : l10n.chatPresenceHandoffMirror,
+                ),
               ),
               if (workspaceHandoffSupported &&
                   session.capabilities.supportsWorkspace)

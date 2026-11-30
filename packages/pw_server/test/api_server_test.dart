@@ -3817,6 +3817,7 @@ void main() {
         'readState': false,
         'handoff': false,
         'workspace': false,
+        'follow': false,
         'maxPayload': 4096,
       });
       expect(
@@ -5157,6 +5158,193 @@ void main() {
       );
       expect(denied, HttpStatus.noContent);
       expect(backend.decisions.last, ApprovalAction.deny);
+    });
+
+    test('mirror handoff follows read-only and can be stopped', () async {
+      // Источник публикует позицию ленты: следящий экран получит её в снимке.
+      await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/client/session',
+        token: _token,
+        session: sessionId,
+        body: {
+          'focused': true,
+          'activeChatId': 'c1',
+          'lastVisibleSeq': 7,
+          'presenceRevision': 1,
+        },
+      );
+
+      final (targetStatus, targetBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: {
+          ...clientHeaders,
+          'x-client-id': 'follow-tablet',
+          'x-client-platform': 'android',
+        },
+        body: {
+          'protocol': 1,
+          'capabilities': const DeviceCapabilities(
+            handoff: true,
+            follow: true,
+          ).toJson(),
+        },
+      );
+      expect(targetStatus, HttpStatus.ok);
+      final targetSession =
+          (jsonDecode(targetBody) as Map)['sessionId'] as String;
+      final targetFingerprint = ApiAccessLog.fingerprint(targetSession);
+
+      final (requestStatus, requestBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'targetSession': targetFingerprint,
+          'mode': 'mirror',
+        },
+      );
+      expect(requestStatus, HttpStatus.accepted);
+      final handoffId = (jsonDecode(requestBody) as Map)['handoffId'];
+
+      final (acceptedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handoff/$handoffId/accept',
+        token: _token,
+        session: targetSession,
+      );
+      expect(acceptedStatus, HttpStatus.ok);
+
+      final (_, listBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/sessions',
+        token: _token,
+        session: targetSession,
+      );
+      final sessions = ((jsonDecode(listBody) as Map)['sessions'] as List)
+          .cast<Map>();
+      final target = sessions.firstWhere((item) => item['current'] == true);
+      final source = sessions.firstWhere(
+        (item) => item['id'] == ApiAccessLog.fingerprint(sessionId),
+      );
+      expect(target['followSession'], ApiAccessLog.fingerprint(sessionId));
+      expect(source['lastVisibleSeq'], 7);
+      // Наблюдатель сразу получает позицию и чат источника: цепочка экранов не
+      // ждёт отдельного heartbeat, а следующий наблюдатель видит то же место.
+      expect(target['lastVisibleSeq'], 7);
+      expect(target['activeChatId'], 'c1');
+
+      // Наблюдатель не пишет: сервер отклоняет изменение, даже когда чат
+      // никому не передан.
+      final (blockedStatus, blockedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: targetSession,
+        body: {'text': 'from the follower'},
+      );
+      expect(blockedStatus, HttpStatus.conflict);
+      expect(
+        (jsonDecode(blockedBody) as Map)['error']['code'],
+        'follow_mode_read_only',
+      );
+
+      // Создание чата — тоже запись, хотя у нового чата ещё нет id для
+      // проверки владельца. Наблюдатель не должен заводить второй чат.
+      final (createBlocked, createBlockedBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats',
+        token: _token,
+        session: targetSession,
+        body: {'hostId': 'local'},
+      );
+      expect(createBlocked, HttpStatus.conflict);
+      expect(
+        (jsonDecode(createBlockedBody) as Map)['error']['code'],
+        'follow_mode_read_only',
+      );
+
+      // Курсор прочтения общий на чат: наблюдатель не должен гасить
+      // непрочитанное у источника.
+      final (readBlocked, readBlockedBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/chats/c1/read',
+        token: _token,
+        session: targetSession,
+        body: {'seq': 7},
+      );
+      expect(readBlocked, HttpStatus.conflict);
+      expect(
+        (jsonDecode(readBlockedBody) as Map)['error']['code'],
+        'follow_mode_read_only',
+      );
+
+      // Источник по-прежнему владеет чатом и может писать.
+      final (sourceStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: sessionId,
+        body: {'text': 'from the source'},
+      );
+      expect(sourceStatus, HttpStatus.accepted);
+
+      final (stopStatus, _) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/follow',
+        token: _token,
+        session: targetSession,
+      );
+      expect(stopStatus, HttpStatus.noContent);
+
+      final (_, stoppedBody) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/sessions',
+        token: _token,
+        session: targetSession,
+      );
+      final stopped = ((jsonDecode(stoppedBody) as Map)['sessions'] as List)
+          .cast<Map>()
+          .firstWhere((item) => item['current'] == true);
+      expect(stopped['followSession'], isNull);
+
+      // После выключения слежения экран снова может писать.
+      final (allowedStatus, _) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/chats/c1/messages',
+        token: _token,
+        session: targetSession,
+        body: {'text': 'after follow'},
+      );
+      expect(allowedStatus, HttpStatus.accepted);
     });
 
     test('workspace handoff moves every open chat', () async {

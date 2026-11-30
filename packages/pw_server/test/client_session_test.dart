@@ -177,6 +177,105 @@ void main() {
     expect(sessions, hasLength(2));
   });
 
+  test('follow mode resolves a fingerprint and publishes the anchor', () {
+    final source = registry.handshake(info: info);
+    final follower = registry.handshake(info: otherInfo);
+    final followTarget = ApiAccessLog.fingerprint(source.id);
+
+    expect(
+      registry
+          .updatePresence(
+            follower.id,
+            followSession: followTarget,
+            followSessionSpecified: true,
+            lastVisibleSeq: 42,
+            lastVisibleSeqSpecified: true,
+          )
+          ?.followSessionId,
+      source.id,
+    );
+    expect(registry.byId(follower.id)?.isFollowing, isTrue);
+    expect(registry.byId(follower.id)?.lastVisibleSeq, 42);
+
+    expect(registry.stopFollowing(follower.id), isTrue);
+    expect(registry.byId(follower.id)?.isFollowing, isFalse);
+    // Повторное выключение идемпотентно.
+    expect(registry.stopFollowing(follower.id), isFalse);
+  });
+
+  test('starting follow copies the source position and chat', () {
+    final source = registry.handshake(info: info);
+    final follower = registry.handshake(info: otherInfo);
+    registry.updatePresence(
+      source.id,
+      activeChatId: 'c1',
+      lastVisibleSeq: 12,
+      lastVisibleSeqSpecified: true,
+    );
+
+    expect(registry.startFollowing(follower.id, source.id), isTrue);
+
+    // Цепочка экранов получает позицию без отдельного heartbeat: следующий
+    // наблюдатель увидит то же место, что и источник.
+    final followed = registry.byId(follower.id);
+    expect(followed?.lastVisibleSeq, 12);
+    expect(followed?.activeChatId, 'c1');
+  });
+
+  test('follow ignores its own fingerprint and an unknown source', () {
+    final follower = registry.handshake(info: info);
+
+    registry.updatePresence(
+      follower.id,
+      followSession: ApiAccessLog.fingerprint(follower.id),
+      followSessionSpecified: true,
+    );
+    expect(registry.byId(follower.id)?.isFollowing, isFalse);
+
+    registry.updatePresence(
+      follower.id,
+      followSession: 'missing',
+      followSessionSpecified: true,
+    );
+    expect(registry.byId(follower.id)?.followSessionId, isNull);
+  });
+
+  test('a follower does not suppress notifications or receive attention', () {
+    final source = registry.handshake(info: info);
+    final follower = registry.handshake(info: otherInfo);
+    registry
+      ..updatePresence(
+        source.id,
+        focused: false,
+        activeChatId: 'c1',
+        visibility: 'background',
+        visibilitySpecified: true,
+      )
+      ..updatePresence(
+        follower.id,
+        focused: true,
+        activeChatId: 'c1',
+        visibility: 'foreground',
+        visibilitySpecified: true,
+      )
+      ..startFollowing(follower.id, source.id);
+
+    // Наблюдатель показывает тот же чат, но не считается присутствием:
+    // источник в фоне, значит push по чату всё ещё нужен.
+    expect(registry.hasVisibleChat('c1'), isFalse);
+    expect(registry.attentionSessionAt(now)?.id, source.id);
+  });
+
+  test('removing the source ends follow mode', () {
+    final source = registry.handshake(info: info);
+    final follower = registry.handshake(info: otherInfo);
+    registry
+      ..startFollowing(follower.id, source.id)
+      ..remove(source.id);
+
+    expect(registry.byId(follower.id)?.isFollowing, isFalse);
+  });
+
   test('reports a visible chat and publishes presence changes', () async {
     final session = registry.handshake(info: info);
     final changes = <void>[];

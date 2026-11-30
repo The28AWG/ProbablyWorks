@@ -66,6 +66,14 @@ final class _RecordingSessionApi implements ClientSessionApi {
   void noteInteraction([DateTime? at]) => interactions++;
 
   @override
+  // ignore: no-empty-block, тест присутствия не проверяет позицию ленты
+  void setVisibleSeq(int? seq) {}
+
+  @override
+  // ignore: no-empty-block, тест присутствия не включает режим наблюдения
+  Future<void> stopFollowing() async {}
+
+  @override
   bool get supportsControl => false;
 
   @override

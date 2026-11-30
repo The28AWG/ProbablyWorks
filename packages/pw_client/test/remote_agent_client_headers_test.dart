@@ -68,6 +68,7 @@ void main() {
       'readState': false,
       'handoff': false,
       'workspace': false,
+      'follow': false,
       'maxPayload': 4096,
     });
   });

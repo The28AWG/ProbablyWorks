@@ -133,6 +133,32 @@ class _ChatTimelineState extends State<ChatTimeline>
   int? _anchorSeq;
   Timer? _anchorTimer;
 
+  /// Источник и его последняя опубликованная позиция для режима слежения.
+  ///
+  /// Храним последний применённый `seq`, чтобы не дёргать ленту на каждый
+  /// снимок присутствия: heartbeat меняет `lastSeenAt`, а не внимание.
+  String? _followSourceId;
+  int? _followSeq;
+  bool _followPending = false;
+  bool _hasFollowSnapshot = false;
+
+  /// Сколько раз подряд сообщение источника не нашлось в загруженной ленте.
+  ///
+  /// Источник может опубликовать `seq` раньше, чем наблюдатель догрузит это
+  /// сообщение. Несколько повторов переживают такую задержку, но бесконечный
+  /// повтор означал бы, что сообщение удалено или источник ушёл за пределы
+  /// загруженного. Тогда показываем конец ленты, а не зависаем на месте.
+  int _followAttempts = 0;
+
+  /// Последний `seq` ленты, при котором считался повтор поиска.
+  ///
+  /// Пока источник опережает загруженное, повторяем только когда лента выросла:
+  /// иначе каждый снимок присутствия заново перебирал бы сообщения впустую.
+  int _followAttemptBaseline = 0;
+
+  /// Предел повторов поиска сообщения источника.
+  static const _maxFollowAttempts = 3;
+
   /// Куда сообщить, находится ли лента у нижней границы. Присутствие
   /// использует это, чтобы не подавлять push, пока пользователь читает старые
   /// сообщения при открытом чате.
@@ -195,9 +221,12 @@ class _ChatTimelineState extends State<ChatTimeline>
       // показываем первое новое сообщение.
       _follow = false;
     }
-    if (_pendingJumpId != null) {
+    // Экран мог открыться уже в режиме follow: первый снимок присутствия
+    // приходит не через didUpdateWidget, а вместе с загрузкой чата.
+    final followScheduled = _syncFollow();
+    if (!followScheduled && _pendingJumpId != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
-    } else {
+    } else if (!followScheduled) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _reportRead());
     }
   }
@@ -266,6 +295,10 @@ class _ChatTimelineState extends State<ChatTimeline>
       _anchorTimer?.cancel();
       _anchorTimer = null;
       _anchorSeq = null;
+      _followSourceId = null;
+      _followSeq = null;
+      _followPending = false;
+      _hasFollowSnapshot = false;
       _newArrivals = false;
       final target = _initialTarget(widget.state);
       _follow = widget.state.unreadFromSeq == null && target == null;
@@ -273,6 +306,12 @@ class _ChatTimelineState extends State<ChatTimeline>
       if (target != null) {
         _pendingJumpId = target;
         _highlightPendingJump = widget.jumpToMessageId != null;
+      }
+      // Слежение важнее обычного открытия: экран встаёт на место источника,
+      // а не на сохранённый якорь этого устройства. Иначе после смены чата
+      // наблюдатель остался бы на своей позиции до следующего снимка.
+      final followScheduled = _syncFollow();
+      if (!followScheduled && _pendingJumpId != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -280,12 +319,13 @@ class _ChatTimelineState extends State<ChatTimeline>
       });
       return;
     }
+    var jumpScheduled = false;
     final target = widget.jumpToMessageId;
     if (target != null && target != oldWidget.jumpToMessageId) {
       _pendingJumpId = target;
       _highlightPendingJump = true;
       _restoringAnchor = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
+      jumpScheduled = true;
     }
     if (widget.state.unreadFromSeq != null &&
         widget.state.unreadFromSeq != oldWidget.state.unreadFromSeq) {
@@ -297,7 +337,7 @@ class _ChatTimelineState extends State<ChatTimeline>
         _highlightPendingJump = false;
         _restoringAnchor = false;
         _follow = false;
-        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
+        jumpScheduled = true;
       }
     }
     // Новый запрос перехода к сохранённому месту. Сравниваем номер, а не
@@ -318,8 +358,15 @@ class _ChatTimelineState extends State<ChatTimeline>
         _highlightPendingJump = false;
         _restoringAnchor = true;
         _follow = false;
-        WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
+        jumpScheduled = true;
       }
+    }
+    // Второй экран повторяет внимание источника: его верхнее сообщение или
+    // конец ленты. Проверка идёт после непрочитанного и восстановленного
+    // якоря, потому что слежение — явное действие пользователя.
+    final followScheduled = _syncFollow();
+    if (jumpScheduled && !followScheduled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
     }
     final sentNow =
         messages.length > oldWidget.state.messages.length &&
@@ -344,6 +391,98 @@ class _ChatTimelineState extends State<ChatTimeline>
       _newArrivals = false;
       WidgetsBinding.instance.addPostFrameCallback((_) => _reportRead());
     }
+  }
+
+  /// Синхронизирует ленту с позицией экрана-источника.
+  ///
+  /// Сравниваем не только `seq`, но и источник: после переключения на другого
+  /// наблюдаемого экран должен перейти к его позиции, даже если номер совпал.
+  /// `seq == null` означает конец ленты, а не отсутствие данных.
+  ///
+  /// Возвращает `true`, если переход уже запланирован: вызывающий не должен
+  /// планировать свой, иначе один и тот же прыжок выполнится дважды.
+  bool _syncFollow() {
+    final sourceId = widget.state.following
+        ? widget.state.currentSession?.followSession
+        : null;
+    if (sourceId == null) {
+      _followSourceId = null;
+      _followSeq = null;
+      _followPending = false;
+      _hasFollowSnapshot = false;
+      _followAttempts = 0;
+      _followAttemptBaseline = 0;
+      return false;
+    }
+    final seq = widget.state.followSource?.lastVisibleSeq;
+    final first = !_hasFollowSnapshot || _followSourceId != sourceId;
+    final changed = first || seq != _followSeq;
+    _followSourceId = sourceId;
+    _followSeq = seq;
+    _hasFollowSnapshot = true;
+    if (changed) {
+      _followPending = true;
+      _followAttempts = 0;
+      _followAttemptBaseline = widget.state.messages.isEmpty
+          ? 0
+          : widget.state.messages.last.seq;
+    }
+    if (!_followPending) return false;
+    if (seq == null) {
+      // Источник у конца: остаёмся у конца и дальше следуем за новыми
+      // сообщениями. Переход откладываем, чтобы не менять состояние во время
+      // сборки.
+      _followPending = false;
+      _followAttempts = 0;
+      _pendingJumpId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _followSourceId == sourceId) _jumpToLatest();
+      });
+      return true;
+    }
+    final lastSeq = widget.state.messages.isEmpty
+        ? 0
+        : widget.state.messages.last.seq;
+    if (seq > lastSeq) {
+      // Источник опережает загруженную ленту: сообщения ещё нет, искать нечего.
+      // Считаем повтор только когда лента выросла, иначе каждый снимок
+      // присутствия заново перебирал бы сообщения без пользы.
+      if (_followAttemptBaseline != lastSeq) {
+        _followAttemptBaseline = lastSeq;
+        _followAttempts++;
+      }
+      if (_followAttempts < _maxFollowAttempts) return false;
+      _followPending = false;
+      _followAttempts = 0;
+      _pendingJumpId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _followSourceId == sourceId) _jumpToLatest();
+      });
+      return true;
+    }
+    _followAttemptBaseline = lastSeq;
+    final anchorId = _anchorMessageId(widget.state, seq);
+    if (anchorId == null) {
+      // Сообщение могло ещё не догрузиться. Повторяем переход на следующих
+      // обновлениях ленты, но не бесконечно: если сообщение удалено или
+      // источник ушёл за пределы загруженного, показываем конец ленты.
+      if (++_followAttempts < _maxFollowAttempts) return false;
+      _followPending = false;
+      _followAttempts = 0;
+      _pendingJumpId = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _followSourceId == sourceId) _jumpToLatest();
+      });
+      return true;
+    }
+    _followPending = false;
+    _followAttempts = 0;
+    _pendingJumpId = anchorId;
+    _highlightPendingJump = false;
+    _restoringAnchor = false;
+    _follow = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _jumpToPending());
+    return true;
   }
 
   /// Первое видимое сообщение после границы непрочитанного.

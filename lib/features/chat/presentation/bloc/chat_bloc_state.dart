@@ -129,6 +129,34 @@ class ChatState extends Equatable {
   /// Чат передан другому экрану и здесь доступен только для чтения.
   bool get handedOff => handedOffTo != null;
 
+  /// Текущее представление из снимка присутствия.
+  ClientSessionView? get currentSession {
+    for (final session in clientSessions) {
+      if (session.current) return session;
+    }
+    return null;
+  }
+
+  /// Экран, за которым следит текущее представление.
+  ///
+  /// `null` — режим follow выключен или источник уже исчез из снимка. Пока
+  /// [following] задан, чат остаётся только для чтения, даже если источник
+  /// временно не попал в список.
+  ClientSessionView? get followSource {
+    final sourceId = currentSession?.followSession;
+    if (sourceId == null) return null;
+    for (final session in clientSessions) {
+      if (session.id == sourceId) return session;
+    }
+    return null;
+  }
+
+  /// Чат открыт как второй экран в режиме слежения.
+  bool get following => currentSession?.followSession != null;
+
+  /// Чат нельзя менять с этого экрана: он передан или идёт слежение.
+  bool get readOnly => handedOff || following;
+
   final List<ChatMessage> messages;
   final List<ToolRun> runs;
 

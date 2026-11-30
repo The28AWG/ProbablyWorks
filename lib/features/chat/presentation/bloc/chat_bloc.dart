@@ -82,7 +82,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<ChatAttachmentRemoved>(_onAttachmentRemoved);
     on<ChatSubmitted>(_onSubmitted);
     on<ChatPendingActionCancelled>(_onPendingActionCancelled);
-    on<ChatStopped>((_, _) async => _session?.stop());
+    on<ChatStopped>((_, _) async {
+      // Наблюдатель не останавливает общий ход: это действие изменило бы чат,
+      // которым управляет другой экран.
+      if (state.readOnly) return;
+      await _session?.stop();
+    });
     on<ChatDraftConflictKeepLocal>(_onConflictKeepLocal);
     on<ChatDraftConflictAcceptRemote>(_onConflictAcceptRemote);
     on<_ConflictChanged>(_onConflictChanged);
@@ -646,6 +651,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       event.chatId,
       snapshot.chat?.lastMessageSeq ?? 0,
     );
+    // Следящий экран должен увидеть позицию сразу после открытия, не дожидаясь
+    // первой прокрутки. null у конца ленты — тоже значение: он означает
+    // «следуй за концом».
+    if (!state.following) _sessions?.setVisibleSeq(anchorSeq);
     // Один emit на открытие: каждый промежуточный emit перестраивает весь экран чата на UI-потоке.
     final loaded = state.copyWith(
       unreadFromSeq: hasUnread ? readSeq : null,
@@ -716,11 +725,15 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   ///
   /// Вызывается лентой при прокрутке и уходе из чата. `null` — пользователь у
   /// нижней границы: якорь очищается, и следующее открытие покажет конец.
-  /// Позиция не уходит на сервер: у другого устройства своя лента. Удалённый
-  /// чат якорь не получает: его уже стёрли из настроек.
+  /// Локальный якорь хранится на устройстве, но та же позиция публикуется в
+  /// присутствии для следящего экрана. Удалённый чат якорь не получает: его
+  /// уже стёрли из настроек.
   void rememberAnchor(int? seq) {
     final chatId = state.chatId;
     if (chatId == null || state.unsaved || state.chatDeleted) return;
+    // Следящий экран ждёт именно эту позицию. Наблюдатель её не публикует:
+    // он повторяет чужое внимание, а не создаёт своё.
+    if (!state.following) _sessions?.setVisibleSeq(seq);
     final anchors = _anchors;
     if (anchors == null) return;
     unawaited(anchors.write(chatId, seq));
@@ -861,9 +874,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) async {
     if (event.text.trim().isEmpty && event.attachments.isEmpty) return;
-    // Чат передан другому экрану: сервер всё равно отклонит запись, а
-    // показывать ошибку на каждый Enter хуже, чем сразу не отправлять.
-    if (state.handedOff) return;
+    // Чат передан другому экрану или открыт как слежение: сервер всё равно
+    // отклонит запись, а показывать ошибку на каждый Enter хуже, чем сразу не
+    // отправлять.
+    if (state.readOnly) return;
     final created = state.unsaved;
     if (created) {
       try {
@@ -1344,7 +1358,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     Emitter<ChatState> emit,
   ) {
     final chatId = state.chatId;
-    if (chatId == null || state.handedOff) return;
+    if (chatId == null || state.readOnly) return;
     final current = _interactionDraftOf(state, event.kind, event.cardId);
     if (current == null) return;
     // Пользователь продолжил печатать поверх конфликта: его текст и есть
@@ -1386,9 +1400,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     final chatId = state.chatId;
     final conflict = state.interactionDraftConflicts[event.cardId];
     final current = _interactionDraftOf(state, event.kind, event.cardId);
-    // Переданный чат принимает решения только другой экран: запись черновика
-    // сервер отклонит, и повторять её бессмысленно.
-    if (chatId == null || state.handedOff) return;
+    // Переданный чат принимает решения только другой экран, а следящий экран
+    // вообще не участвует в решении: запись черновика сервер отклонит, и
+    // повторять её бессмысленно.
+    if (chatId == null || state.readOnly) return;
     if (conflict == null || current == null) return;
     // Текст берём из состояния, а не из снимка конфликта: пока пользователь
     // читал баннер, он мог продолжить печатать.
@@ -2198,6 +2213,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     final chat = state.chat;
     final chatId = state.chatId;
     if (chat == null || chatId == null) return;
+    // Следящий экран показывает позицию источника, а не читает чат сам.
+    // Отметка прочтения сдвинула бы общий курсор по чужой ленте.
+    if (state.following) return;
     final target = event.seq;
     if (target <= chat.lastReadSeq || target <= _lastReadRequested) return;
     _lastReadRequested = target;
@@ -2768,6 +2786,22 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
               releaseId: owner.canRelease ? owner.handoffId : null,
             )),
       ]);
+  }
+
+  /// Выключает режим слежения на этом экране.
+  ///
+  /// Возвращает false, если встроенный агент не умеет режим или запрос не
+  /// прошёл. После успеха сервер присылает снимок присутствия без
+  /// `followSession`, и композер снова становится доступен.
+  Future<bool> stopFollowing() async {
+    final sessions = _sessions;
+    if (sessions == null || !state.following) return false;
+    try {
+      await sessions.stopFollowing();
+      return true;
+    } on Object {
+      return false;
+    }
   }
 
   /// Возвращает управление чатом на этот экран.

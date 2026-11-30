@@ -834,6 +834,50 @@ void main() {
     expect(find.textContaining('Waiting for confirmation'), findsOneWidget);
   });
 
+  testWidgets('offers follow mode to a capable second screen', (tester) async {
+    final requests = <(String, ClientHandoffMode)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ClientPresenceIconButton(
+            sessions: [
+              _session('s1', current: true),
+              _session(
+                's2',
+                clientId: 'tablet-install',
+                platform: 'android',
+                capabilities: const DeviceCapabilities(
+                  handoff: true,
+                  follow: true,
+                ),
+              ),
+            ],
+            handoffChatId: 'c1',
+            onHandoff: (sessionId, mode, {workspace = false}) async {
+              requests.add((sessionId, mode));
+              return null;
+            },
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byType(ClientPresenceIconButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.open_in_new));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Follow here'));
+    await tester.pumpAndSettle();
+
+    // Follow использует тот же mirror-запрос: сервер сам включает наблюдение
+    // после подтверждения на целевом экране.
+    expect(requests, [('s2', ClientHandoffMode.mirror)]);
+  });
+
   testWidgets('offers a workspace handoff when the server supports it', (
     tester,
   ) async {

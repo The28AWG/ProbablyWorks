@@ -239,6 +239,8 @@ SessionPresence {
   lastInteractionAt;
   activeChatId?;
   openChatIds;             // из подписок, если нужно
+  followSession?;          // источник режима наблюдения
+  lastVisibleSeq?;         // верхнее видимое сообщение
   capabilities;
 }
 
@@ -323,7 +325,7 @@ NotificationDelivery {
 | C6. Side chat | Транспорт | `kind: side`, origin | Навигация |
 | C7. Companion upload | Fallback/сигналинг | Приём файла, draft | Камера/файл/диктовка |
 | Гостевой доступ по QR (реализовано локально) | Rendezvous | Grant scope/TTL/generation | Одноразовая capability |
-| C9. Mirror/follow | Транспорт presence | `mirrorOf`, anchor | Read-only наблюдение |
+| C9. Follow (реализовано локально) | Транспорт presence | `followSession`, `lastVisibleSeq` | Read-only наблюдение |
 | C10. Cross-host | Транспорт между агентами | Workspace/host state | Выбор хоста |
 
 ### 6.4. Управление

@@ -216,6 +216,7 @@ DELETE /api/v1/policy-profiles/{id}
 
 GET    /api/v1/events?chatId=...      SSE по всем чатам или одному
 PUT    /api/v1/client/subscriptions   {"chatIds": ["..."]} — чаты с тяжёлыми событиями
+DELETE /api/v1/client/follow          выключить слежение за другим экраном
 ```
 
 `GET /api/v1/health` открыт и отдаёт `instanceId` текущего запуска. Это не
@@ -262,9 +263,10 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `trusted`, `trustRequired`, `trustRevision`, `trustDegraded`, `recoveryKeySet`,
 `devicePaired` и `canPairCurrentDevice`. Новый сервер добавляет
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
-устройство или `null` — а также `supportsHandoff`, `supportsWorkspace` и
-`supportsSideChats`: клиент показывает передачу чата, перенос рабочей области
-или боковые ветки, только если сервер их подтвердил. Дальше клиент передаёт
+устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
+`supportsFollow` и
+`supportsSideChats`: клиент показывает передачу чата, перенос рабочей области,
+режим слежения или боковые ветки, только если сервер их подтвердил. Дальше клиент передаёт
 `X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
@@ -357,7 +359,11 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   последнего ввода, нажатия или прокрутки, — и `"activeChatAtEnd"` — виден ли
   конец открытой ленты. Новый клиент также присылает `openChatIds`, `activeArea`
   (`chats`, `inbox`, `projects`, `hosts`, `settings`) и `activeProjectId`:
-  рабочая область нужна другому экрану для handoff. Сервер применяет
+  рабочая область нужна другому экрану для handoff. Для режима follow
+  следящий экран получает `followSession` — fingerprint источника, а источник
+  публикует `lastVisibleSeq` — `seq` верхнего видимого сообщения (`null` — у
+  конца ленты). Поле `followSession` сервер принимает и в heartbeat: клиент
+  может восстановить наблюдение после переподключения, если знает источник. Сервер применяет
   присутствие, только если
   ревизия больше уже принятой, поэтому heartbeat, ушедший раньше свежего
   запроса, не откатывает фокус и открытый чат. Запрос с устаревшей ревизией
@@ -374,7 +380,9 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
 - `GET /client/sessions` возвращает все клиентские сессии и помечает текущую;
   `id` и `currentSessionId` — короткие fingerprint, а `resumeSecret` в список
   не попадает. У сессии есть `visibility`, `lastInteractionAt`,
-  `activeChatAtEnd`, `openChatIds`, `activeArea`, `activeProjectId`, `active`
+  `activeChatAtEnd`, `openChatIds`, `activeArea`, `activeProjectId`,
+  `followSession` (fingerprint источника в режиме follow), `lastVisibleSeq`
+  (верхнее видимое сообщение), `active`
   (экран действительно активен), `capabilities`
   (присланный манифест или `null` у старого клиента), `attention`
   (именно это устройство должно показывать системные уведомления) и `control`
@@ -438,9 +446,16 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   `/approvals/{id}/draft`, `/questions/{id}/draft`,
   `/edit-file-changes/{id}/decision`): чат берётся из живой карточки, а не из
   тела запроса. Исключение — отказ подтверждения: остановить опасное действие
-  можно с любого экрана. Чтение, `PUT /chats/{id}/read` и присутствие остаются
-  доступны наблюдателю. `mode: "mirror"` просто открывает тот же чат, не отбирая
-  управление. `DELETE /client/handoff/{id}` отменяет запрос или уже принятую
+  можно с любого экрана. Чтение и присутствие остаются доступны наблюдателю;
+  отметка прочтения — нет, потому что двигает общий курсор чата. `mode: "mirror"`
+  открывает тот же чат, не отбирая
+  управление; если целевой экран объявил `follow: true`, после подтверждения
+  сервер включает ему режим слежения: `followSession` в снимке присутствия,
+  переход за `activeChatId` и `lastVisibleSeq` источника, а изменения чата с
+  этого экрана отклоняются `409 follow_mode_read_only`. Слежение выключается
+  идемпотентным `DELETE /client/follow`, а также исчезновением источника или
+  сессии. Старый клиент без `follow` получает разовое открытие чата.
+  `DELETE /client/handoff/{id}` отменяет запрос или уже принятую
   передачу и снимает владение; так источник возвращает управление себе.
   `GET /client/handoffs` возвращает `pending`, `outgoing` и `active` с
   ревизией: после обрыва SSE клиент не теряет баннер. Запрос живёт 2 минуты;

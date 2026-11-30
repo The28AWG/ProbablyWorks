@@ -884,6 +884,10 @@
   "@chatPresenceHandoffMirror": {
     "description": "Действие, которое просит другой экран открыть текущий чат без передачи управления."
   },
+  "chatPresenceHandoffFollow": "Следить здесь",
+  "@chatPresenceHandoffFollow": {
+    "description": "Действие, которое переводит другой экран в режим наблюдения за текущим чатом и его позицией."
+  },
   "chatPresenceHandoffFailed": "Не удалось отправить запрос на перенос",
   "@chatPresenceHandoffFailed": {
     "description": "Ошибка запроса переноса чата на другой экран."
@@ -1009,6 +1013,24 @@
   "chatHandedOffTakeBackFailed": "Не удалось вернуть управление чатом",
   "@chatHandedOffTakeBackFailed": {
     "description": "Ошибка возврата управления переданным чатом."
+  },
+  "chatFollowingOn": "Слежение за {device}. Ввод отключён.",
+  "@chatFollowingOn": {
+    "description": "Баннер на втором экране, который наблюдает за чатом другого экрана.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPad"
+      }
+    }
+  },
+  "chatFollowingStop": "Остановить слежение",
+  "@chatFollowingStop": {
+    "description": "Действие, которое выключает режим наблюдения и возвращает ввод на этот экран."
+  },
+  "chatFollowingStopFailed": "Не удалось остановить слежение",
+  "@chatFollowingStopFailed": {
+    "description": "Ошибка выключения режима наблюдения."
   },
   "chatPresenceKnownDevices": "Известные устройства",
   "@chatPresenceKnownDevices": {

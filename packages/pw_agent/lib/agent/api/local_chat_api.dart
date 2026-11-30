@@ -172,6 +172,18 @@ class LocalChatApi
   }
 
   @override
+  void setVisibleSeq(int? seq) {
+    // Следить не за кем: у встроенного агента одно представление.
+    return;
+  }
+
+  @override
+  // ignore: no-empty-block, у встроенного агента нет режима слежения
+  Future<void> stopFollowing() async {
+    // Слежение существует только между клиентскими сессиями демона.
+  }
+
+  @override
   bool get supportsControl => false;
 
   @override

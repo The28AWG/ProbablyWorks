@@ -23,6 +23,7 @@ final class DeviceCapabilities {
     this.readState = false,
     this.handoff = false,
     this.workspace = false,
+    this.follow = false,
     this.maxPayload = 0,
   });
 
@@ -38,6 +39,7 @@ final class DeviceCapabilities {
     approvalActions: true,
     handoff: true,
     workspace: true,
+    follow: true,
   );
 
   /// Предел data-сообщения FCM/APNs/Web Push.
@@ -53,6 +55,7 @@ final class DeviceCapabilities {
     approvalActions: true,
     handoff: true,
     workspace: true,
+    follow: true,
     maxPayload: _pushTransportLimit,
   );
 
@@ -64,6 +67,7 @@ final class DeviceCapabilities {
     approvalActions: true,
     handoff: true,
     workspace: true,
+    follow: true,
     maxPayload: _pushTransportLimit,
   );
 
@@ -80,6 +84,7 @@ final class DeviceCapabilities {
     readState: true,
     handoff: true,
     workspace: true,
+    follow: true,
   );
 
   /// Устройство умеет показывать unified diff в карточке подтверждения.
@@ -111,6 +116,14 @@ final class DeviceCapabilities {
   /// workspace-запрос, а отвечает отдельной ошибкой.
   final bool workspace;
 
+  /// Устройство умеет режим слежения за другим экраном.
+  ///
+  /// Это не handoff и не право на запись: целевой экран открывает тот же чат
+  /// только для чтения и следует за активным чатом и позицией источника.
+  /// Отдельное поле, потому что старый клиент с `handoff` умеет открыть чат,
+  /// но не умеет оставаться наблюдателем.
+  final bool follow;
+
   /// Предел одного payload в байтах. Ноль — предел не заявлен.
   ///
   /// Сервер применяет его к адресному push, сокращая необязательные поля.
@@ -137,6 +150,7 @@ final class DeviceCapabilities {
       readState: raw['readState'] == true,
       handoff: raw['handoff'] == true,
       workspace: raw['workspace'] == true,
+      follow: raw['follow'] == true,
       maxPayload: max is num && max.isFinite
           ? max.toInt().clamp(0, _maxPayloadLimit)
           : 0,
@@ -169,6 +183,7 @@ final class DeviceCapabilities {
     'readState': readState,
     'handoff': handoff,
     'workspace': workspace,
+    'follow': follow,
     'maxPayload': maxPayload,
   };
 
@@ -186,6 +201,7 @@ final class DeviceCapabilities {
       other.readState == readState &&
       other.handoff == handoff &&
       other.workspace == workspace &&
+      other.follow == follow &&
       other.maxPayload == maxPayload;
 
   @override
@@ -198,6 +214,7 @@ final class DeviceCapabilities {
     readState,
     handoff,
     workspace,
+    follow,
     maxPayload,
   );
 
@@ -206,7 +223,7 @@ final class DeviceCapabilities {
       'DeviceCapabilities(diffView: $diffView, terminal: $terminal, '
       'camera: $camera, voice: $voice, approvalActions: $approvalActions, '
       'readState: $readState, handoff: $handoff, workspace: $workspace, '
-      'maxPayload: $maxPayload)';
+      'follow: $follow, maxPayload: $maxPayload)';
 }
 
 /// Совместимость со старым клиентом и сервером.
@@ -237,6 +254,13 @@ extension DeviceCapabilitiesFallback on DeviceCapabilities? {
   /// false у старого клиента: он умеет открыть только один чат и не покажет
   /// остальные. Неизвестный манифест здесь тоже означает «не умеет».
   bool get supportsWorkspace => this?.workspace ?? false;
+
+  /// Умеет ли устройство режим слежения за другим экраном.
+  ///
+  /// false у старого клиента: он откроет чат по mirror-handoff, но не будет
+  /// следовать за источником и не покажет баннер наблюдения. Поэтому источник
+  /// предлагает ему только «Показать здесь», а не постоянное слежение.
+  bool get supportsFollow => this?.follow ?? false;
 
   /// Предел payload в байтах; ноль — без заявленного предела.
   int get payloadLimit => this?.maxPayload ?? 0;

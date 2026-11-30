@@ -198,6 +198,14 @@ class RemoteAgentApi
   /// просто игнорируется.
   bool _activeChatAtEnd = true;
 
+  /// Верхнее видимое сообщение для следящих экранов. `null` — у конца ленты.
+  int? _lastVisibleSeq;
+
+  /// Клиент уже публиковал позицию ленты. До первого вызова поле не уходит:
+  /// старый сервер его игнорирует, а тесты присутствия не получают лишних
+  /// изменений протокола.
+  bool _visibleSeqPresence = false;
+
   /// Время последнего взаимодействия. Уходит на сервер как возраст, чтобы
   /// расхождение часов не решало, какое устройство активно.
   DateTime? _lastInteractionAt;
@@ -322,6 +330,23 @@ class RemoteAgentApi
     unawaited(_sendHeartbeat());
   }
 
+  @override
+  void setVisibleSeq(int? seq) {
+    if (_disposed) return;
+    if (_visibleSeqPresence && _lastVisibleSeq == seq) return;
+    _visibleSeqPresence = true;
+    _lastVisibleSeq = seq;
+    // Перечитывать список экранов не нужно: позиция нужна только следящему
+    // экрану, а он получит её в следующем снимке присутствия.
+    unawaited(_sendHeartbeat());
+  }
+
+  @override
+  Future<void> stopFollowing() async {
+    await _send('DELETE', '/client/follow');
+    await _refreshClientSessionsQuietly();
+  }
+
   /// Отправляет актуальное присутствие и сразу перечитывает список экранов.
   ///
   /// После долгой фоновой вкладки heartbeat мог не дойти, и сессия успела
@@ -438,6 +463,13 @@ class RemoteAgentApi
   /// снимке handoff. Новый сервер умеет искать все открытые чаты источника;
   /// старый принял бы только один чат, поэтому перенос области скрыт.
   var _supportsWorkspace = false;
+
+  /// Поддерживает ли сервер режим слежения вторым экраном.
+  ///
+  /// Признак — `supportsFollow` в рукопожатии или снимке присутствия. Старый
+  /// демон не знает `followSession` и `DELETE /client/follow`, поэтому источник
+  /// предлагает ему только разовое «Показать здесь».
+  var _supportsFollow = false;
 
   /// Поддерживает ли сервер боковые ветки от сообщения.
   ///
@@ -887,6 +919,7 @@ class RemoteAgentApi
     if (json['supportsControl'] == true) _supportsControl = true;
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
+    if (json['supportsFollow'] == true) _supportsFollow = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
@@ -961,6 +994,13 @@ class RemoteAgentApi
 
   @override
   bool get supportsWorkspace => _supportsWorkspace;
+
+  /// Умеет ли подключённый сервер режим слежения вторым экраном.
+  ///
+  /// Не входит в [ClientHandoffApi]: источник проверяет не сервер, а манифест
+  /// целевого экрана. Поле оставлено публичным для диагностики и будущих
+  /// поверхностей, которые не открывают диалог экранов.
+  bool get supportsFollow => _supportsFollow;
 
   @override
   bool get supportsSideChats => _supportsSideChats;
@@ -1756,6 +1796,7 @@ class RemoteAgentApi
     if (json['supportsControl'] == true) _supportsControl = true;
     if (json['supportsHandoff'] == true) _supportsHandoff = true;
     if (json['supportsWorkspace'] == true) _supportsWorkspace = true;
+    if (json['supportsFollow'] == true) _supportsFollow = true;
     if (json['supportsSideChats'] == true) _supportsSideChats = true;
     if (json['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
@@ -3269,6 +3310,7 @@ class RemoteAgentApi
     if (map['supportsControl'] == true) _supportsControl = true;
     if (map['supportsHandoff'] == true) _supportsHandoff = true;
     if (map['supportsWorkspace'] == true) _supportsWorkspace = true;
+    if (map['supportsFollow'] == true) _supportsFollow = true;
     if (map['supportsSideChats'] == true) _supportsSideChats = true;
     if (map['supportsCompanionUpload'] == true) {
       _supportsCompanionUpload = true;
@@ -3342,6 +3384,7 @@ class RemoteAgentApi
     // отбрасываться high-water mark прошлого экземпляра.
     _supportsHandoff = false;
     _supportsWorkspace = false;
+    _supportsFollow = false;
     _supportsSideChats = false;
     _supportsCompanionUpload = false;
     _supportsGuestHandoff = false;
@@ -3406,6 +3449,9 @@ class RemoteAgentApi
             'activeArea': _activeArea?.name,
             'activeProjectId': _activeProjectId,
           },
+          // Позиция ленты нужна следящему экрану. Явный null означает «у
+          // конца»; отсутствие поля не затирает опубликованное значение.
+          if (_visibleSeqPresence) 'lastVisibleSeq': _lastVisibleSeq,
           'presenceRevision': revision,
         },
       );
@@ -4446,6 +4492,14 @@ ClientSessionView _clientSessionView(Map<String, dynamic> item) {
     ],
     activeArea: ClientWorkspaceArea.parse(item['activeArea']),
     activeProjectId: item['activeProjectId'] as String?,
+    followSession:
+        item['followSession'] is String &&
+            (item['followSession'] as String).isNotEmpty
+        ? item['followSession'] as String
+        : null,
+    lastVisibleSeq: item['lastVisibleSeq'] is num
+        ? (item['lastVisibleSeq'] as num).toInt()
+        : null,
     capabilities: DeviceCapabilities.fromJson(item['capabilities']),
   );
 }

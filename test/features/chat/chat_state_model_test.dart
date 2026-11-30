@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
+import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
@@ -216,5 +217,50 @@ void main() {
       QueuedPrompt.user('first', id: 'q1'),
     ]);
     expect(first, isNot(reordered));
+  });
+
+  test('a followed chat is read-only and exposes its source', () {
+    final now = DateTime.utc(2026, 11, 30, 12);
+    ClientSessionView session(
+      String id, {
+      bool current = false,
+      String? followSession,
+      String? activeChatId,
+    }) => ClientSessionView(
+      id: id,
+      deviceId: id,
+      clientApp: 'ProbablyWorks',
+      clientVersion: '2.0.0',
+      clientBuild: '1',
+      clientPlatform: 'linux',
+      activeChatId: activeChatId,
+      createdAt: now,
+      lastSeenAt: now,
+      expiresAt: now.add(const Duration(minutes: 1)),
+      focused: current,
+      online: true,
+      current: current,
+      followSession: followSession,
+    );
+
+    final state = ChatState(
+      clientSessions: [
+        session('s1', current: true, followSession: 's2', activeChatId: 'c1'),
+        session('s2', activeChatId: 'c1'),
+      ],
+    );
+
+    expect(state.following, isTrue);
+    expect(state.readOnly, isTrue);
+    expect(state.followSource?.id, 's2');
+    expect(state.currentSession?.id, 's1');
+  });
+
+  test('a handed off chat stays read-only without a follow source', () {
+    final state = ChatState(handedOffTo: 'iPhone');
+    expect(state.handedOff, isTrue);
+    expect(state.following, isFalse);
+    expect(state.readOnly, isTrue);
+    expect(state.followSource, isNull);
   });
 }

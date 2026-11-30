@@ -207,6 +207,14 @@ final class _FakePresence
   void noteInteraction([DateTime? at]) => interactions++;
 
   @override
+  // ignore: no-empty-block, позиция ленты в этом тесте не проверяется
+  void setVisibleSeq(int? seq) {}
+
+  @override
+  // ignore: no-empty-block, режим наблюдения в этом тесте не включается
+  Future<void> stopFollowing() async {}
+
+  @override
   AgentStatus get status => AgentStatus.online;
 
   @override

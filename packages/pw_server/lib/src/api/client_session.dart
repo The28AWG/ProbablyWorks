@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_server/src/api/api_access_log.dart';
 import 'package:pw_server/src/api/api_token.dart';
 
 /// Описание клиента, которое сервер получил из заголовков `X-Client-*`.
@@ -226,6 +227,10 @@ final class ClientSession {
     bool activeAreaSpecified = false,
     String? activeProjectId,
     bool activeProjectIdSpecified = false,
+    String? followSessionId,
+    bool followSessionSpecified = false,
+    int? lastVisibleSeq,
+    bool lastVisibleSeqSpecified = false,
     int? revision,
   }) {
     if (revision != null && revision <= presenceRevision) return false;
@@ -242,6 +247,12 @@ final class ClientSession {
     final nextActiveProjectId = activeProjectIdSpecified
         ? activeProjectId
         : this.activeProjectId;
+    final nextFollowSessionId = followSessionSpecified
+        ? followSessionId
+        : this.followSessionId;
+    final nextVisibleSeq = lastVisibleSeqSpecified
+        ? lastVisibleSeq
+        : this.lastVisibleSeq;
     var nextInteraction = this.lastInteractionAt;
     if (interactionSpecified &&
         lastInteractionAt != null &&
@@ -258,7 +269,9 @@ final class ClientSession {
         nextActiveChatAtEnd != this.activeChatAtEnd ||
         !_sameIds(nextOpenChatIds, this.openChatIds) ||
         nextActiveArea != this.activeArea ||
-        nextActiveProjectId != this.activeProjectId;
+        nextActiveProjectId != this.activeProjectId ||
+        nextFollowSessionId != this.followSessionId ||
+        nextVisibleSeq != this.lastVisibleSeq;
     if (focused != null) this.focused = focused;
     if (activeChatIdSpecified) this.activeChatId = activeChatId;
     if (visibilitySpecified) this.visibility = visibility;
@@ -267,6 +280,8 @@ final class ClientSession {
     if (openChatIdsSpecified) this.openChatIds = nextOpenChatIds;
     if (activeAreaSpecified) this.activeArea = nextActiveArea;
     if (activeProjectIdSpecified) this.activeProjectId = nextActiveProjectId;
+    if (followSessionSpecified) this.followSessionId = nextFollowSessionId;
+    if (lastVisibleSeqSpecified) this.lastVisibleSeq = nextVisibleSeq;
     if (revision != null) presenceRevision = revision;
     return changed;
   }
@@ -341,6 +356,26 @@ final class ClientSession {
 
   /// Проект, открытый в источнике. `null` — проект не выбран.
   String? activeProjectId;
+
+  /// Сессия, за которой следит этот экран в режиме follow.
+  ///
+  /// Хранится сырой id только внутри сервера: наружу в снимке уходит
+  /// fingerprint. `null` — обычный экран, который может писать. Пока поле
+  /// задано, экран считается наблюдателем: сервер отклоняет изменения чата
+  /// так же, как для источника после `move`, а `FollowHost` на клиенте меняет
+  /// открытый чат вслед за источником.
+  String? followSessionId;
+
+  /// Верхнее видимое сообщение этого экрана.
+  ///
+  /// Источник публикует его вместе с присутствием, чтобы следящий экран
+  /// показывал ту же часть ленты. `null` — экран у нижней границы или ещё не
+  /// сообщал позицию. Значение не является курсором прочтения: оно только
+  /// транслирует внимание и не меняет unread.
+  int? lastVisibleSeq;
+
+  /// Экран только наблюдает и не может менять чат.
+  bool get isFollowing => followSessionId != null;
 
   /// Открытые чаты для переноса рабочей области.
   ///
@@ -625,11 +660,25 @@ final class ClientSessionRegistry {
     bool activeAreaSpecified = false,
     String? activeProjectId,
     bool activeProjectIdSpecified = false,
+    String? followSession,
+    bool followSessionSpecified = false,
+    int? lastVisibleSeq,
+    bool lastVisibleSeqSpecified = false,
     int? revision,
   }) {
     final session = _sessions[id];
     if (session == null) return null;
     session.touch(now);
+    // Follow передаётся коротким fingerprint, как в списке экранов. Сырой id
+    // наружу не уходит, а неизвестный или собственный экран не превращает
+    // сессию в наблюдателя: клиент мог прислать устаревший список.
+    String? followSessionId;
+    if (followSessionSpecified) {
+      final source = followSession == null || followSession.isEmpty
+          ? null
+          : _sessionByFingerprint(followSession);
+      if (source != null && source.id != id) followSessionId = source.id;
+    }
     final changed = session.updatePresence(
       focused: focused,
       activeChatId: activeChatId,
@@ -645,10 +694,67 @@ final class ClientSessionRegistry {
       activeAreaSpecified: activeAreaSpecified,
       activeProjectId: activeProjectId,
       activeProjectIdSpecified: activeProjectIdSpecified,
+      followSessionId: followSessionId,
+      followSessionSpecified: followSessionSpecified,
+      lastVisibleSeq: lastVisibleSeq,
+      lastVisibleSeqSpecified: lastVisibleSeqSpecified,
       revision: revision,
     );
     if (changed) _notify();
     return session;
+  }
+
+  /// Включает режим слежения для [followerId] за [sourceId].
+  ///
+  /// Используется подтверждённым `mirror`-handoff: целевой экран открывает тот
+  /// же чат и дальше следует за источником, не получая права на запись.
+  /// [chatId] — чат из запроса передачи: присутствие источника могло ещё не
+  /// дойти до сервера, и без него наблюдатель не открыл бы нужный экран.
+  /// Возвращает false, если один из экранов уже исчез или это один и тот же
+  /// экран. Повторное включение того же режима не рассылает событие.
+  bool startFollowing(String followerId, String sourceId, {String? chatId}) {
+    final follower = _sessions[followerId];
+    final source = _sessions[sourceId];
+    if (follower == null || source == null || followerId == sourceId) {
+      return false;
+    }
+    if (follower.followSessionId == sourceId) return true;
+    final activeChatId = chatId ?? source.activeChatId;
+    // Позиция источника относится к его активному чату. Если чат из запроса
+    // другой, число было бы чужим: оставляем null, то есть «у конца», пока
+    // источник не опубликует позицию уже для этого чата.
+    final position = activeChatId == source.activeChatId
+        ? source.lastVisibleSeq
+        : null;
+    follower
+      ..followSessionId = sourceId
+      // Следящий экран должен сразу показывать то же место, что источник, а не
+      // ждать собственного heartbeat. Для цепочки экранов это ещё и сохраняет
+      // опубликованную позицию: следующий наблюдатель получит её без задержки.
+      ..lastVisibleSeq = position
+      ..activeChatId = activeChatId;
+    _notify();
+    return true;
+  }
+
+  /// Выключает режим слежения для [id].
+  ///
+  /// Идемпотентно: обычный экран и повторный вызов ничего не меняют. После
+  /// этого ввод снова доступен, но только если чат не передан другому экрану.
+  bool stopFollowing(String id) {
+    final session = _sessions[id];
+    if (session == null || session.followSessionId == null) return false;
+    session.followSessionId = null;
+    _notify();
+    return true;
+  }
+
+  /// Находит живую сессию по короткому fingerprint из снимка присутствия.
+  ClientSession? _sessionByFingerprint(String fingerprint) {
+    for (final session in _sessions.values) {
+      if (ApiAccessLog.fingerprint(session.id) == fingerprint) return session;
+    }
+    return null;
   }
 
   /// Заменяет набор чатов, тяжёлые события которых получает сессия.
@@ -730,6 +836,11 @@ final class ClientSessionRegistry {
   ClientSession? _removeSession(String id) {
     final session = _sessions.remove(id);
     if (session == null) return null;
+    // Источник слежения исчез: следящий экран больше не наблюдатель. Иначе он
+    // остался бы только для чтения навсегда, без экрана, за которым следит.
+    for (final other in _sessions.values) {
+      if (other.followSessionId == id) other.followSessionId = null;
+    }
     _close(session);
     onSessionRemoved?.call(session);
     // Основное устройство ушло: ручной выбор больше некуда направить.
@@ -839,7 +950,10 @@ final class ClientSessionRegistry {
   /// смена ловится по всем сессиям, а не только по выбранному устройству.
   Set<String> _presentSessionIdsAt(DateTime at) => {
     for (final session in _sessions.values)
-      if (session.isPresentAt(at, activeTimeout)) session.id,
+      // Следящий экран показывает чужое внимание: он не должен считаться
+      // активным пользователем и удерживать уведомления от источника.
+      if (!session.isFollowing && session.isPresentAt(at, activeTimeout))
+        session.id,
   };
 
   static bool _sameSessionIds(Set<String> a, Set<String> b) =>
@@ -856,7 +970,9 @@ final class ClientSessionRegistry {
   ClientSession? attentionSessionAt(DateTime at) {
     final live = [
       for (final session in _sessions.values)
-        if (!session.isExpiredAt(at)) session,
+        // Наблюдатель не адресат уведомлений: пользователь в этот момент
+        // работает на источнике, а планшет только показывает его экран.
+        if (!session.isExpiredAt(at) && !session.isFollowing) session,
     ];
     if (live.isEmpty) return null;
     final control = _controlDeviceKey;
@@ -913,6 +1029,7 @@ final class ClientSessionRegistry {
     final at = now;
     return _sessions.values.any(
       (session) =>
+          !session.isFollowing &&
           isPresent(session, at) &&
           session.activeChatId == chatId &&
           session.activeChatAtEnd,
@@ -929,6 +1046,7 @@ final class ClientSessionRegistry {
     final at = now;
     return _sessions.values.any(
       (session) =>
+          !session.isFollowing &&
           ClientSessionRegistry.deviceKeyOf(session) == deviceKey &&
           isPresent(session, at) &&
           session.activeChatId == chatId &&

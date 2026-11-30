@@ -884,6 +884,10 @@
   "@chatPresenceHandoffMirror": {
     "description": "Action that asks another screen to open the current chat without taking control."
   },
+  "chatPresenceHandoffFollow": "Follow here",
+  "@chatPresenceHandoffFollow": {
+    "description": "Action that makes another screen follow this chat read-only, including its position."
+  },
   "chatPresenceHandoffFailed": "Could not send the handoff request",
   "@chatPresenceHandoffFailed": {
     "description": "Error when requesting a chat handoff to another screen failed."
@@ -1009,6 +1013,24 @@
   "chatHandedOffTakeBackFailed": "Could not take the chat back",
   "@chatHandedOffTakeBackFailed": {
     "description": "Error when taking a handed off chat back failed."
+  },
+  "chatFollowingOn": "Following {device}. Input is disabled.",
+  "@chatFollowingOn": {
+    "description": "Banner on the second screen that follows another screen's chat read-only.",
+    "placeholders": {
+      "device": {
+        "type": "String",
+        "example": "iPad"
+      }
+    }
+  },
+  "chatFollowingStop": "Stop following",
+  "@chatFollowingStop": {
+    "description": "Action that stops following another screen and returns input to this screen."
+  },
+  "chatFollowingStopFailed": "Could not stop following",
+  "@chatFollowingStopFailed": {
+    "description": "Error when stopping follow mode failed."
   },
   "chatPresenceKnownDevices": "Known devices",
   "@chatPresenceKnownDevices": {

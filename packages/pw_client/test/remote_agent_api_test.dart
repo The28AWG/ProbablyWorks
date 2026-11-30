@@ -2239,6 +2239,66 @@ void main() {
     expect(sessions.single.focused, isTrue);
   });
 
+  test('mirror follow publishes the anchor and can be stopped', () async {
+    await remote.startEvents();
+    await remote.eventsReady;
+    final second = RemoteAgentApi(
+      baseUri: remote.baseUri,
+      token: _token,
+      capabilities: DeviceCapabilities.desktop,
+      clientHeaders: const {
+        'x-client-id': 'follow-second',
+        'x-client-platform': 'android',
+      },
+    );
+    addTearDown(second.dispose);
+    await second.startEvents();
+    await second.eventsReady;
+
+    final sessions = await remote.refreshClientSessions();
+    final target = sessions.firstWhere((session) => !session.current);
+    expect(remote.supportsFollow, isTrue);
+
+    // Источник публикует позицию; следящий экран получит её в снимке.
+    final anchorSeen = Completer<void>();
+    final anchorSub = remote.clientSessions.listen((items) {
+      if (items.any((item) => item.current && item.lastVisibleSeq == 12) &&
+          !anchorSeen.isCompleted) {
+        anchorSeen.complete();
+      }
+    });
+    addTearDown(anchorSub.cancel);
+    remote.setVisibleSeq(12);
+    await anchorSeen.future.timeout(const Duration(seconds: 3));
+
+    final requested = second.handoffEvents
+        .where((event) => event is ClientHandoffRequested)
+        .cast<ClientHandoffRequested>()
+        .first;
+    final request = await remote.requestHandoff(
+      'c1',
+      targetSessionId: target.id,
+      mode: ClientHandoffMode.mirror,
+    );
+    await requested.timeout(const Duration(seconds: 3));
+    await second.acceptHandoff(request.id);
+
+    final followed = await second.refreshClientSessions();
+    final current = followed.firstWhere((session) => session.current);
+    expect(current.followSession, isNotNull);
+    final source = followed.firstWhere(
+      (session) => session.id == current.followSession,
+    );
+    expect(source.lastVisibleSeq, 12);
+
+    await second.stopFollowing();
+    final stopped = await second.refreshClientSessions();
+    expect(
+      stopped.firstWhere((session) => session.current).followSession,
+      isNull,
+    );
+  });
+
   test('manual control is parsed and can be changed', () async {
     await remote.startEvents();
     await remote.eventsReady;

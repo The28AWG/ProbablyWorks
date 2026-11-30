@@ -139,6 +139,9 @@ ClientSessionView _clientSession({
   required String deviceName,
   required bool current,
   bool control = false,
+  String? activeChatId,
+  String? followSession,
+  int? lastVisibleSeq,
 }) => ClientSessionView(
   id: id,
   deviceId: id,
@@ -148,6 +151,7 @@ ClientSessionView _clientSession({
   clientBuild: '1',
   clientPlatform: 'linux',
   deviceName: deviceName,
+  activeChatId: activeChatId,
   createdAt: DateTime(2026),
   lastSeenAt: DateTime(2026),
   expiresAt: DateTime(2026).add(const Duration(minutes: 1)),
@@ -155,6 +159,8 @@ ClientSessionView _clientSession({
   online: true,
   current: current,
   control: control,
+  followSession: followSession,
+  lastVisibleSeq: lastVisibleSeq,
 );
 
 ScrollPosition _position(WidgetTester tester) =>
@@ -1707,6 +1713,118 @@ void main() {
     await tester.pumpAndSettle();
     expect(_fromEnd(_position(tester)), closeTo(_followOffset, 1));
   });
+
+  testWidgets('a follower follows the source position and its end', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final base = _state(count: 20);
+    final me = _clientSession(
+      id: 's1',
+      clientId: 'tablet',
+      deviceName: 'Tablet',
+      current: true,
+      followSession: 's2',
+    );
+    final sourceAt = _clientSession(
+      id: 's2',
+      clientId: 'desktop',
+      deviceName: 'Desktop',
+      current: false,
+      activeChatId: 'c',
+      lastVisibleSeq: 5,
+    );
+
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(
+          height: 600,
+          child: ChatTimeline(
+            state: base.copyWith(clientSessions: [me, sourceAt]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Источник остановился на пятом сообщении: лента наблюдателя уходит с
+    // конца и показывает это место.
+    expect(_fromEnd(_position(tester)), greaterThan(100));
+    expect(_visibleTops(tester).keys, contains('m5'));
+
+    final sourceAtEnd = _clientSession(
+      id: 's2',
+      clientId: 'desktop',
+      deviceName: 'Desktop',
+      current: false,
+      activeChatId: 'c',
+    );
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(
+          height: 600,
+          child: ChatTimeline(
+            state: base.copyWith(clientSessions: [me, sourceAtEnd]),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // null у источника означает конец ленты, а не отсутствие позиции.
+    expect(_fromEnd(_position(tester)), closeTo(_followOffset, 1));
+  });
+
+  testWidgets(
+    'a follower falls back to the end when the source position is missing',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final me = _clientSession(
+        id: 's1',
+        clientId: 'tablet',
+        deviceName: 'Tablet',
+        current: true,
+        followSession: 's2',
+      );
+      Widget build(int count, int? seq) => _TestApp(
+        SizedBox(
+          height: 600,
+          child: ChatTimeline(
+            state: _state(count: count).copyWith(
+              clientSessions: [
+                me,
+                _clientSession(
+                  id: 's2',
+                  clientId: 'desktop',
+                  deviceName: 'Desktop',
+                  current: false,
+                  activeChatId: 'c',
+                  lastVisibleSeq: seq,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(build(20, 5));
+      await tester.pumpAndSettle();
+      expect(_fromEnd(_position(tester)), greaterThan(100));
+
+      // Источник ушёл вперёд за загруженную ленту: сообщения ещё нет. Лента
+      // догружается, но так и не доходит до этой позиции.
+      for (final count in [21, 41, 61, 81]) {
+        await tester.pumpWidget(build(count, 999));
+        await tester.pumpAndSettle();
+      }
+
+      // Повторы ограничены: после трёх догрузок экран показывает конец,
+      // а не перебирает ленту на каждом снимке присутствия.
+      expect(_fromEnd(_position(tester)), closeTo(_followOffset, 1));
+    },
+  );
 
   testWidgets('an opened step output stays open when a newer message arrives', (
     tester,

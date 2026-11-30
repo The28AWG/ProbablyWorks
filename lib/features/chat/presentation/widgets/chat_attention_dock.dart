@@ -48,22 +48,22 @@ class _ChatAttentionDockState extends State<ChatAttentionDock> {
   @override
   void didUpdateWidget(covariant ChatAttentionDock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.state.handedOff == oldWidget.state.handedOff) return;
-    // Передача только что пришла: чат отдаём странице, карточки — в бейджи.
-    // Управление вернулось: у владельца док снова развёрнут.
-    _collapsed = widget.state.handedOff;
+    if (widget.state.readOnly == oldWidget.state.readOnly) return;
+    // Передача или слежение только что включились: чат отдаём странице,
+    // карточки — в бейджи. Управление вернулось: док снова развёрнут.
+    _collapsed = widget.state.readOnly;
   }
 
   @override
   Widget build(BuildContext context) {
-    final handedOff = widget.state.handedOff;
-    final collapsed = handedOff && _collapsed;
+    final readOnly = widget.state.readOnly;
+    final collapsed = readOnly && _collapsed;
     final source = widget.runtime;
     if (source == null) {
       return _DockBody(
         state: widget.state,
         collapsed: collapsed,
-        onToggle: handedOff ? _toggle : null,
+        onToggle: readOnly ? _toggle : null,
       );
     }
     return ModelRuntimeBuilder(
@@ -72,7 +72,7 @@ class _ChatAttentionDockState extends State<ChatAttentionDock> {
         state: widget.state,
         runtime: runtime,
         collapsed: collapsed,
-        onToggle: handedOff ? _toggle : null,
+        onToggle: readOnly ? _toggle : null,
       ),
     );
   }
@@ -103,12 +103,13 @@ class _DockBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final model = runtime?.modelOf(state.effectiveModelId);
-    // Чат передан другому экрану: карточки видны, но их решения меняют общий
-    // чат, поэтому действия заблокированы. Сервер отклоняет их кодом
-    // `chat_handed_off`, но показывать нажимаемую кнопку, которая не сработает,
-    // нечестно по отношению к пользователю. Исключение — отказ: остановка
-    // разрешена любому экрану, который показывает карточку.
-    final readOnly = state.handedOff;
+    // Чат передан другому экрану или открыт как слежение: карточки видны, но
+    // их решения меняют общий чат, поэтому действия заблокированы. Сервер
+    // отклоняет их кодами `chat_handed_off` и `follow_mode_read_only`, но
+    // показывать нажимаемую кнопку, которая не сработает, нечестно по
+    // отношению к пользователю. Исключение — отказ: остановка разрешена любому
+    // экрану, который показывает карточку.
+    final readOnly = state.readOnly;
     // Массовое подтверждение не должно включать карточки, которые сервер
     // всё равно отклонит: без доверия или без возможности показать действия.
     final approvable = [
@@ -888,7 +889,7 @@ class _DenyReasonDialogState extends State<_DenyReasonDialog> {
     final draft = request.answerDraft;
     setState(() {
       _conflict = conflict;
-      _readOnly = state.handedOff;
+      _readOnly = state.readOnly;
     });
     // Пока пользователь сам печатает, его текст не перезаписывается. Если
     // конфликта нет, значит последняя правка пришла с сервера и её нужно

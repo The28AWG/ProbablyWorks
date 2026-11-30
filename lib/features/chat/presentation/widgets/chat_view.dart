@@ -374,7 +374,7 @@ class _ChatBodyState extends State<ChatBody> {
         final forkTitle = chat.title.isEmpty ? l10n.chatsNew : chat.title;
         // Пустой чат (в том числе новый): композер по центру под приветствием. Как только появилось
         // сообщение или ход начался, композер уходит вниз. Переход сохраняет состояние композера (фокус, текст).
-        final readOnly = chat.isSubagent || state.handedOff;
+        final readOnly = chat.isSubagent || state.readOnly;
         final sideChatsEnabled =
             bloc.supportsSideChats && !readOnly && !state.unsaved;
         final unknownDevice = l10n.chatPresenceUnknownDevice;
@@ -533,7 +533,7 @@ class _ChatBodyState extends State<ChatBody> {
                                         // Новый чат ещё не существует на
                                         // сервере: передавать нечего.
                                         !state.unsaved &&
-                                        !state.handedOff
+                                        !state.readOnly
                                     ? bloc.handoffTo
                                     : null,
                                 handoffChatId: state.chatId,
@@ -572,6 +572,22 @@ class _ChatBodyState extends State<ChatBody> {
                             onPressed: () => unawaited(_returnHandoff(bloc)),
                             child: Text(l10n.chatHandedOffTakeBack),
                           ),
+                  ),
+                if (state.following)
+                  AppBanner(
+                    tone: AppTone.info,
+                    icon: Icons.visibility_outlined,
+                    message: l10n.chatFollowingOn(switch (state.followSource) {
+                      final source? when source.deviceName.isNotEmpty =>
+                        source.deviceName,
+                      final source? when source.label.isNotEmpty =>
+                        source.label,
+                      _ => unknownDevice,
+                    }),
+                    action: TextButton(
+                      onPressed: () => unawaited(_stopFollowing(bloc)),
+                      child: Text(l10n.chatFollowingStop),
+                    ),
                   ),
                 Expanded(
                   child: Stack(
@@ -1225,6 +1241,19 @@ class _ChatBodyState extends State<ChatBody> {
     AppSnackBar.show(
       context,
       AppLocalizations.of(context).chatHandedOffTakeBackFailed,
+    );
+  }
+
+  /// Выключает режим слежения и возвращает ввод на этот экран.
+  ///
+  /// Слежение не забирает управление у источника, поэтому подтверждение не
+  /// нужно: это выход из наблюдения, а не передача чата.
+  Future<void> _stopFollowing(ChatBloc bloc) async {
+    final stopped = await bloc.stopFollowing();
+    if (!mounted || stopped) return;
+    AppSnackBar.show(
+      context,
+      AppLocalizations.of(context).chatFollowingStopFailed,
     );
   }
 

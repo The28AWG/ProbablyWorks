@@ -1439,6 +1439,11 @@ final class ApiServer {
       return _updateChatSubscriptions(request);
     }
     if (rest.length == 1 &&
+        rest.first == 'follow' &&
+        request.method == 'DELETE') {
+      return _stopFollowing(request);
+    }
+    if (rest.length == 1 &&
         rest.first == 'handoffs' &&
         request.method == 'GET') {
       return _listHandoffs(request);
@@ -1631,6 +1636,8 @@ final class ApiServer {
       'supportsHandoff': true,
       // Новый сервер умеет переносить рабочую область, а не один чат.
       'supportsWorkspace': true,
+      // Новый сервер умеет режим слежения вторым экраном.
+      'supportsFollow': true,
       // Новый сервер умеет открыть окно «Добавить с телефона».
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
@@ -1727,6 +1734,18 @@ final class ApiServer {
     final hasActiveArea = activeArea != null;
     final hasActiveProject = body.containsKey('activeProjectId');
     final activeProjectId = body['activeProjectId'];
+    // Follow — короткий fingerprint источника. Явный null выключает режим
+    // наблюдения, отсутствие поля сохраняет прежнее значение.
+    final hasFollowSession = body.containsKey('followSession');
+    final followSession = body['followSession'];
+    // Верхнее видимое сообщение источника. Явный null означает «у конца
+    // ленты»; отсутствие поля не затирает уже опубликованную позицию.
+    final hasVisibleSeq = body.containsKey('lastVisibleSeq');
+    final rawVisibleSeq = body['lastVisibleSeq'];
+    final lastVisibleSeq =
+        rawVisibleSeq is num && rawVisibleSeq.isFinite && rawVisibleSeq >= 0
+        ? rawVisibleSeq.toInt()
+        : null;
     final session = _clientSessions.updatePresence(
       sessionId,
       focused: focused is bool ? focused : null,
@@ -1747,6 +1766,12 @@ final class ApiServer {
           ? activeProjectId
           : null,
       activeProjectIdSpecified: hasActiveProject,
+      followSession: followSession is String && followSession.isNotEmpty
+          ? followSession
+          : null,
+      followSessionSpecified: hasFollowSession,
+      lastVisibleSeq: lastVisibleSeq,
+      lastVisibleSeqSpecified: hasVisibleSeq,
       revision: revision is num && revision.isFinite ? revision.toInt() : null,
     );
     if (session == null) {
@@ -1847,6 +1872,7 @@ final class ApiServer {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsFollow': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -1885,6 +1911,7 @@ final class ApiServer {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsFollow': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -3627,6 +3654,25 @@ final class ApiServer {
     _json(request.response, HttpStatus.noContent, {});
   }
 
+  /// Выключает режим слежения на текущем экране.
+  ///
+  /// Идемпотентно: экран, который не следил, получает тот же `204`. Ввод снова
+  /// доступен, только если чат не передан другому экрану: follow и `move` —
+  /// разные ограничения и проверяются независимо.
+  Future<void> _stopFollowing(HttpRequest request) {
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.gone,
+        'session_expired',
+        'session is unknown or expired',
+      );
+    }
+    _clientSessions.stopFollowing(session.id);
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
   /// Снимок handoff для текущего представления.
   ///
   /// Входящие запросы нужны целевому экрану для баннера, исходящие — источнику
@@ -3645,6 +3691,9 @@ final class ApiServer {
   /// чтобы устаревшее окно не отняло управление у нового.
   Future<void> _requestHandoff(HttpRequest request) async {
     final session = _requireHandoffSession(request);
+    // Наблюдатель не распоряжается чужим вниманием: чтобы передать чат или
+    // позвать второй экран, он должен сначала выйти из слежения.
+    _requireNotFollowing(session);
     final body = await _body(request);
     final chatId = _string(body, 'chatId');
     final targetFingerprint = _string(body, 'targetSession');
@@ -3816,6 +3865,20 @@ final class ApiServer {
         'the handoff request is no longer available',
       );
     }
+    // `mirror` — не передача управления, а второй экран. Если целевой клиент
+    // умеет follow, после подтверждения он становится наблюдателем: следует
+    // за активным чатом и позицией источника, а сервер отклоняет его
+    // изменения. Старый клиент с одним `handoff` открывает чат как раньше и
+    // остаётся полноценным экраном. Владение чатом не меняется.
+    final target = _clientSessions.byId(accepted.toSessionId);
+    if (accepted.mode == HandoffMode.mirror &&
+        target?.capabilities?.follow == true) {
+      _clientSessions.startFollowing(
+        accepted.toSessionId,
+        accepted.fromSessionId,
+        chatId: accepted.chatId,
+      );
+    }
     _emitHandoffAccepted(accepted);
     _json(request.response, HttpStatus.ok, _handoffAcceptedJson(accepted));
     return Future<void>.value();
@@ -3912,6 +3975,7 @@ final class ApiServer {
     'revision': _handoffs.revision,
     'supportsHandoff': true,
     'supportsWorkspace': true,
+    'supportsFollow': true,
     'pending': [
       for (final request in _handoffs.pendingForSession(session.id))
         _handoffRequestJson(request),
@@ -4073,17 +4137,38 @@ final class ApiServer {
     }
   }
 
+  /// Запрещает действия, которые меняют общий чат, на следящем экране.
+  ///
+  /// Слежение — это наблюдение, а не второй пульт. Даже без `move` планшет с
+  /// сенсорным экраном не должен незаметно отправить сообщение, поменять
+  /// очередь или открыть гостевую ссылку. Ошибка отдельная от
+  /// `chat_handed_off`: пользователь должен понимать, что экран именно
+  /// следит, а не что чат забрали.
+  void _requireNotFollowing(ClientSession? session) {
+    if (session?.isFollowing != true) return;
+    throw const AgentApiException(
+      HttpStatus.conflict,
+      'follow_mode_read_only',
+      'the screen is following another screen and cannot change the chat',
+    );
+  }
+
   /// Проверяет, что текущее представление владеет чатом после `move`.
   ///
   /// Проверка стоит на всех изменяющих маршрутах чата, а не только в
   /// отправке сообщения: очередь, черновик, правки, метаданные, ход и решения
-  /// по карточкам тоже меняют общее состояние. Чтение, отметка прочтения и
-  /// присутствие остаются доступны: источник должен видеть, что работа
-  /// продолжена.
+  /// по карточкам тоже меняют общее состояние. Чтение и присутствие остаются
+  /// доступны: источник должен видеть, что работа продолжена. Отметка
+  /// прочтения — исключение: она двигает общий курсор, поэтому следящий экран
+  /// отдельно отклоняется в `_markChatRead`.
   void _requireChatOwner(HttpRequest request, String chatId) {
+    final session = _requestSession(request);
+    // Следящий экран — только наблюдатель. Проверка стоит до владельца: даже
+    // если чат никому не передан, планшет не должен незаметно менять общий
+    // чат с сенсорного экрана.
+    _requireNotFollowing(session);
     final owner = _handoffs.ownerOf(chatId);
     if (owner == null) return;
-    final session = _requestSession(request);
     if (session != null && session.id == owner.ownerSessionId) return;
     throw const AgentApiException(
       HttpStatus.conflict,
@@ -4132,8 +4217,10 @@ final class ApiServer {
   static bool _isChatMutation(HttpRequest request, List<String> rest) {
     if (request.method == 'GET') return false;
     if (rest.length > 1 && (rest[1] == 'read' || rest[1] == 'presence')) {
-      // Прочтение и присутствие не меняют содержимое чата: наблюдателю
-      // полезно отмечать прочитанное и оставаться видимым.
+      // Прочтение и присутствие не меняют содержимое чата, поэтому проверку
+      // владельца они обходят. Следящий экран при этом отдельно отклоняется в
+      // `_markChatRead`: курсор прочтения общий, и наблюдатель не должен
+      // гасить непрочитанное у источника. Присутствие наблюдателю разрешено.
       return false;
     }
     return true;
@@ -4448,6 +4535,15 @@ final class ApiServer {
       'openChatIds': (session.workspaceChatIds.toList()..sort()),
       'activeArea': session.activeArea,
       'activeProjectId': session.activeProjectId,
+      // Режим наблюдения: источник отдаётся коротким fingerprint, как и id
+      // сессий. Следящий экран по этому полю открывает тот же чат и скрывает
+      // ввод; сервер отдельно отклоняет его изменения.
+      'followSession': session.followSessionId == null
+          ? null
+          : ApiAccessLog.fingerprint(session.followSessionId!),
+      // Позиция внимания источника, а не его курсор прочтения. null — у конца
+      // ленты или позиция ещё не публиковалась.
+      'lastVisibleSeq': session.lastVisibleSeq,
       // Именно экран, а не всё устройство: фоновое окно того же клиента не
       // должно выглядеть как «пользователь здесь» и глушить уведомления.
       'active': session.isPresentAt(now, _clientSessions.activeTimeout),
@@ -5259,6 +5355,10 @@ final class ApiServer {
   }
 
   Future<void> _createChat(HttpRequest request) async {
+    // Следящий экран не создаёт новый чат: follow — это наблюдение, а не
+    // второй пульт. Проверка нужна здесь, потому что у создания ещё нет id,
+    // который получает `_requireChatOwner` на изменяющих маршрутах.
+    _requireNotFollowing(_requestSession(request));
     final body = await _body(request);
     final chat = await _backend.createChat(_string(body, 'hostId'));
     _json(
@@ -6013,6 +6113,10 @@ final class ApiServer {
   /// двигает курсор назад. `chatReadChanged` нужен остальным окнам: список
   /// чатов уменьшает unread, а позиция прокрутки у каждого устройства своя.
   Future<void> _markChatRead(HttpRequest request, String chatId) async {
+    // Курсор прочтения общий на чат, а не на экран. Следящий экран показывает
+    // чужое внимание и не должен гасить непрочитанное у источника, поэтому
+    // отметка прочтения для него запрещена — как и в клиенте.
+    _requireNotFollowing(_requestSession(request));
     final body = await _body(request);
     final raw = body['seq'];
     if (raw is! num || !raw.isFinite) {
@@ -7606,6 +7710,7 @@ ApprovalLookupApi _requireApprovalLookup(Object backend) {
       'supportsControl': true,
       'supportsHandoff': true,
       'supportsWorkspace': true,
+      'supportsFollow': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
