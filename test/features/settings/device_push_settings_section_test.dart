@@ -7,6 +7,7 @@ import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 
 /// Адаптер адресного push и реестра устройств для проверки раздела настроек.
@@ -62,6 +63,20 @@ final class _FakeDevicePush implements DevicePushApi, ClientDevicesApi {
 
   @override
   bool get supportsClientDevices => true;
+
+  @override
+  bool get supportsApprovalPolicy => false;
+
+  @override
+  bool get canBootstrapApprovals => false;
+
+  @override
+  Future<void> setClientDeviceApprovalPolicy(
+    String id,
+    DeviceApprovalPolicy policy, {
+    required int expectedRevision,
+    bool bootstrap = false,
+  }) => Future<void>.value();
 
   @override
   Stream<List<ClientDeviceView>> get clientDevices =>

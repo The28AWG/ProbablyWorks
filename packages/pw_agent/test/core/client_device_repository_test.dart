@@ -299,6 +299,9 @@ void main() {
     );
     expect(trusted?.trusted, isTrue);
     expect(trusted?.trustedAt?.toUtc(), DateTime.utc(2026, 11, 24, 12));
+    // Сопряжение выдаёт только безопасный минимум и поднимает ревизию.
+    expect(trusted?.approvalPolicy, DeviceApprovalPolicy.safe);
+    expect(trusted?.approvalPolicyRevision, 1);
     expect(await repository.verifyTrust('install-1', hash), isTrue);
     expect(await repository.verifyTrust('install-1', 'b' * 64), isFalse);
     expect(await repository.hasTrustedDevices(), isTrue);
@@ -314,13 +317,71 @@ void main() {
     );
     expect(after.trusted, isTrue);
     expect(after.trustedAt?.toUtc(), DateTime.utc(2026, 11, 24, 12));
+    expect(after.approvalPolicy, DeviceApprovalPolicy.safe);
 
     final revoked = await repository.revokeTrust('install-1');
     expect(revoked?.trusted, isFalse);
     expect(revoked?.trustedAt, isNull);
+    expect(revoked?.approvalPolicy, DeviceApprovalPolicy.none);
+    expect(revoked?.approvalPolicyRevision, greaterThan(1));
     expect(await repository.verifyTrust('install-1', hash), isFalse);
     expect(await repository.hasTrustedDevices(), isFalse);
   });
+
+  test(
+    'approval policy is changed with a revision and reset on revoke',
+    () async {
+      await repository.recordSeen(
+        id: 'install-1',
+        name: 'Mac',
+        platform: 'macos',
+        app: 'ProbablyWorks',
+        appVersion: '2.0.0',
+        lastSeenAt: DateTime.utc(2026, 11, 24, 10),
+      );
+      final trusted = await repository.setTrust(
+        id: 'install-1',
+        credentialHash: 'a' * 64,
+        at: DateTime.utc(2026, 11, 24, 11),
+      );
+      expect(trusted?.approvalPolicyRevision, 1);
+
+      final granted = await repository.setApprovalPolicy(
+        id: 'install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision: 1,
+      );
+      expect(granted?.approvalPolicy, DeviceApprovalPolicy.destructive);
+      expect(granted?.approvalPolicyRevision, 2);
+
+      // Устаревшее окно не перезаписывает уже выданное право.
+      expect(
+        () => repository.setApprovalPolicy(
+          id: 'install-1',
+          policy: DeviceApprovalPolicy.none,
+          expectedRevision: 1,
+        ),
+        throwsA(isA<DeviceApprovalPolicyRevisionConflict>()),
+      );
+      expect(
+        (await repository.list()).single.approvalPolicy,
+        DeviceApprovalPolicy.destructive,
+      );
+
+      final revoked = await repository.revokeTrust('install-1');
+      expect(revoked?.approvalPolicy, DeviceApprovalPolicy.none);
+      expect(revoked?.approvalPolicyRevision, 3);
+
+      // Повторное сопряжение начинает заново с safe.
+      final repaired = await repository.setTrust(
+        id: 'install-1',
+        credentialHash: 'b' * 64,
+        at: DateTime.utc(2026, 11, 24, 12),
+      );
+      expect(repaired?.approvalPolicy, DeviceApprovalPolicy.safe);
+      expect(repaired?.approvalPolicyRevision, 4);
+    },
+  );
 
   test('trust configuration uses a revision', () async {
     expect(await repository.trustConfig(), const DeviceTrustConfig());

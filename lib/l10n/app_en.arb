@@ -1549,9 +1549,13 @@
   "@approvalRiskDestructive": {
     "description": "Label on an approval card whose action can delete data or run an arbitrary command."
   },
+  "approvalPolicyForbidden": "This device's approval policy does not allow this action. Change it in Settings → Trusted devices on a device with full approval access, or continue on another device.",
+  "@approvalPolicyForbidden": {
+    "description": "Shown instead of approval buttons when the saved device approval policy forbids the action."
+  },
   "approvalTrustedDeviceRequired": "This action can be approved only on a trusted device. Pair this device in Settings → Trusted devices or continue on another one.",
   "@approvalTrustedDeviceRequired": {
-    "description": "Shown instead of approval buttons when a destructive action comes to an untrusted device."
+    "description": "Shown instead of approval buttons when an old server asks for a trusted device and does not know the approval policy."
   },
   "questionTitle": "The agent asks",
   "@questionTitle": {
@@ -5439,6 +5443,30 @@
   "@settingsTrustedDevicesRecoveryKeySaved": {"description": "Closes the recovery key dialog after the user saved it."},
   "settingsTrustedDevicesNoRecoveryKey": "No recovery key is set. Turn the requirement off and on again to issue one.",
   "@settingsTrustedDevicesNoRecoveryKey": {"description": "Warns that the trusted-device fence has no recovery key."},
+  "settingsTrustedDevicesApprovalHintTitle": "Approval policy",
+  "@settingsTrustedDevicesApprovalHintTitle": {"description": "Title of the device approval policy explanation."},
+  "settingsTrustedDevicesApprovalHint": "“All” allows commands, deletion and moves. “Safe” allows only reads and writes. “Unavailable” shows the status but cannot approve. A device with full access can grant it to another; lowering the policy is always available.",
+  "@settingsTrustedDevicesApprovalHint": {"description": "Explains what the three device approval policies allow."},
+  "settingsTrustedDevicesApprovalAll": "Approvals: all",
+  "@settingsTrustedDevicesApprovalAll": {"description": "Device approval policy that includes destructive actions."},
+  "settingsTrustedDevicesApprovalSafe": "Approvals: safe only",
+  "@settingsTrustedDevicesApprovalSafe": {"description": "Device approval policy limited to safe actions."},
+  "settingsTrustedDevicesApprovalNone": "Approvals: unavailable",
+  "@settingsTrustedDevicesApprovalNone": {"description": "Device approval policy that cannot approve anything."},
+  "settingsTrustedDevicesApprovalChange": "Change approval policy",
+  "@settingsTrustedDevicesApprovalChange": {"description": "Tooltip of the approval policy menu on a trusted device."},
+  "settingsTrustedDevicesApprovalGrantor": "{name} can grant full approval access to this device.",
+  "@settingsTrustedDevicesApprovalGrantor": {"description": "Names the device that can grant destructive approvals.", "placeholders": {"name": {"type": "String"}}},
+  "settingsTrustedDevicesApprovalNoGrantor": "No device currently has full approval access. Grant it on the agent's local screen.",
+  "@settingsTrustedDevicesApprovalNoGrantor": {"description": "Explains that no device can grant destructive approvals."},
+  "settingsTrustedDevicesApprovalBootstrapTitle": "Allow destructive actions?",
+  "@settingsTrustedDevicesApprovalBootstrapTitle": {"description": "Title of the local bootstrap confirmation."},
+  "settingsTrustedDevicesApprovalBootstrapConfirm": "This device will be able to approve commands, deletion and moves. The server accepts this only from the app on the agent's machine and only for this device.",
+  "@settingsTrustedDevicesApprovalBootstrapConfirm": {"description": "Explains the local approval bootstrap."},
+  "settingsTrustedDevicesApprovalBootstrapAction": "Allow destructive actions",
+  "@settingsTrustedDevicesApprovalBootstrapAction": {"description": "Button that grants destructive approvals to the local device."},
+  "settingsTrustedDevicesApprovalChanged": "Approval policy updated",
+  "@settingsTrustedDevicesApprovalChanged": {"description": "Snackbar after changing a device approval policy."},
   "agentProfilesPairingCode": "Pairing code (optional)",
   "@agentProfilesPairingCode": {"description": "Optional field for the one-time code from a trusted device."},
   "agentProfilesPairingHint": "Only needed when the agent requires a trusted device.",

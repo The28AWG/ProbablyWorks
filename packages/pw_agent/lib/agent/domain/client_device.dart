@@ -20,6 +20,8 @@ final class ClientDevice {
     this.nameCustom = false,
     this.capabilities,
     this.capabilitiesRevision = 0,
+    this.approvalPolicy = DeviceApprovalPolicy.none,
+    this.approvalPolicyRevision = 0,
     this.trusted = false,
     this.trustedAt,
   });
@@ -59,6 +61,22 @@ final class ClientDevice {
   /// сообщает клиенту, с какого значения продолжать после reload.
   final int capabilitiesRevision;
 
+  /// Право устройства подтверждать решения по карточкам.
+  ///
+  /// Это серверная политика, а не манифест интерфейса и не производная от
+  /// [trusted]: ключ устройства доказывает, что представление прошло
+  /// сопряжение, но не даёт права на опасные действия. Ноль записей и старые
+  /// клиенты получают [DeviceApprovalPolicy.none], пока сопряжение не выдаст
+  /// `safe`.
+  final DeviceApprovalPolicy approvalPolicy;
+
+  /// Монотонная ревизия политики подтверждений.
+  ///
+  /// Отдельная от [capabilitiesRevision] и [trustedAt]: две формы настроек
+  /// не должны затирать друг друга. Устаревшая ревизия в запросе на изменение
+  /// не применяется, а сервер возвращает текущую.
+  final int approvalPolicyRevision;
+
   /// Устройство прошло сопряжение и имеет собственный ключ-секрет.
   ///
   /// Сам секрет в реестре не хранится: только его SHA-256. Флаг означает, что
@@ -74,7 +92,9 @@ final class ClientDevice {
   /// [capabilities] нельзя сбросить в `null`: манифест приходит рукопожатием
   /// или отдельным обновлением, а старый клиент не должен стирать последний
   /// известный набор. [trustedAt] тоже не сбрасывается неявно: отзыв доверия
-  /// выполняется отдельным методом репозитория.
+  /// выполняется отдельным методом репозитория. [approvalPolicy] меняется
+  /// только явным методом, чтобы сопряжение или отзыв не оставляли старое
+  /// право молча.
   ClientDevice copyWith({
     String? id,
     String? name,
@@ -86,6 +106,8 @@ final class ClientDevice {
     DateTime? lastSeenAt,
     DeviceCapabilities? capabilities,
     int? capabilitiesRevision,
+    DeviceApprovalPolicy? approvalPolicy,
+    int? approvalPolicyRevision,
     bool? trusted,
     DateTime? trustedAt,
   }) => ClientDevice(
@@ -99,6 +121,9 @@ final class ClientDevice {
     lastSeenAt: lastSeenAt ?? this.lastSeenAt,
     capabilities: capabilities ?? this.capabilities,
     capabilitiesRevision: capabilitiesRevision ?? this.capabilitiesRevision,
+    approvalPolicy: approvalPolicy ?? this.approvalPolicy,
+    approvalPolicyRevision:
+        approvalPolicyRevision ?? this.approvalPolicyRevision,
     trusted: trusted ?? this.trusted,
     trustedAt: trustedAt ?? this.trustedAt,
   );
@@ -166,6 +191,61 @@ enum ClientDeviceNameProblem {
 
   /// Имя длиннее [ClientDevice.maxNameLength].
   tooLong,
+}
+
+/// Серверное право устройства подтверждать решения по карточкам.
+///
+/// Это не манифест интерфейса: `approvalActions` отвечает за то, умеет ли
+/// экран показать кнопки, а политика — за то, что сервер разрешит. Устройство
+/// с [none] видит статус и может отказать, но не подтверждает; [safe]
+/// подтверждает `read`/`write`; [destructive] — ещё и команды, удаление и
+/// перенос. Право нельзя вывести из [ClientDevice.trusted]: ключ доказывает
+/// сопряжение, а не разрешение на опасные действия.
+enum DeviceApprovalPolicy {
+  /// Подтверждения недоступны: только просмотр статуса и отказ.
+  none,
+
+  /// Разрешены безопасные подтверждения: чтение и обычная запись.
+  safe,
+
+  /// Разрешены все подтверждения, включая destructive.
+  destructive;
+
+  /// Разбирает значение протокола. Неизвестное значение — [none], чтобы
+  /// опечатка или старый клиент не получили больше прав.
+  static DeviceApprovalPolicy parse(Object? value) => switch (value) {
+    'safe' => DeviceApprovalPolicy.safe,
+    'destructive' => DeviceApprovalPolicy.destructive,
+    _ => DeviceApprovalPolicy.none,
+  };
+
+  /// Имя в JSON и поле снимка.
+  String get wireName => name;
+
+  /// Может ли устройство подтверждать обычные действия.
+  bool get allowsApprovals => this != DeviceApprovalPolicy.none;
+
+  /// Может ли устройство подтверждать destructive-действия.
+  bool get allowsDestructiveApprovals =>
+      this == DeviceApprovalPolicy.destructive;
+
+  /// Сравнение прав: больше — шире.
+  bool isAtLeast(DeviceApprovalPolicy other) => index >= other.index;
+}
+
+/// Политику подтверждений изменили из другого окна.
+///
+/// [currentRevision] — ревизия, которая уже лежит в хранилище. Сервер
+/// возвращает её клиенту, чтобы тот перечитал снимок и повторил решение с
+/// актуальным номером.
+final class DeviceApprovalPolicyRevisionConflict implements Exception {
+  const DeviceApprovalPolicyRevisionConflict(this.currentRevision);
+
+  final int currentRevision;
+
+  @override
+  String toString() =>
+      'DeviceApprovalPolicyRevisionConflict(currentRevision: $currentRevision)';
 }
 
 /// Общая настройка доверия устройств.

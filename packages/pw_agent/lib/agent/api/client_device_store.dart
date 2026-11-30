@@ -60,16 +60,32 @@ abstract interface class ClientDeviceStore {
   ///
   /// [credentialHash] — SHA-256 от секрета в hex; сам секрет в реестр не
   /// попадает. Повторное сопряжение заменяет хеш и увеличивает поколение.
-  /// Возвращает `null`, если устройства нет.
+  /// Сопряжение всегда начинает политику подтверждений с `safe` и поднимает
+  /// её ревизию: даже если раньше устройство было полным, новый ключ не должен
+  /// молча унаследовать право на опасные действия. Возвращает `null`, если
+  /// устройства нет.
   Future<ClientDevice?> setTrust({
     required String id,
     required String credentialHash,
     required DateTime at,
   });
 
+  /// Меняет серверную политику подтверждений устройства.
+  ///
+  /// [expectedRevision] — ревизия, которую видел клиент. Если она уже
+  /// устарела, бросает [DeviceApprovalPolicyRevisionConflict]. Возвращает
+  /// `null`, если устройства нет.
+  Future<ClientDevice?> setApprovalPolicy({
+    required String id,
+    required DeviceApprovalPolicy policy,
+    required int expectedRevision,
+  });
+
   /// Снимает доверие и удаляет хеш секрета.
   ///
-  /// Возвращает `null`, если устройства нет. Повторный отзыв безопасен.
+  /// Политика подтверждений сбрасывается в `none`: отозванное устройство не
+  /// должно сохранять право на действия. Возвращает `null`, если устройства
+  /// нет. Повторный отзыв безопасен.
   Future<ClientDevice?> revokeTrust(String id);
 
   /// Совпадает ли секрет с сохранённым хешем.

@@ -143,6 +143,7 @@ class ApprovalRequest {
     this.grantable = true,
     this.risk = ApprovalRisk.write,
     this.requiresTrustedDevice = false,
+    this.requiresApprovalPolicy = false,
     this.answerDraft = InteractionDraft.empty,
   });
 
@@ -178,6 +179,16 @@ class ApprovalRequest {
   /// поведение: кнопки показывает манифест возможностей.
   final bool requiresTrustedDevice;
 
+  /// Серверная политика подтверждений текущего устройства не разрешает это
+  /// действие.
+  ///
+  /// В отличие от [requiresTrustedDevice], это не только destructive: политика
+  /// `none` запрещает и безопасные подтверждения. Поле приходит от сервера,
+  /// который уже знает сохранённую политику, а не из манифеста интерфейса.
+  /// Старый сервер его не присылает, и тогда остаётся прежняя проверка по
+  /// [requiresTrustedDevice].
+  final bool requiresApprovalPolicy;
+
   /// Черновик причины отказа, общий для всех устройств.
   ///
   /// Причина необязательна, но пользователь может начать формулировать её на
@@ -197,6 +208,7 @@ class ApprovalRequest {
     bool? grantable,
     ApprovalRisk? risk,
     bool? requiresTrustedDevice,
+    bool? requiresApprovalPolicy,
     InteractionDraft? answerDraft,
   }) => ApprovalRequest(
     id: id ?? this.id,
@@ -210,6 +222,8 @@ class ApprovalRequest {
     grantable: grantable ?? this.grantable,
     risk: risk ?? this.risk,
     requiresTrustedDevice: requiresTrustedDevice ?? this.requiresTrustedDevice,
+    requiresApprovalPolicy:
+        requiresApprovalPolicy ?? this.requiresApprovalPolicy,
     answerDraft: answerDraft ?? this.answerDraft,
   );
 }

@@ -74,6 +74,28 @@ void main() {
     expect(requests, isNot(contains('DELETE /api/v1/client/session')));
   });
 
+  test('keeps the local bootstrap token for the GUI', () async {
+    // Токен из `daemon.json` не должен теряться, когда discovery подставляет
+    // API-токен: без него приложение на машине агента не выдаст bootstrap.
+    final paths = AppPaths.forSupport(temp);
+    paths.daemonInfo.writeAsStringSync(
+      LocalDaemonInfo(
+        pid: 42,
+        port: server.port,
+        token: token,
+        localToken: 'local-bootstrap',
+        startedAt: DateTime.utc(2026, 11, 12),
+      ).encode(),
+    );
+
+    final discovery = LocalDaemonDiscovery(paths);
+    addTearDown(discovery.dispose);
+    final info = await discovery.find();
+
+    expect(info?.token, token);
+    expect(info?.localToken, 'local-bootstrap');
+  });
+
   test('ignores a daemon with an invalid token', () async {
     final paths = AppPaths.forSupport(temp);
     paths.daemonInfo.writeAsStringSync(

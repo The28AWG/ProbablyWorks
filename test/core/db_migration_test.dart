@@ -288,6 +288,39 @@ AppDatabase _openReadV34() => AppDatabase(
   ),
 );
 
+/// База v40 с сопряжённым устройством: проверяет политику подтверждений.
+AppDatabase _openDevicesV40() => AppDatabase(
+  NativeDatabase.memory(
+    setup: (raw) {
+      raw
+        ..execute(
+          'CREATE TABLE client_devices ('
+          'client_id TEXT NOT NULL PRIMARY KEY, '
+          "name TEXT NOT NULL DEFAULT '', "
+          'name_custom INTEGER NOT NULL DEFAULT 0, '
+          "platform TEXT NOT NULL DEFAULT '', "
+          "app TEXT NOT NULL DEFAULT '', "
+          "app_version TEXT NOT NULL DEFAULT '', "
+          "capabilities TEXT NOT NULL DEFAULT '', "
+          'capabilities_revision INTEGER NOT NULL DEFAULT 0, '
+          'trusted INTEGER NOT NULL DEFAULT 0, '
+          'trusted_at INTEGER, '
+          "credential_hash TEXT NOT NULL DEFAULT '', "
+          'trust_generation INTEGER NOT NULL DEFAULT 0, '
+          'first_seen_at INTEGER NOT NULL, '
+          'last_seen_at INTEGER NOT NULL)',
+        )
+        ..execute(
+          'INSERT INTO client_devices '
+          '(client_id, trusted, credential_hash, first_seen_at, last_seen_at) '
+          "VALUES ('paired', 1, 'hash', 0, 0), "
+          "('unpaired', 0, '', 0, 0)",
+        )
+        ..execute('PRAGMA user_version = 40');
+    },
+  ),
+);
+
 /// База v35 с настройкой доверия без ключа восстановления.
 AppDatabase _openReadV35() => AppDatabase(
   NativeDatabase.memory(
@@ -1264,6 +1297,35 @@ void main() {
         .customSelect('SELECT capabilities_revision FROM client_devices')
         .getSingle();
     expect(device.read<int>('capabilities_revision'), 0);
+  });
+
+  test('v40 → v41 adds the device approval policy', () async {
+    final db = _openDevicesV40();
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect("SELECT name FROM pragma_table_info('client_devices')")
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(
+      columns,
+      containsAll(['approval_policy', 'approval_policy_revision']),
+    );
+    final rows = await db
+        .customSelect(
+          'SELECT client_id, approval_policy, approval_policy_revision '
+          'FROM client_devices ORDER BY client_id',
+        )
+        .get();
+    // Сопряжённое устройство сохраняет прежнее право на опасные действия, а
+    // несопряжённое — прежнее право на безопасные: обновление не отнимает
+    // возможность подтверждать записи молча.
+    expect(rows.first.read<String>('client_id'), 'paired');
+    expect(rows.first.read<String>('approval_policy'), 'destructive');
+    expect(rows.first.read<int>('approval_policy_revision'), 1);
+    expect(rows.last.read<String>('client_id'), 'unpaired');
+    expect(rows.last.read<String>('approval_policy'), 'safe');
+    expect(rows.last.read<int>('approval_policy_revision'), 1);
   });
 
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {

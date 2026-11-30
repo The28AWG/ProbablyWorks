@@ -42,7 +42,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 40;
+  static const currentSchemaVersion = 41;
 
   static const _uuid = Uuid();
 
@@ -315,6 +315,32 @@ class AppDatabase extends _$AppDatabase {
           await _hasTable('client_devices') &&
           !await _hasColumn('client_devices', 'capabilities_revision')) {
         await m.addColumn(clientDevices, clientDevices.capabilitiesRevision);
+      }
+      // Версия 41: серверная политика подтверждений устройства. Ключ
+      // сопряжения больше не означает право на опасные действия, поэтому у
+      // политики отдельная колонка и ревизия. Обновление не отнимает право
+      // молча: сопряжённое устройство получает `destructive`, как и раньше, а
+      // несопряжённое — `safe`, то есть прежнюю возможность подтверждать
+      // обычные записи. `none` остаётся устройствам, которые появятся после
+      // миграции и ещё не сопряжены.
+      if (from < 41 && await _hasTable('client_devices')) {
+        if (!await _hasColumn('client_devices', 'approval_policy')) {
+          await m.addColumn(clientDevices, clientDevices.approvalPolicy);
+        }
+        if (!await _hasColumn('client_devices', 'approval_policy_revision')) {
+          await m.addColumn(
+            clientDevices,
+            clientDevices.approvalPolicyRevision,
+          );
+        }
+        await customStatement(
+          "UPDATE client_devices SET approval_policy = 'destructive', "
+          'approval_policy_revision = 1 WHERE trusted = 1',
+        );
+        await customStatement(
+          "UPDATE client_devices SET approval_policy = 'safe', "
+          'approval_policy_revision = 1 WHERE trusted = 0',
+        );
       }
     },
   );

@@ -193,6 +193,7 @@ Future<bool> _bootstrapDaemon(
   final remote = RemoteAgentApi(
     baseUri: Uri.parse('http://127.0.0.1:${daemon.port}'),
     token: daemon.token,
+    localBootstrapToken: daemon.localToken,
     clientHeaders: clientInfo.headers,
     capabilities: clientInfo.capabilities,
     deviceCredentials: SecretDeviceCredentialStore(getIt<SecretStore>()),

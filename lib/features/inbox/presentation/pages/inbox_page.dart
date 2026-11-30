@@ -146,7 +146,8 @@ class _InboxBody extends StatelessWidget {
         for (final approval in item.approvals)
           if (handedOffTo == null &&
               capabilities.approvalActions &&
-              !approval.requiresTrustedDevice)
+              !(approval.requiresApprovalPolicy ||
+                  approval.requiresTrustedDevice))
             approval,
       ];
       if (approvable.length > 1) {
@@ -345,10 +346,15 @@ class _ApprovalInboxCard extends StatelessWidget {
     // Отказ доступен и без доверия, а подтверждение — только там, где сервер
     // его примет.
     final canShowActions = capabilities.approvalActions;
-    final blockedByTrust = canShowActions && request.requiresTrustedDevice;
+    final blockedByPolicy = canShowActions && request.requiresApprovalPolicy;
+    // Старый сервер не знает политику: подсказка ведёт к сопряжению.
+    final blockedByTrust =
+        canShowActions &&
+        !request.requiresApprovalPolicy &&
+        request.requiresTrustedDevice;
     final owner = handedOffTo;
     final canDecide =
-        owner == null && canShowActions && !request.requiresTrustedDevice;
+        owner == null && canShowActions && !blockedByPolicy && !blockedByTrust;
     final destructive = request.risk == ApprovalRisk.destructive;
     return ActionCard(
       title: l10n.inboxApprovalTitle,
@@ -390,13 +396,17 @@ class _ApprovalInboxCard extends StatelessWidget {
           )
         else if (!canDecide)
           Text(
-            blockedByTrust
+            blockedByPolicy
+                ? l10n.approvalPolicyForbidden
+                : blockedByTrust
                 ? l10n.approvalTrustedDeviceRequired
                 : l10n.approvalDeviceUnsupported,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: toneColors(
                 context,
-                blockedByTrust ? AppTone.warning : AppTone.info,
+                blockedByPolicy || blockedByTrust
+                    ? AppTone.warning
+                    : AppTone.info,
               ).foreground,
             ),
           ),

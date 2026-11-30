@@ -292,6 +292,13 @@ const mutatingRoutes = <MutatingRouteContract>[
   ),
   MutatingRouteContract(
     'PUT',
+    '/api/v1/client/devices/{id}/approval-policy',
+    'session',
+    handler: '_setApprovalPolicy',
+    note: 'Политика приходит в снимке устройств и clientSessionsChanged.',
+  ),
+  MutatingRouteContract(
+    'PUT',
     '/api/v1/client/devices/{id}/control',
     'session',
     handler: '_takeControl',
@@ -1022,7 +1029,7 @@ const mutatingBranchBudget = <String, int>{
   '_routeActions': 1,
   '_routeAttention': 5,
   '_routeChats': 26,
-  '_routeClient': 28,
+  '_routeClient': 29,
   '_routeCompanion': 4,
   '_routeDevicePush': 3,
   '_routeGuestHandoff': 3,

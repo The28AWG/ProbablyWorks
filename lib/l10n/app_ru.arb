@@ -1549,9 +1549,13 @@
   "@approvalRiskDestructive": {
     "description": "Пометка на карточке подтверждения, которая может удалить данные или запустить произвольную команду."
   },
+  "approvalPolicyForbidden": "Политика подтверждений этого устройства не разрешает такое действие. Измените её в «Настройки → Доверенные устройства» на устройстве с полным доступом или продолжите на другом устройстве.",
+  "@approvalPolicyForbidden": {
+    "description": "Показывается вместо кнопок подтверждения, если сохранённая политика устройства запрещает действие."
+  },
   "approvalTrustedDeviceRequired": "Такое действие можно подтвердить только на доверенном устройстве. Сопрягите это устройство в «Настройки → Доверенные устройства» или продолжите на другом.",
   "@approvalTrustedDeviceRequired": {
-    "description": "Показывается вместо кнопок подтверждения, если опасное действие пришло на недоверенное устройство."
+    "description": "Показывается вместо кнопок подтверждения, если старый сервер требует доверенное устройство и не знает политику подтверждений."
   },
   "questionTitle": "Агент спрашивает",
   "@questionTitle": {
@@ -5422,6 +5426,30 @@
   "@settingsTrustedDevicesRecoveryKeySaved": {"description": "Закрывает диалог после того, как пользователь сохранил ключ."},
   "settingsTrustedDevicesNoRecoveryKey": "Ключ восстановления не задан. Выключите и включите требование заново, чтобы выпустить его.",
   "@settingsTrustedDevicesNoRecoveryKey": {"description": "Предупреждает, что у забора нет ключа восстановления."},
+  "settingsTrustedDevicesApprovalHintTitle": "Политика подтверждений",
+  "@settingsTrustedDevicesApprovalHintTitle": {"description": "Заголовок объяснения политики подтверждений устройств."},
+  "settingsTrustedDevicesApprovalHint": "«Все» разрешает команды, удаление и перенос. «Безопасные» — только чтение и запись. «Недоступны» — устройство видит статус, но не подтверждает. Устройство с полным доступом может выдать право другому; понизить политику можно всегда.",
+  "@settingsTrustedDevicesApprovalHint": {"description": "Объясняет три политики подтверждений устройства."},
+  "settingsTrustedDevicesApprovalAll": "Подтверждения: все",
+  "@settingsTrustedDevicesApprovalAll": {"description": "Политика устройства, включающая опасные действия."},
+  "settingsTrustedDevicesApprovalSafe": "Подтверждения: безопасные",
+  "@settingsTrustedDevicesApprovalSafe": {"description": "Политика устройства только для безопасных действий."},
+  "settingsTrustedDevicesApprovalNone": "Подтверждения: недоступны",
+  "@settingsTrustedDevicesApprovalNone": {"description": "Политика устройства без права подтверждать."},
+  "settingsTrustedDevicesApprovalChange": "Изменить политику подтверждений",
+  "@settingsTrustedDevicesApprovalChange": {"description": "Подсказка меню политики подтверждений в карточке устройства."},
+  "settingsTrustedDevicesApprovalGrantor": "{name} может выдать этому устройству полный доступ к подтверждениям.",
+  "@settingsTrustedDevicesApprovalGrantor": {"description": "Называет устройство, которое может выдать право на опасные действия.", "placeholders": {"name": {"type": "String"}}},
+  "settingsTrustedDevicesApprovalNoGrantor": "Сейчас ни у одного устройства нет полного доступа к подтверждениям. Выдайте его на локальном экране агента.",
+  "@settingsTrustedDevicesApprovalNoGrantor": {"description": "Объясняет, что выдать опасные подтверждения некому."},
+  "settingsTrustedDevicesApprovalBootstrapTitle": "Разрешить опасные действия?",
+  "@settingsTrustedDevicesApprovalBootstrapTitle": {"description": "Заголовок локального bootstrap политики."},
+  "settingsTrustedDevicesApprovalBootstrapConfirm": "Это устройство сможет подтверждать команды, удаление и перенос. Сервер принимает такое только от приложения на машине агента и только для этого устройства.",
+  "@settingsTrustedDevicesApprovalBootstrapConfirm": {"description": "Объясняет локальный bootstrap политики."},
+  "settingsTrustedDevicesApprovalBootstrapAction": "Разрешить опасные действия",
+  "@settingsTrustedDevicesApprovalBootstrapAction": {"description": "Кнопка выдачи опасных подтверждений локальному устройству."},
+  "settingsTrustedDevicesApprovalChanged": "Политика подтверждений обновлена",
+  "@settingsTrustedDevicesApprovalChanged": {"description": "Снекбар после изменения политики устройства."},
   "agentProfilesPairingCode": "Код сопряжения (необязательно)",
   "@agentProfilesPairingCode": {"description": "Необязательное поле одноразового кода с доверенного устройства."},
   "agentProfilesPairingHint": "Нужен, только если агент требует доверенное устройство.",

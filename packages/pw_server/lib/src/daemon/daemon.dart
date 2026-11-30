@@ -155,6 +155,10 @@ Future<int> runDaemon(List<String> args) async {
   final token = options.rotateToken
       ? await tokens.rotate()
       : await tokens.ensure();
+  // Токен bootstrap живёт только в файле с правами `0600`. Он не заменяет
+  // API-токен, а доказывает, что запрос пришёл от приложения на машине
+  // агента: через туннель или reverse proxy адрес запроса тоже локальный.
+  final localBootstrapToken = ApiTokenStore.generateApiToken();
   final backend = getIt<LocalAgentApi>();
   final accessLog = ApiAccessLog(paths.logs);
   final server = ApiServer(
@@ -187,6 +191,7 @@ Future<int> runDaemon(List<String> args) async {
       Directory(p.join(paths.support.path, 'companion_uploads')),
     ),
     companionBaseUrl: options.companionUrl,
+    localBootstrapToken: localBootstrapToken,
   );
   final port = await server.start();
   // Токен в файле нужен только как fallback: если keyring сработал, GUI
@@ -198,6 +203,7 @@ Future<int> runDaemon(List<String> args) async {
       pid: pid,
       port: port,
       token: tokenInFile ? token : '',
+      localToken: localBootstrapToken,
       startedAt: DateTime.now().toUtc(),
     ),
   );

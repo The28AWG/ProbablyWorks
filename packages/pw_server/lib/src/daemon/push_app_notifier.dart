@@ -84,13 +84,13 @@ final class PushAppNotifier implements AppNotifier {
     // приходит один дайджест.
     if (isPaused?.call() ?? false) return;
 
-    // Опасное действие можно подтвердить только с сопряжённого устройства,
-    // поэтому несопряжённому получателю нельзя показывать кнопку approve:
-    // нажатие всё равно получит 403. Отказ остаётся доступен всегда.
+    // Опасное действие можно подтвердить только с устройства, которому
+    // политика разрешает destructive. В общем (неадресном) режиме неизвестно,
+    // какие устройства получат уведомление и какие у них права, поэтому
+    // approve для опасной карточки не обещаем никому. Безопасные
+    // подтверждения остаются с approve, как раньше: отказ доступен всегда, а
+    // устройство с политикой `none` всё равно получит его от сервера.
     final destructive = _isDestructiveApproval(kind, approvalId);
-    // В общем (неадресном) режиме неизвестно, какие устройства получат
-    // уведомление и сопряжены ли они. Approve не обещаем, deny и «открыть»
-    // оставляем.
     final broadcastApprovalAllowed = !destructive;
 
     final store = _pushDevices?.call();
@@ -144,9 +144,9 @@ final class PushAppNotifier implements AppNotifier {
     final devicesByKey = await _devicesByKey();
     // Получатели группируются по манифесту: payload уходит один раз на группу.
     // Иначе телефон без кнопок подтверждения получил бы их, потому что
-    // десктоп в той же рассылке умеет их показывать. Для опасного действия
-    // группа дополнительно делится по доверию: несопряжённое устройство
-    // получает deny и «открыть» без approve.
+    // десктоп в той же рассылке умеет их показывать. Для подтверждений группа
+    // дополнительно делится по политике устройства: `none` получает только
+    // deny и «открыть», `safe` — approve только для безопасных действий.
     final groups = <(DeviceCapabilities?, bool), List<String>>{};
     for (final target in targets) {
       final registration = target.registration;
@@ -177,9 +177,15 @@ final class PushAppNotifier implements AppNotifier {
             registration.deviceId,
           ) ??
           device?.capabilities;
-      // Доверие берём из реестра: он обновляется при сопряжении и отзыве и
-      // живёт дольше сессий. Неизвестное устройство считается недоверенным.
-      final canApprove = !destructive || (device?.trusted ?? false);
+      // Политику берём из реестра: она обновляется при сопряжении, отзыве и
+      // явном изменении и живёт дольше сессий. Неизвестное устройство
+      // считается `none` и не получает approve.
+      final policy = device?.approvalPolicy ?? DeviceApprovalPolicy.none;
+      final canApprove =
+          kind != AgentNoticeKind.approvalNeeded ||
+          (destructive
+              ? policy.allowsDestructiveApprovals
+              : policy.allowsApprovals);
       groups
           .putIfAbsent((capabilities, canApprove), () => [])
           .add(target.token);

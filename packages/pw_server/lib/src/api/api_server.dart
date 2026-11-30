@@ -108,6 +108,7 @@ final class ApiServer {
     GuestHandoffRegistry? guestHandoffs,
     RunControlRegistry? runControls,
     this.companionBaseUrl,
+    this.localBootstrapToken,
     this.clientDevices,
     this.devicePush,
     this.devicePushApi,
@@ -412,6 +413,15 @@ final class ApiServer {
   final InternetAddress _address;
   final int _port;
   final Set<String> allowedOrigins;
+
+  /// Токен, которым локальный GUI подтверждает bootstrap политики.
+  ///
+  /// Лежит в `daemon.json` с правами `0600` и доступен только тому же
+  /// пользователю на машине агента. Одного `remoteAddress` недостаточно:
+  /// SSH-туннель, reverse proxy и relay приводят удалённый запрос к
+  /// `127.0.0.1`, поэтому адрес не доказывает локальность. `null` или пустая
+  /// строка отключают bootstrap.
+  final String? localBootstrapToken;
 
   /// Требовать ли `X-Client-Session` для API, кроме health и handshake.
   ///
@@ -1529,6 +1539,12 @@ final class ApiServer {
         request.method == 'POST') {
       return _pairCurrentDevice(request);
     }
+    if (rest.length == 3 &&
+        rest.first == 'devices' &&
+        rest[2] == 'approval-policy' &&
+        request.method == 'PUT') {
+      return _setApprovalPolicy(request, rest[1]);
+    }
     if (rest.length == 2 && rest.first == 'devices') {
       if (request.method == 'PATCH') {
         return _renameClientDevice(request, rest[1]);
@@ -1811,6 +1827,13 @@ final class ApiServer {
       'capabilitiesRevision': session.capabilitiesRevision,
       // Новый сервер принимает обновление манифеста без рукопожатия.
       'supportsCapabilitiesUpdate': true,
+      // Новый сервер хранит отдельную политику подтверждений устройства.
+      // Старый клиент поле просто не читает.
+      'supportsApprovalPolicy': true,
+      // Политика конкретного устройства: не выводится из `trusted` и
+      // управляется отдельным маршрутом.
+      'approvalPolicy': device?.approvalPolicy.wireName ?? 'none',
+      'approvalPolicyRevision': device?.approvalPolicyRevision ?? 0,
       // Новый сервер умеет ручной выбор основного устройства. Старый клиент
       // просто не показывает действие, если поля нет.
       'supportsControl': true,
@@ -2165,6 +2188,8 @@ final class ApiServer {
       'supportsFollow': true,
       // Новый сервер умеет доску состояния без присутствия и права записи.
       'supportsMonitor': true,
+      // Новый сервер хранит политику подтверждений отдельно от доверия.
+      'supportsApprovalPolicy': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -2211,6 +2236,8 @@ final class ApiServer {
       'supportsFollow': true,
       // Новый сервер умеет доску состояния без присутствия и права записи.
       'supportsMonitor': true,
+      // Новый сервер хранит политику подтверждений отдельно от доверия.
+      'supportsApprovalPolicy': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -2495,6 +2522,9 @@ final class ApiServer {
       'devicePaired': true,
       'canPairCurrentDevice': false,
       'recoveryKeySet': _recoveryKeySet,
+      'approvalPolicy': device.approvalPolicy.wireName,
+      'approvalPolicyRevision': device.approvalPolicyRevision,
+      'supportsApprovalPolicy': true,
     });
   }
 
@@ -2598,6 +2628,8 @@ final class ApiServer {
       'deviceId': deviceKey,
       'deviceToken': token,
       'trustedAt': (_clientSessions.now).toUtc().toIso8601String(),
+      'approvalPolicy': device.approvalPolicy.wireName,
+      'approvalPolicyRevision': device.approvalPolicyRevision,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
       'recoveryKeySet': _recoveryKeySet,
@@ -3676,6 +3708,153 @@ final class ApiServer {
     });
   }
 
+  /// Меняет политику подтверждений устройства.
+  ///
+  /// Повышение до `destructive` разрешено только устройству, у которого эта
+  /// политика уже есть: украденный Bearer-токен и самопарение не должны сами
+  /// выдавать право на команды. Понижение доступно любому устройству, которое
+  /// вообще подтверждает действия. Локальный `bootstrap` — единственное
+  /// исключение: только для текущего устройства, только по loopback и только
+  /// с токеном из `daemon.json`, который читает лишь приложение на машине
+  /// агента. Удалённый запрос не получает ни адреса, ни токена.
+  Future<void> _setApprovalPolicy(HttpRequest request, String deviceId) async {
+    final store = _requireDeviceStore();
+    final session = _requestSession(request);
+    if (session == null) {
+      throw const AgentApiException(
+        HttpStatus.gone,
+        'session_expired',
+        'session is unknown or expired',
+      );
+    }
+    final body = await _body(request);
+    final policy = switch (body['approvalPolicy']) {
+      'none' => DeviceApprovalPolicy.none,
+      'safe' => DeviceApprovalPolicy.safe,
+      'destructive' => DeviceApprovalPolicy.destructive,
+      final value => throw AgentApiException(
+        HttpStatus.badRequest,
+        'bad_approval_policy',
+        'unknown approval policy: $value',
+      ),
+    };
+    final rawRevision = body['expectedRevision'];
+    if (rawRevision is! num || !rawRevision.isFinite) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_revision',
+        'expectedRevision must be a number',
+      );
+    }
+    final expectedRevision = rawRevision.toInt();
+    final existing = _deviceCache[deviceId];
+    if (existing == null) {
+      throw const AgentApiException(
+        HttpStatus.notFound,
+        'device_not_found',
+        'device is not registered',
+      );
+    }
+    final sourceKey = ClientSessionRegistry.deviceKeyOf(session);
+    final sourcePolicy = _approvalPolicyFor(session);
+    final bootstrap = body['bootstrap'] == true;
+    if (bootstrap) {
+      // Адрес проверяется как дополнительный признак, но границей доверия
+      // служит токен из `daemon.json`: туннель или reverse proxy тоже
+      // приходит с `127.0.0.1` и не должен получать право на bootstrap.
+      final loopback =
+          request.connectionInfo?.remoteAddress.isLoopback ?? false;
+      final localToken = localBootstrapToken ?? '';
+      final tokenMatches =
+          localToken.isNotEmpty && body['localToken'] == localToken;
+      if (!loopback || deviceId != sourceKey || !tokenMatches) {
+        throw const AgentApiException(
+          HttpStatus.forbidden,
+          'bootstrap_local_required',
+          'approval bootstrap is available only from the local app',
+        );
+      }
+      if (policy != DeviceApprovalPolicy.destructive) {
+        throw const AgentApiException(
+          HttpStatus.badRequest,
+          'bad_bootstrap_policy',
+          'bootstrap can grant destructive approvals only',
+        );
+      }
+      if (!existing.trusted) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'device_not_paired',
+          'pair this device before granting approvals',
+        );
+      }
+    } else {
+      // Подтверждать и менять политику может устройство, которому это
+      // разрешено. `none` видит статус, но не управляет правами.
+      if (!sourcePolicy.allowsApprovals) {
+        throw const AgentApiException(
+          HttpStatus.forbidden,
+          'approval_policy_forbidden',
+          'this device cannot change approval policies',
+        );
+      }
+      if (policy.isAtLeast(DeviceApprovalPolicy.destructive) &&
+          !sourcePolicy.allowsDestructiveApprovals) {
+        throw const AgentApiException(
+          HttpStatus.forbidden,
+          'approval_policy_forbidden',
+          'destructive approvals can be granted from a destructive device only',
+        );
+      }
+      if (policy != DeviceApprovalPolicy.none && !existing.trusted) {
+        throw const AgentApiException(
+          HttpStatus.conflict,
+          'device_not_paired',
+          'pair this device before granting approvals',
+        );
+      }
+    }
+    final ClientDevice updated;
+    try {
+      final device = await store.setApprovalPolicy(
+        id: deviceId,
+        policy: policy,
+        expectedRevision: expectedRevision,
+      );
+      if (device == null) {
+        throw const AgentApiException(
+          HttpStatus.notFound,
+          'device_not_found',
+          'device is not registered',
+        );
+      }
+      updated = device;
+    } on DeviceApprovalPolicyRevisionConflict catch (error, stackTrace) {
+      Error.throwWithStackTrace(
+        AgentApiException(
+          HttpStatus.conflict,
+          'approval_policy_revision_conflict',
+          'approval policy has revision ${error.currentRevision}',
+        ),
+        stackTrace,
+      );
+    }
+    _deviceCache[updated.id] = updated;
+    // Политика видна в карточках и списке устройств: снимок нужно разослать
+    // сразу, не дожидаясь следующего heartbeat.
+    _clientSessions.notifyChanged();
+    _json(request.response, HttpStatus.ok, {
+      'id': updated.id,
+      'approvalPolicy': updated.approvalPolicy.wireName,
+      'approvalPolicyRevision': updated.approvalPolicyRevision,
+      'trusted': updated.trusted,
+      'trustRequired': _trustRequired,
+      'trustRevision': _trustRevision,
+      'trustDegraded': _trustRequired && !_hasTrustedDevices,
+      'recoveryKeySet': _recoveryKeySet,
+    });
+  }
+
   /// Отзывает доверие устройства и закрывает его окна.
   ///
   /// Последнее доверенное устройство нельзя отозвать, пока действует
@@ -3720,6 +3899,8 @@ final class ApiServer {
     _json(request.response, HttpStatus.ok, {
       'id': device.id,
       'trusted': false,
+      'approvalPolicy': device.approvalPolicy.wireName,
+      'approvalPolicyRevision': device.approvalPolicyRevision,
       'trustRequired': _trustRequired,
       'trustRevision': _trustRevision,
       'trustDegraded': _trustRequired && !_hasTrustedDevices,
@@ -4712,6 +4893,28 @@ final class ApiServer {
     return _clientSessions.byId(sessionId)?.capabilities;
   }
 
+  /// Политика подтверждений устройства текущего запроса.
+  ///
+  /// Читается из реестра, а не из `trusted`: ключ устройства означает
+  /// сопряжение, а не разрешение на опасные действия. Без реестра (встроенная
+  /// или узкая конфигурация) сохраняется прежнее поведение: безопасные
+  /// действия доступны, destructive — доверенному представлению.
+  DeviceApprovalPolicy _approvalPolicyFor(ClientSession? session) {
+    if (clientDevices == null) {
+      return (session?.trusted ?? false)
+          ? DeviceApprovalPolicy.destructive
+          : DeviceApprovalPolicy.safe;
+    }
+    if (session == null) return DeviceApprovalPolicy.none;
+    return _deviceCache[ClientSessionRegistry.deviceKeyOf(session)]
+            ?.approvalPolicy ??
+        DeviceApprovalPolicy.none;
+  }
+
+  /// Политика подтверждений, применимая к карточке в этом запросе.
+  DeviceApprovalPolicy _requestApprovalPolicy(HttpRequest request) =>
+      _approvalPolicyFor(_requestSession(request));
+
   /// Имя устройства для снимка присутствия.
   String _deviceNameFor(ClientSession session) {
     final device = _deviceCache[ClientSessionRegistry.deviceKeyOf(session)];
@@ -4836,6 +5039,11 @@ final class ApiServer {
       'lastSeenAt': lastSeenAt.toUtc().toIso8601String(),
       'capabilities': capabilities?.toJson(),
       'capabilitiesRevision': capabilitiesRevision,
+      // Серверная политика подтверждений. Старый клиент поле игнорирует, а
+      // новый показывает «все / безопасные / недоступны».
+      'approvalPolicy':
+          (cached?.approvalPolicy ?? DeviceApprovalPolicy.none).wireName,
+      'approvalPolicyRevision': cached?.approvalPolicyRevision ?? 0,
       'online': sessions.any((session) => !session.isExpiredAt(now)),
       'sessionCount': sessions.length,
       'current': sessions.any((session) => session.id == currentSessionId),
@@ -4906,6 +5114,13 @@ final class ApiServer {
       // раньше и не скрывает действия, которых на самом деле не знает.
       'capabilities': session.capabilities?.toJson(),
       'capabilitiesRevision': session.capabilitiesRevision,
+      // Политика устройства, а не окна: право подтверждать принадлежит
+      // установке и не зависит от того, какая вкладка сейчас открыта.
+      'approvalPolicy':
+          (_deviceCache[deviceKey]?.approvalPolicy ?? DeviceApprovalPolicy.none)
+              .wireName,
+      'approvalPolicyRevision':
+          _deviceCache[deviceKey]?.approvalPolicyRevision ?? 0,
       'activeChatId': session.activeChatId,
       'activeChatAtEnd': session.activeChatAtEnd,
       // Рабочая область экрана: набор открытых чатов и активный раздел.
@@ -4962,7 +5177,7 @@ final class ApiServer {
         _attentionJson(
           snapshot,
           capabilities: _requestCapabilities(request),
-          trusted: _requestSession(request)?.trusted,
+          approvalPolicy: _requestApprovalPolicy(request),
           currentSessionId: _requestSession(request)?.id,
         ),
       );
@@ -6139,7 +6354,7 @@ final class ApiServer {
     final edits = await _backend.pendingEditFileChanges(id);
     final capabilities = _requestCapabilities(request);
     final session = _requestSession(request);
-    final trusted = session?.trusted;
+    final approvalPolicy = _approvalPolicyFor(session);
     _json(request.response, HttpStatus.ok, {
       'chat': _chatJson(
         chat,
@@ -6156,7 +6371,7 @@ final class ApiServer {
           _approvalJson(
             approval,
             capabilities: capabilities,
-            trusted: trusted,
+            approvalPolicy: approvalPolicy,
             currentSessionId: session?.id,
           ),
       ],
@@ -7495,35 +7710,42 @@ final class ApiServer {
         'unknown approval action: $value',
       ),
     };
-    // Опасное действие подтверждает только сопряжённое представление. Флаг
-    // приходит из рукопожатия и обновляется при сопряжении/отзыве, поэтому
-    // проверка не зависит от клиентского интерфейса. Риск берём из живой
-    // карточки, а не из тела запроса: иначе клиент мог бы назвать команду
-    // безопасной. Отказ разрешён всегда: устройство без доверия должно уметь
-    // остановить опасное действие, а не оставлять карточку висеть.
-    if (action != ApprovalAction.deny) {
-      // Без реестра риска нельзя решить, хватает ли прав устройству:
-      // отсутствие реализации — ошибка конфигурации, а не повод пропустить
-      // проверку. Запрос без сессии тоже считается недоверенным: сервер с
-      // обязательной сессией его не пустит, а встраиваемая конфигурация без
-      // требования сессии не должна давать право на опасное действие.
-      final pending = _requireApprovalLookup(_backend).pendingApproval(id);
-      if (pending != null &&
-          pending.risk == ApprovalRisk.destructive &&
-          !(session?.trusted ?? false)) {
-        throw const AgentApiException(
-          HttpStatus.forbidden,
-          'approval_requires_trusted_device',
-          'destructive actions can be approved from a trusted device only',
-        );
-      }
-    }
     // Решение меняет общий чат, поэтому с экрана, которому чат не принадлежит,
     // оно отклоняется так же, как правка сообщения. Исключение — отказ: это
     // остановка, а не изменение, и она должна работать с любого экрана, как и
-    // для недоверенного устройства выше.
+    // для устройства без права подтверждать.
     if (action != ApprovalAction.deny) {
       _requireCardOwner(request, _cardChatId(id, _InteractionCard.approval));
+    }
+    // Опасное действие подтверждает только устройство с сохранённой
+    // политикой `destructive`, а безопасное — устройство не ниже `safe`.
+    // `trusted` здесь не участвует: ключ доказывает сопряжение, но не право.
+    // Риск берём из живой карточки, а не из тела запроса: иначе клиент мог бы
+    // назвать команду безопасной. Отказ разрешён всегда: устройство без права
+    // должно уметь остановить опасное действие, а не оставлять карточку
+    // висеть.
+    if (action != ApprovalAction.deny) {
+      // Без реестра риска нельзя решить, хватает ли прав устройству:
+      // отсутствие реализации — ошибка конфигурации, а не повод пропустить
+      // проверку. Запрос без сессии тоже считается устройством без политики:
+      // сервер с обязательной сессией его не пустит, а встраиваемая
+      // конфигурация без требования сессии не должна давать право на опасное
+      // действие.
+      final pending = _requireApprovalLookup(_backend).pendingApproval(id);
+      if (pending != null) {
+        final policy = _approvalPolicyFor(session);
+        final allowed = pending.risk == ApprovalRisk.destructive
+            ? policy.allowsDestructiveApprovals
+            : policy.allowsApprovals;
+        if (!allowed) {
+          throw AgentApiException(
+            HttpStatus.forbidden,
+            'approval_policy_forbidden',
+            'the approval policy of this device does not allow '
+                '${pending.risk.name} actions',
+          );
+        }
+      }
     }
     await _backend.resolveApproval(
       id,
@@ -7719,7 +7941,7 @@ final class ApiServer {
         currentSessionFingerprint: currentSessionFingerprint,
         currentSessionId: sessionId,
         capabilities: _requestCapabilities(request),
-        trusted: _requestSession(request)?.trusted,
+        approvalPolicy: _requestApprovalPolicy(request),
         supportsUndo: _supportsUndo,
       );
       // Номер уже выдан общим журналом. Если события там нет (синтетическое
@@ -7931,7 +8153,7 @@ final class ApiServer {
             currentSessionFingerprint: currentSessionFingerprint,
             currentSessionId: sessionId,
             capabilities: _requestCapabilities(request),
-            trusted: _requestSession(request)?.trusted,
+            approvalPolicy: _requestApprovalPolicy(request),
             supportsUndo: _supportsUndo,
           );
           writeEntry(seq: entry.seq, event: encoded.$1, data: encoded.$2);
@@ -8559,7 +8781,7 @@ Map<String, Object?> _searchHitJson(SearchHit hit) => {
 Map<String, Object?> _attentionJson(
   AttentionSnapshot snapshot, {
   DeviceCapabilities? capabilities,
-  bool? trusted,
+  required DeviceApprovalPolicy approvalPolicy,
   String? currentSessionId,
 }) => {
   'revision': snapshot.revision,
@@ -8580,7 +8802,7 @@ Map<String, Object?> _attentionJson(
             _approvalJson(
               request,
               capabilities: capabilities,
-              trusted: trusted,
+              approvalPolicy: approvalPolicy,
               currentSessionId: currentSessionId,
             ),
         ],
@@ -8905,34 +9127,43 @@ Map<String, Object?> _interactionDraftJson(
 Map<String, Object?> _approvalJson(
   ApprovalRequest request, {
   DeviceCapabilities? capabilities,
-  bool? trusted,
+  required DeviceApprovalPolicy approvalPolicy,
   String? currentSessionId,
-}) => {
-  'id': request.id,
-  'chatId': request.chatId,
-  'toolName': request.toolName,
-  'summary': request.summary,
-  'reason': request.reason,
-  // Телефон не показывает diff: не тратим его трафик. Старый клиент без
-  // манифеста получает поле, как раньше.
-  if (capabilities.supportsDiffView) 'diff': request.diff,
-  'turnId': request.turnId,
-  'permissionKey': request.permissionKey,
-  'grantable': request.grantable,
-  // Уровень риска нужен интерфейсу, чтобы объяснить, почему кнопок нет.
-  // Решение всё равно принимает сервер по живой карточке.
-  'risk': request.risk.name,
-  // `true` — карточку нельзя подтвердить с этого представления. Устройство
-  // без сессии или с неизвестной сессией тоже считается недоверенным, как и
-  // в решении на сервере: иначе интерфейс обещал бы кнопку, которую сервер
-  // отклонит.
-  'requiresTrustedDevice':
-      request.risk == ApprovalRisk.destructive && trusted != true,
-  'answerDraft': _interactionDraftJson(
-    request.answerDraft,
-    currentSessionId: currentSessionId,
-  ),
-};
+}) {
+  final policy = approvalPolicy;
+  final allowed = request.risk == ApprovalRisk.destructive
+      ? policy.allowsDestructiveApprovals
+      : policy.allowsApprovals;
+  return {
+    'id': request.id,
+    'chatId': request.chatId,
+    'toolName': request.toolName,
+    'summary': request.summary,
+    'reason': request.reason,
+    // Телефон не показывает diff: не тратим его трафик. Старый клиент без
+    // манифеста получает поле, как раньше.
+    if (capabilities.supportsDiffView) 'diff': request.diff,
+    'turnId': request.turnId,
+    'permissionKey': request.permissionKey,
+    'grantable': request.grantable,
+    // Уровень риска нужен интерфейсу, чтобы объяснить, почему кнопок нет.
+    // Решение всё равно принимает сервер по живой карточке.
+    'risk': request.risk.name,
+    // `true` — карточку нельзя подтвердить с этого представления. Причина —
+    // сохранённая политика устройства, а не `trusted`: `none` не подтверждает
+    // и безопасные действия. Старое поле оставлено для клиентов, которые ещё
+    // не знают про политику.
+    'requiresApprovalPolicy': !allowed,
+    'requiresTrustedDevice':
+        request.risk == ApprovalRisk.destructive &&
+        !policy.allowsDestructiveApprovals,
+    'approvalPolicy': policy.wireName,
+    'answerDraft': _interactionDraftJson(
+      request.answerDraft,
+      currentSessionId: currentSessionId,
+    ),
+  };
+}
 
 Map<String, Object?> _questionJson(
   UserQuestion question, {
@@ -9078,7 +9309,7 @@ bool _requestedBySession(
   String? currentSessionFingerprint,
   String? currentSessionId,
   DeviceCapabilities? capabilities,
-  bool? trusted,
+  required DeviceApprovalPolicy approvalPolicy,
   bool supportsUndo = false,
 }) => switch (event) {
   AgentTurnStarted value => ('turnStarted', {'chatId': value.chatId}),
@@ -9176,7 +9407,7 @@ bool _requestedBySession(
     _approvalJson(
       value,
       capabilities: capabilities,
-      trusted: trusted,
+      approvalPolicy: approvalPolicy,
       currentSessionId: currentSessionId,
     ),
   ),
@@ -9239,6 +9470,7 @@ bool _requestedBySession(
       'supportsWorkspace': true,
       'supportsFollow': true,
       'supportsMonitor': true,
+      'supportsApprovalPolicy': true,
       'supportsCompanionUpload': true,
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
@@ -9279,7 +9511,7 @@ bool _requestedBySession(
     _attentionJson(
       value,
       capabilities: capabilities,
-      trusted: trusted,
+      approvalPolicy: approvalPolicy,
       currentSessionId: currentSessionId,
     ),
   ),

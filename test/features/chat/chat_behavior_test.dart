@@ -681,9 +681,48 @@ void main() {
     expect(find.byType(DiffView), findsNothing);
   });
 
-  testWidgets('a destructive approval on an untrusted device asks for trust', (
+  testWidgets('a destructive approval blocked by policy asks for access', (
     tester,
   ) async {
+    final state = _state(
+      running: true,
+      approvals: const [
+        ApprovalRequest(
+          id: 'ap1',
+          chatId: 'c',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'Needs confirmation.',
+          risk: ApprovalRisk.destructive,
+          requiresApprovalPolicy: true,
+        ),
+      ],
+    );
+    final bloc = SeededChatBloc(state);
+    addTearDown(bloc.close);
+    await tester.pumpWidget(
+      _TestApp(
+        SizedBox(height: 500, child: ChatAttentionDock(state: state)),
+        bloc: bloc,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(ChatAttentionDock)),
+    );
+
+    expect(find.text(l10n.approvalRiskDestructive), findsOneWidget);
+    expect(find.text(l10n.approvalPolicyForbidden), findsOneWidget);
+    expect(find.text(l10n.approvalApprove), findsNothing);
+    // Отказ доступен всегда: опасное действие можно остановить и без права.
+    expect(find.text(l10n.approvalDeny), findsOneWidget);
+  });
+
+  testWidgets('an old server still asks to pair a trusted device', (
+    tester,
+  ) async {
+    // Старый демон не присылает `requiresApprovalPolicy`: подсказка должна
+    // вести к сопряжению, а не к настройке, которой там нет.
     final state = _state(
       running: true,
       approvals: const [
@@ -711,11 +750,8 @@ void main() {
       tester.element(find.byType(ChatAttentionDock)),
     );
 
-    expect(find.text(l10n.approvalRiskDestructive), findsOneWidget);
     expect(find.text(l10n.approvalTrustedDeviceRequired), findsOneWidget);
-    expect(find.text(l10n.approvalApprove), findsNothing);
-    // Отказ доступен всегда: опасное действие можно остановить и без доверия.
-    expect(find.text(l10n.approvalDeny), findsOneWidget);
+    expect(find.text(l10n.approvalPolicyForbidden), findsNothing);
   });
 
   testWidgets('a trusted device can approve a destructive action', (
@@ -749,7 +785,7 @@ void main() {
 
     expect(find.text(l10n.approvalRiskDestructive), findsOneWidget);
     expect(find.text(l10n.approvalApprove), findsOneWidget);
-    expect(find.text(l10n.approvalTrustedDeviceRequired), findsNothing);
+    expect(find.text(l10n.approvalPolicyForbidden), findsNothing);
   });
 
   testWidgets('a manifest without approval actions explains where to decide', (

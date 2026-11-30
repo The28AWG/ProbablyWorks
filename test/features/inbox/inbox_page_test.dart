@@ -198,7 +198,7 @@ void main() {
     expect(find.textContaining('This device cannot approve'), findsNWidgets(2));
   });
 
-  testWidgets('untrusted decisions explain that a trusted device is needed', (
+  testWidgets('a policy-blocked decision explains what to change', (
     tester,
   ) async {
     final api = _FakeInboxApi(
@@ -210,7 +210,7 @@ void main() {
           summary: 'rm -rf build',
           reason: 'Needs confirmation.',
           risk: ApprovalRisk.destructive,
-          requiresTrustedDevice: true,
+          requiresApprovalPolicy: true,
         ),
         ApprovalRequest(
           id: 'a2',
@@ -224,7 +224,7 @@ void main() {
     await _pump(tester, api);
 
     expect(find.text('Destructive action'), findsOneWidget);
-    expect(find.textContaining('trusted device'), findsOneWidget);
+    expect(find.textContaining('approval policy'), findsOneWidget);
     // Безопасную карточку по-прежнему можно подтвердить, а опасную — только
     // отклонить; массовое действие не смешивает их.
     expect(find.text('Approve'), findsOneWidget);

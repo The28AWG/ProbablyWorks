@@ -12,6 +12,7 @@ final class LocalDaemonInfo {
     required this.pid,
     required this.port,
     this.token = '',
+    this.localToken = '',
     required this.startedAt,
     this.protocol = localDaemonProtocol,
   });
@@ -24,6 +25,7 @@ final class LocalDaemonInfo {
         pid: json['pid'] is num ? (json['pid'] as num).toInt() : 0,
         port: json['port'] is num ? (json['port'] as num).toInt() : 0,
         token: '${json['token'] ?? ''}',
+        localToken: '${json['localToken'] ?? ''}',
         startedAt:
             DateTime.tryParse('${json['startedAt'] ?? ''}')?.toUtc() ??
             DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
@@ -35,6 +37,16 @@ final class LocalDaemonInfo {
 
   /// Токен API. Пустая строка означает, что токен лежит в keyring.
   final String token;
+
+  /// Токен локального bootstrap политики подтверждений.
+  ///
+  /// Отдельный от [token]: API-токен знает любое подключённое устройство, а
+  /// этот токен остаётся в `daemon.json` на машине агента и доказывает, что
+  /// запрос пришёл от приложения рядом с демоном. Через SSH-туннель или
+  /// reverse proxy адрес запроса тоже выглядит локальным, поэтому без токена
+  /// bootstrap запрещён.
+  final String localToken;
+
   final DateTime startedAt;
 
   bool get isValid => protocol == localDaemonProtocol && pid > 0 && port > 0;
@@ -44,12 +56,14 @@ final class LocalDaemonInfo {
     int? pid,
     int? port,
     String? token,
+    String? localToken,
     DateTime? startedAt,
   }) => LocalDaemonInfo(
     protocol: protocol ?? this.protocol,
     pid: pid ?? this.pid,
     port: port ?? this.port,
     token: token ?? this.token,
+    localToken: localToken ?? this.localToken,
     startedAt: startedAt ?? this.startedAt,
   );
 
@@ -58,6 +72,7 @@ final class LocalDaemonInfo {
     'pid': pid,
     'port': port,
     if (token.isNotEmpty) 'token': token,
+    if (localToken.isNotEmpty) 'localToken': localToken,
     'startedAt': startedAt.toUtc().toIso8601String(),
   };
 

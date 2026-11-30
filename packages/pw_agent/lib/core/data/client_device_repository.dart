@@ -146,6 +146,10 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         lastSeenAt: nextLastSeen,
         capabilities: DeviceCapabilities.fromEncoded(nextCapabilities),
         capabilitiesRevision: nextCapabilitiesRevision,
+        approvalPolicy: existing == null
+            ? DeviceApprovalPolicy.none
+            : DeviceApprovalPolicy.parse(existing.approvalPolicy),
+        approvalPolicyRevision: existing?.approvalPolicyRevision ?? 0,
         trusted: existing?.trusted ?? false,
         trustedAt: existing?.trustedAt,
       );
@@ -191,6 +195,8 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         lastSeenAt: nextSeen,
         capabilities: capabilities,
         capabilitiesRevision: revision,
+        approvalPolicy: DeviceApprovalPolicy.parse(existing.approvalPolicy),
+        approvalPolicyRevision: existing.approvalPolicyRevision,
         trusted: existing.trusted,
         trustedAt: existing.trustedAt,
       );
@@ -229,6 +235,8 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
         capabilitiesRevision: existing.capabilitiesRevision,
+        approvalPolicy: DeviceApprovalPolicy.parse(existing.approvalPolicy),
+        approvalPolicyRevision: existing.approvalPolicyRevision,
         trusted: existing.trusted,
         trustedAt: existing.trustedAt,
       );
@@ -266,12 +274,18 @@ final class ClientDeviceRepository implements ClientDeviceStore {
       )..where((row) => row.clientId.equals(key))).getSingleOrNull();
       if (existing == null) return null;
       final generation = existing.trustGeneration + 1;
+      final policyRevision = existing.approvalPolicyRevision + 1;
       await (_db.update(table)..where((row) => row.clientId.equals(key))).write(
         ClientDevicesCompanion(
           trusted: const Value(true),
           trustedAt: Value(at),
           credentialHash: Value(credentialHash),
           trustGeneration: Value(generation),
+          // Сопряжение — только безопасный минимум. destructive выдаётся
+          // отдельным явным действием с уже полного устройства или локальным
+          // bootstrap, а не самим фактом нового ключа.
+          approvalPolicy: const Value('safe'),
+          approvalPolicyRevision: Value(policyRevision),
         ),
       );
       return ClientDevice(
@@ -285,8 +299,55 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
         capabilitiesRevision: existing.capabilitiesRevision,
+        approvalPolicy: DeviceApprovalPolicy.safe,
+        approvalPolicyRevision: policyRevision,
         trusted: true,
         trustedAt: at,
+      );
+    });
+  }
+
+  @override
+  Future<ClientDevice?> setApprovalPolicy({
+    required String id,
+    required DeviceApprovalPolicy policy,
+    required int expectedRevision,
+  }) {
+    final key = id.trim();
+    if (key.isEmpty) return Future.value();
+    return _db.transaction(() async {
+      final table = _db.clientDevices;
+      final existing = await (_db.select(
+        table,
+      )..where((row) => row.clientId.equals(key))).getSingleOrNull();
+      if (existing == null) return null;
+      if (existing.approvalPolicyRevision != expectedRevision) {
+        throw DeviceApprovalPolicyRevisionConflict(
+          existing.approvalPolicyRevision,
+        );
+      }
+      final nextRevision = expectedRevision + 1;
+      await (_db.update(table)..where((row) => row.clientId.equals(key))).write(
+        ClientDevicesCompanion(
+          approvalPolicy: Value(policy.wireName),
+          approvalPolicyRevision: Value(nextRevision),
+        ),
+      );
+      return ClientDevice(
+        id: existing.clientId,
+        name: existing.name,
+        nameCustom: existing.nameCustom,
+        platform: existing.platform,
+        app: existing.app,
+        appVersion: existing.appVersion,
+        firstSeenAt: existing.firstSeenAt,
+        lastSeenAt: existing.lastSeenAt,
+        capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
+        capabilitiesRevision: existing.capabilitiesRevision,
+        approvalPolicy: policy,
+        approvalPolicyRevision: nextRevision,
+        trusted: existing.trusted,
+        trustedAt: existing.trustedAt,
       );
     });
   }
@@ -301,12 +362,17 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         table,
       )..where((row) => row.clientId.equals(key))).getSingleOrNull();
       if (existing == null) return null;
+      final policyRevision = existing.approvalPolicyRevision + 1;
       await (_db.update(table)..where((row) => row.clientId.equals(key))).write(
         ClientDevicesCompanion(
           trusted: const Value(false),
           trustedAt: const Value(null),
           credentialHash: const Value(''),
           trustGeneration: Value(existing.trustGeneration + 1),
+          // Отзыв снимает и право на действия: вернуть его можно только
+          // новым сопряжением (safe) и явной выдачей destructive.
+          approvalPolicy: const Value('none'),
+          approvalPolicyRevision: Value(policyRevision),
         ),
       );
       // Секрет больше не действует, даже если клиент пришлёт его повторно:
@@ -322,6 +388,8 @@ final class ClientDeviceRepository implements ClientDeviceStore {
         lastSeenAt: existing.lastSeenAt,
         capabilities: DeviceCapabilities.fromEncoded(existing.capabilities),
         capabilitiesRevision: existing.capabilitiesRevision,
+        approvalPolicy: DeviceApprovalPolicy.none,
+        approvalPolicyRevision: policyRevision,
       );
     });
   }
@@ -454,6 +522,8 @@ final class ClientDeviceRepository implements ClientDeviceStore {
     lastSeenAt: row.lastSeenAt,
     capabilities: DeviceCapabilities.fromEncoded(row.capabilities),
     capabilitiesRevision: row.capabilitiesRevision,
+    approvalPolicy: DeviceApprovalPolicy.parse(row.approvalPolicy),
+    approvalPolicyRevision: row.approvalPolicyRevision,
     trusted: row.trusted,
     trustedAt: row.trustedAt,
   );

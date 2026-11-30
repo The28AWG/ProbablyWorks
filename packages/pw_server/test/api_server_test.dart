@@ -59,6 +59,9 @@ import 'package:test/test.dart';
 
 const _token = 'test-token';
 
+/// Токен локального bootstrap политики подтверждений.
+const _localBootstrapToken = 'test-local-bootstrap-token';
+
 void main() {
   late _FakeBackend backend;
   late _FakeMcp mcp;
@@ -1579,7 +1582,7 @@ void main() {
     expect(backend.decisions, [ApprovalAction.allowTurn]);
   });
 
-  test('a destructive approval without a session is untrusted', () async {
+  test('a destructive approval without a session has no policy', () async {
     backend.emit(
       const ApprovalRequest(
         id: 'a-destructive-anonymous',
@@ -1601,10 +1604,10 @@ void main() {
     );
     expect(approvedStatus, HttpStatus.forbidden);
     final error = (jsonDecode(approvedBody) as Map)['error'] as Map;
-    expect(error['code'], 'approval_requires_trusted_device');
+    expect(error['code'], 'approval_policy_forbidden');
     expect(backend.decisions, isEmpty);
 
-    // Отказ не требует доверия: опасное действие можно остановить с любого
+    // Отказ не требует политики: опасное действие можно остановить с любого
     // экрана, который умеет показывать решения.
     final (deniedStatus, _) = await _request(
       client,
@@ -3850,6 +3853,7 @@ void main() {
         clientDevices: deviceStore,
         devicePush: devicePushStore,
         devicePushApi: devicePushApi,
+        localBootstrapToken: _localBootstrapToken,
       );
       final port = await sessionServer.start();
       sessionBase = 'http://127.0.0.1:$port';
@@ -3885,6 +3889,14 @@ void main() {
     });
 
     test('actions carry the device origin from the request session', () async {
+      // Безопасная запись требует политики не ниже safe: самопарение даёт её.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
       backend.emit(
         const ApprovalRequest(
           id: 'a-origin',
@@ -4508,7 +4520,7 @@ void main() {
       expect(backend.decisions, isEmpty);
     });
 
-    test('destructive approval needs a trusted device', () async {
+    test('destructive approval needs an explicit approval policy', () async {
       const destructive = ApprovalRequest(
         id: 'a-destructive',
         chatId: 'c1',
@@ -4530,11 +4542,11 @@ void main() {
       );
       expect(deniedStatus, HttpStatus.forbidden);
       final error = (jsonDecode(deniedBody) as Map)['error'] as Map;
-      expect(error['code'], 'approval_requires_trusted_device');
+      expect(error['code'], 'approval_policy_forbidden');
       expect(backend.decisions, isEmpty);
 
-      // Самопарение делает текущее представление доверенным: после него то же
-      // действие проходит, хотя device key и чат не менялись.
+      // Самопарение даёт только безопасный минимум: ключ устройства не
+      // является правом на опасные действия.
       await _pairSelf(
         client,
         sessionBase,
@@ -4542,6 +4554,38 @@ void main() {
         session: sessionId,
         deviceHeaders: clientHeaders,
       );
+      expect(
+        deviceStore.devices['client-install-1']?.approvalPolicy,
+        DeviceApprovalPolicy.safe,
+      );
+      final (stillDenied, stillDeniedBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-destructive/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'allowOnce'},
+      );
+      expect(stillDenied, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(stillDeniedBody) as Map)['error'] as Map)['code'],
+        'approval_policy_forbidden',
+      );
+
+      // Явный локальный bootstrap этого устройства открывает destructive.
+      final (grantStatus, _) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision:
+            deviceStore.devices['client-install-1']!.approvalPolicyRevision,
+        bootstrap: true,
+      );
+      expect(grantStatus, HttpStatus.ok);
       final (approvedStatus, _) = await _request(
         client,
         sessionBase,
@@ -4555,7 +4599,313 @@ void main() {
       expect(backend.decisions, [ApprovalAction.allowOnce]);
     });
 
-    test('denying a destructive approval does not need trust', () async {
+    test('approval policy is visible in the device snapshot', () async {
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'GET',
+        '/api/v1/client/devices',
+        token: _token,
+        session: sessionId,
+      );
+      expect(status, HttpStatus.ok);
+      final snapshot = jsonDecode(body) as Map;
+      expect(snapshot['supportsApprovalPolicy'], isTrue);
+      final device = (snapshot['devices'] as List).single as Map;
+      expect(device['approvalPolicy'], 'safe');
+      expect(device['approvalPolicyRevision'], 1);
+
+      // Устаревшая ревизия не перезаписывает политику и возвращает текущую.
+      final (conflictStatus, conflictBody) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.none,
+        expectedRevision: 0,
+      );
+      expect(conflictStatus, HttpStatus.conflict);
+      expect(
+        ((jsonDecode(conflictBody) as Map)['error'] as Map)['code'],
+        'approval_policy_revision_conflict',
+      );
+      expect(
+        deviceStore.devices['client-install-1']?.approvalPolicy,
+        DeviceApprovalPolicy.safe,
+      );
+    });
+
+    test('a destructive device can grant and revoke another device', () async {
+      // Первое устройство получает полное право локальным bootstrap.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision:
+            deviceStore.devices['client-install-1']!.approvalPolicyRevision,
+        bootstrap: true,
+      );
+
+      final phoneHeaders = {
+        ...clientHeaders,
+        'x-client-id': 'phone-install',
+        'x-client-platform': 'android',
+        'x-client-app': 'ProbablyWorks',
+      };
+      final (_, phoneBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: phoneHeaders,
+        body: {'protocol': 1},
+      );
+      final phoneSession =
+          (jsonDecode(phoneBody) as Map)['sessionId'] as String;
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: phoneSession,
+        deviceHeaders: phoneHeaders,
+      );
+      expect(
+        deviceStore.devices['phone-install']?.approvalPolicy,
+        DeviceApprovalPolicy.safe,
+      );
+
+      // Безопасное устройство не может само выдать destructive даже себе.
+      final (selfGrantStatus, selfGrantBody) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: phoneSession,
+        deviceId: 'phone-install',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision:
+            deviceStore.devices['phone-install']!.approvalPolicyRevision,
+      );
+      expect(selfGrantStatus, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(selfGrantBody) as Map)['error'] as Map)['code'],
+        'approval_policy_forbidden',
+      );
+
+      // Полное устройство выдаёт право телефону явным действием.
+      final (grantStatus, _) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'phone-install',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision:
+            deviceStore.devices['phone-install']!.approvalPolicyRevision,
+      );
+      expect(grantStatus, HttpStatus.ok);
+
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-phone-destructive',
+          chatId: 'c1',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'ask',
+          risk: ApprovalRisk.destructive,
+        ),
+      );
+      final (approved, _) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-phone-destructive/decision',
+        token: _token,
+        session: phoneSession,
+        body: {'action': 'allowOnce'},
+      );
+      expect(approved, HttpStatus.noContent);
+
+      // Понижение политики возвращает запрет без отзыва ключа.
+      await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'phone-install',
+        policy: DeviceApprovalPolicy.safe,
+        expectedRevision:
+            deviceStore.devices['phone-install']!.approvalPolicyRevision,
+      );
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-phone-after-downgrade',
+          chatId: 'c1',
+          toolName: 'run_command',
+          summary: 'rm -rf build',
+          reason: 'ask',
+          risk: ApprovalRisk.destructive,
+        ),
+      );
+      final (denied, deniedBody) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-phone-after-downgrade/decision',
+        token: _token,
+        session: phoneSession,
+        body: {'action': 'allowOnce'},
+      );
+      expect(denied, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(deniedBody) as Map)['error'] as Map)['code'],
+        'approval_policy_forbidden',
+      );
+    });
+
+    test('revoking trust clears the approval policy', () async {
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision:
+            deviceStore.devices['client-install-1']!.approvalPolicyRevision,
+        bootstrap: true,
+      );
+      final (revokeStatus, revokeBody) = await _request(
+        client,
+        sessionBase,
+        'DELETE',
+        '/api/v1/client/devices/client-install-1/trust',
+        token: _token,
+        session: sessionId,
+      );
+      expect(revokeStatus, HttpStatus.ok);
+      final revoked = jsonDecode(revokeBody) as Map;
+      expect(revoked['approvalPolicy'], 'none');
+      expect(
+        deviceStore.devices['client-install-1']?.approvalPolicy,
+        DeviceApprovalPolicy.none,
+      );
+
+      // Повторное сопряжение начинает с безопасного минимума, а не с
+      // прежнего полного права.
+      expect(revoked['approvalPolicyRevision'], greaterThan(1));
+      final (_, freshBody) = await _request(
+        client,
+        sessionBase,
+        'POST',
+        '/api/v1/client/handshake',
+        token: _token,
+        headers: clientHeaders,
+        body: {'protocol': 1},
+      );
+      final freshSession =
+          (jsonDecode(freshBody) as Map)['sessionId'] as String;
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: freshSession,
+        deviceHeaders: clientHeaders,
+      );
+      expect(
+        deviceStore.devices['client-install-1']?.approvalPolicy,
+        DeviceApprovalPolicy.safe,
+      );
+    });
+
+    test('bootstrap needs the local token, not just loopback', () async {
+      // Тест ходит по loopback, но туннель и reverse proxy дают тот же адрес.
+      // Поэтому без токена из `daemon.json` повышение запрещено.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final revision =
+          deviceStore.devices['client-install-1']!.approvalPolicyRevision;
+
+      final (noTokenStatus, noTokenBody) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision: revision,
+        bootstrap: true,
+        localToken: null,
+      );
+      expect(noTokenStatus, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(noTokenBody) as Map)['error'] as Map)['code'],
+        'bootstrap_local_required',
+      );
+
+      final (wrongTokenStatus, _) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision: revision,
+        bootstrap: true,
+        localToken: 'not-the-local-token',
+      );
+      expect(wrongTokenStatus, HttpStatus.forbidden);
+
+      expect(
+        deviceStore.devices['client-install-1']?.approvalPolicy,
+        DeviceApprovalPolicy.safe,
+      );
+
+      final (grantStatus, _) = await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision: revision,
+        bootstrap: true,
+      );
+      expect(grantStatus, HttpStatus.ok);
+    });
+
+    test('denying a destructive approval does not need a policy', () async {
       backend.emit(
         const ApprovalRequest(
           id: 'a-destructive-deny',
@@ -4581,7 +4931,16 @@ void main() {
       expect(backend.decisions, [ApprovalAction.deny]);
     });
 
-    test('safe approval still works on an untrusted device', () async {
+    test('a safe approval works on a device with the safe policy', () async {
+      // Самопарение даёт `safe`: обычная запись подтверждается, хотя
+      // destructive на этом устройстве ещё запрещён.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
       backend.emit(
         const ApprovalRequest(
           id: 'a-write',
@@ -4605,6 +4964,36 @@ void main() {
 
       expect(status, HttpStatus.noContent);
       expect(backend.decisions, [ApprovalAction.allowOnce]);
+    });
+
+    test('a device with the none policy cannot approve even a write', () async {
+      backend.emit(
+        const ApprovalRequest(
+          id: 'a-write-none',
+          chatId: 'c1',
+          toolName: 'write_file',
+          summary: 'file.txt',
+          reason: 'ask',
+          risk: ApprovalRisk.write,
+        ),
+      );
+
+      final (status, body) = await _request(
+        client,
+        sessionBase,
+        'PUT',
+        '/api/v1/approvals/a-write-none/decision',
+        token: _token,
+        session: sessionId,
+        body: {'action': 'allowOnce'},
+      );
+
+      expect(status, HttpStatus.forbidden);
+      expect(
+        ((jsonDecode(body) as Map)['error'] as Map)['code'],
+        'approval_policy_forbidden',
+      );
+      expect(backend.decisions, isEmpty);
     });
 
     test('snapshots explain that a destructive card needs trust', () async {
@@ -4655,7 +5044,9 @@ void main() {
       }
 
       expect((await approval())['requiresTrustedDevice'], isTrue);
+      expect((await approval())['requiresApprovalPolicy'], isTrue);
       expect((await approval())['risk'], 'destructive');
+      expect((await approval())['approvalPolicy'], 'none');
 
       await _pairSelf(
         client,
@@ -4665,7 +5056,110 @@ void main() {
         deviceHeaders: clientHeaders,
       );
 
+      // Ключ устройства открыл только безопасные действия.
+      final afterPairing = await approval();
+      expect(afterPairing['requiresTrustedDevice'], isTrue);
+      expect(afterPairing['requiresApprovalPolicy'], isTrue);
+      expect(afterPairing['approvalPolicy'], 'safe');
+
+      await _setApprovalPolicy(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceId: 'client-install-1',
+        policy: DeviceApprovalPolicy.destructive,
+        expectedRevision:
+            deviceStore.devices['client-install-1']!.approvalPolicyRevision,
+        bootstrap: true,
+      );
+
       expect((await approval())['requiresTrustedDevice'], isFalse);
+      expect((await approval())['requiresApprovalPolicy'], isFalse);
+      expect((await approval())['approvalPolicy'], 'destructive');
+    });
+
+    test('the attention event carries the same approval policy', () async {
+      // `chatStatusChanged` — основной живой путь «Входящих». Политика должна
+      // приходить и там, иначе сопряжённое устройство с `safe` увидит approve
+      // на опасной карточке и получит 403.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: sessionId,
+        deviceHeaders: clientHeaders,
+      );
+      final request = await client.getUrl(
+        Uri.parse('$sessionBase/api/v1/events'),
+      );
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $_token')
+        ..set('x-client-session', sessionId);
+      final response = await request.close();
+      final lines = StreamIterator(
+        response
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(const Duration(seconds: 3)),
+      );
+      expect(await lines.moveNext(), isTrue);
+
+      backend.emitAttention(
+        AttentionSnapshot(
+          revision: 2,
+          items: [
+            ChatAttention(
+              chatId: 'c1',
+              hostId: 'local',
+              title: 'Test chat',
+              reasons: const {ChatAttentionReason.approval},
+              approvals: const [
+                ApprovalRequest(
+                  id: 'a-inbox-sse-policy',
+                  chatId: 'c1',
+                  toolName: 'run_command',
+                  summary: 'rm -rf build',
+                  reason: 'ask',
+                  risk: ApprovalRisk.destructive,
+                ),
+              ],
+              questions: const [],
+              editFileChanges: const [],
+              unreadCount: 0,
+              lastReadSeq: 0,
+              lastMessageSeq: 0,
+              running: false,
+              updatedAt: DateTime.utc(2026, 11, 24, 12),
+            ),
+          ],
+        ),
+      );
+
+      String? event;
+      Map<String, dynamic>? approval;
+      while (await lines.moveNext()) {
+        if (lines.current.startsWith('event:')) {
+          event = lines.current;
+          continue;
+        }
+        if (!lines.current.startsWith('data:')) continue;
+        final data = jsonDecode(
+          lines.current.replaceFirst('data:', '').trim(),
+        ) as Map<String, dynamic>;
+        if (event != 'event: chatStatusChanged') continue;
+        final items = data['items'] as List;
+        approval =
+            ((items.single as Map)['approvals'] as List).single
+                as Map<String, dynamic>;
+        break;
+      }
+      await lines.cancel();
+
+      expect(approval, isNotNull);
+      expect(approval!['approvalPolicy'], 'safe');
+      expect(approval['requiresApprovalPolicy'], isTrue);
+      expect(approval['requiresTrustedDevice'], isTrue);
     });
 
     test('a manifest without diff view keeps diff out of SSE', () async {
@@ -5704,6 +6198,20 @@ void main() {
       final targetJson = jsonDecode(targetBody) as Map;
       final targetSession = targetJson['sessionId'] as String;
       final targetFingerprint = ApiAccessLog.fingerprint(targetSession);
+      // Карточки подтверждения меняют общий чат: целевому экрану нужна хотя
+      // бы политика `safe`, иначе сервер отклонит решение по праву, а не по
+      // владению. Сопряжение здесь проверяет именно передачу, не политику.
+      await _pairSelf(
+        client,
+        sessionBase,
+        token: _token,
+        session: targetSession,
+        deviceHeaders: {
+          ...clientHeaders,
+          'x-client-id': 'phone-install',
+          'x-client-platform': 'android',
+        },
+      );
 
       // SSE на целевом экране: запрос адресный, остальные окна его не видят.
       final sse = await client.getUrl(Uri.parse('$sessionBase/api/v1/events'));
@@ -8076,6 +8584,8 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
               capabilitiesRevision > (existing?.capabilitiesRevision ?? 0)
           ? capabilitiesRevision
           : existing?.capabilitiesRevision ?? 0,
+      approvalPolicy: existing?.approvalPolicy ?? DeviceApprovalPolicy.none,
+      approvalPolicyRevision: existing?.approvalPolicyRevision ?? 0,
       trusted: existing?.trusted ?? false,
       trustedAt: existing?.trustedAt,
     );
@@ -8117,6 +8627,8 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       lastSeenAt: existing.lastSeenAt,
       capabilities: existing.capabilities,
       capabilitiesRevision: existing.capabilitiesRevision,
+      approvalPolicy: existing.approvalPolicy,
+      approvalPolicyRevision: existing.approvalPolicyRevision,
       trusted: existing.trusted,
       trustedAt: existing.trustedAt,
     );
@@ -8139,6 +8651,8 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
       lastSeenAt: lastSeenAt,
       capabilities: existing.capabilities,
       capabilitiesRevision: existing.capabilitiesRevision,
+      approvalPolicy: existing.approvalPolicy,
+      approvalPolicyRevision: existing.approvalPolicyRevision,
       trusted: existing.trusted,
       trustedAt: existing.trustedAt,
     );
@@ -8153,7 +8667,33 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
     final existing = devices[id];
     if (existing == null) return null;
     credentials[id] = credentialHash;
-    final device = existing.copyWith(trusted: true, trustedAt: at);
+    final device = existing.copyWith(
+      trusted: true,
+      trustedAt: at,
+      approvalPolicy: DeviceApprovalPolicy.safe,
+      approvalPolicyRevision: existing.approvalPolicyRevision + 1,
+    );
+    devices[id] = device;
+    return device;
+  }
+
+  @override
+  Future<ClientDevice?> setApprovalPolicy({
+    required String id,
+    required DeviceApprovalPolicy policy,
+    required int expectedRevision,
+  }) async {
+    final existing = devices[id];
+    if (existing == null) return null;
+    if (existing.approvalPolicyRevision != expectedRevision) {
+      throw DeviceApprovalPolicyRevisionConflict(
+        existing.approvalPolicyRevision,
+      );
+    }
+    final device = existing.copyWith(
+      approvalPolicy: policy,
+      approvalPolicyRevision: expectedRevision + 1,
+    );
     devices[id] = device;
     return device;
   }
@@ -8163,7 +8703,11 @@ final class _FakeClientDeviceStore implements ClientDeviceStore {
     final existing = devices[id];
     if (existing == null) return null;
     credentials.remove(id);
-    final device = existing.copyWith(trusted: false);
+    final device = existing.copyWith(
+      trusted: false,
+      approvalPolicy: DeviceApprovalPolicy.none,
+      approvalPolicyRevision: existing.approvalPolicyRevision + 1,
+    );
     devices[id] = device;
     return device;
   }
@@ -8269,6 +8813,32 @@ Future<String> _pairSelf(
   expect(status, HttpStatus.ok);
   return (jsonDecode(body) as Map)['deviceToken'] as String;
 }
+
+/// Меняет политику подтверждений устройства через отдельный маршрут.
+Future<(int, String)> _setApprovalPolicy(
+  HttpClient client,
+  String base, {
+  required String token,
+  required String session,
+  required String deviceId,
+  required DeviceApprovalPolicy policy,
+  required int expectedRevision,
+  bool bootstrap = false,
+  String? localToken = _localBootstrapToken,
+}) => _request(
+  client,
+  base,
+  'PUT',
+  '/api/v1/client/devices/$deviceId/approval-policy',
+  token: token,
+  session: session,
+  body: {
+    'approvalPolicy': policy.wireName,
+    'expectedRevision': expectedRevision,
+    if (bootstrap) 'bootstrap': true,
+    if (bootstrap && localToken != null) 'localToken': localToken,
+  },
+);
 
 /// Ждёт в SSE-потоке событие [name] и возвращает его `data`.
 ///

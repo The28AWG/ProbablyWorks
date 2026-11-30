@@ -34,6 +34,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
@@ -118,6 +119,7 @@ class RemoteAgentApi
     ClientSessionStore? sessionStore,
     ClientSessionChannel? sessionChannel,
     DeviceCredentialStore? deviceCredentials,
+    this.localBootstrapToken = '',
     this.sessionKey = 'default',
     this.deviceCredentialSessionKey,
   }) : _client = client ?? http.Client(),
@@ -148,6 +150,18 @@ class RemoteAgentApi
   /// Корень сервера, например `http://127.0.0.1:7787`.
   final Uri baseUri;
   final String token;
+
+  /// Токен локального bootstrap политики подтверждений.
+  ///
+  /// Заполняется только для профиля локального демона из `daemon.json`:
+  /// файл с правами `0600` читает лишь приложение на машине агента. Пустая
+  /// строка означает, что повысить политику до `destructive` этим экраном
+  /// нельзя, даже если он подключён по loopback через туннель.
+  final String localBootstrapToken;
+
+  /// Может ли этот профиль выдать полное право локальным bootstrap.
+  @override
+  bool get canBootstrapApprovals => localBootstrapToken.isNotEmpty;
 
   /// Заголовки с информацией о клиенте: приложение, версия, сборка, платформа.
   final Map<String, String> clientHeaders;
@@ -511,6 +525,13 @@ class RemoteAgentApi
   /// `/client/devices`. Старый демон поле не присылает и отвечает 404, поэтому
   /// до первого успешного ответа действия с устройствами скрыты.
   var _supportsClientDevices = false;
+
+  /// Поддерживает ли сервер отдельную политику подтверждений устройства.
+  ///
+  /// Признак — `supportsApprovalPolicy` в рукопожатии или снимке присутствия,
+  /// а также успешный ответ маршрута изменения. Старый демон не знает ни поля,
+  /// ни маршрута, поэтому интерфейс не предлагает менять политику.
+  var _supportsApprovalPolicy = false;
 
   /// Поддерживает ли сервер адресные push-настройки устройств.
   ///
@@ -1080,6 +1101,9 @@ class RemoteAgentApi
   bool get supportsClientDevices => _supportsClientDevices;
 
   @override
+  bool get supportsApprovalPolicy => _supportsApprovalPolicy;
+
+  @override
   bool get supportsDevicePush => _supportsDevicePush;
 
   @override
@@ -1161,6 +1185,9 @@ class RemoteAgentApi
     }
     if (json['supportsSseReplay'] == true) _supportsSseReplay = true;
     if (json['supportsUndo'] == true) _supportsUndo = true;
+    if (json['supportsApprovalPolicy'] == true) {
+      _supportsApprovalPolicy = true;
+    }
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -1678,6 +1705,40 @@ class RemoteAgentApi
   }
 
   @override
+  Future<void> setClientDeviceApprovalPolicy(
+    String id,
+    DeviceApprovalPolicy policy, {
+    required int expectedRevision,
+    bool bootstrap = false,
+  }) async {
+    try {
+      await _send(
+        'PUT',
+        '/client/devices/${Uri.encodeComponent(id)}/approval-policy',
+        body: {
+          'approvalPolicy': policy.wireName,
+          'expectedRevision': expectedRevision,
+          if (bootstrap) 'bootstrap': true,
+          // Токен уходит только вместе с bootstrap и только у локального
+          // профиля. Сервер требует его вместо одного лишь loopback.
+          if (bootstrap && localBootstrapToken.isNotEmpty)
+            'localToken': localBootstrapToken,
+        },
+      );
+      _supportsClientDevices = true;
+      _supportsApprovalPolicy = true;
+    } on AgentApiException catch (error) {
+      if (_isMissingDevicesRoute(error)) {
+        _supportsClientDevices = false;
+        _supportsApprovalPolicy = false;
+      }
+      rethrow;
+    }
+    await _refreshClientSessionsQuietly();
+    await _refreshClientDevicesQuietly();
+  }
+
+  @override
   Future<void> disconnectClientDevice(String id) async {
     try {
       await _send(
@@ -2083,6 +2144,12 @@ class RemoteAgentApi
     if (raw is! List) return;
     // Поле присылает только новый сервер, даже когда список пуст.
     _supportsClientDevices = true;
+    // Политика подтверждений появилась вместе с полем в строке устройства:
+    // даже `none` означает новый сервер, старый поля не присылает.
+    if (json['supportsApprovalPolicy'] == true ||
+        raw.any((item) => item is Map && item.containsKey('approvalPolicy'))) {
+      _supportsApprovalPolicy = true;
+    }
     // Ключ `push` в строке устройства появился вместе с адресными
     // настройками. Даже `null` означает новый сервер: старый поля не
     // присылает вовсе.
@@ -2148,6 +2215,9 @@ class RemoteAgentApi
     }
     if (json['supportsSseReplay'] == true) _supportsSseReplay = true;
     if (json['supportsUndo'] == true) _supportsUndo = true;
+    if (json['supportsApprovalPolicy'] == true) {
+      _supportsApprovalPolicy = true;
+    }
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -3828,6 +3898,9 @@ class RemoteAgentApi
     }
     if (map['supportsSseReplay'] == true) _supportsSseReplay = true;
     if (map['supportsUndo'] == true) _supportsUndo = true;
+    if (map['supportsApprovalPolicy'] == true) {
+      _supportsApprovalPolicy = true;
+    }
     if (map['supportsRunControl'] == true) _supportsRunControl = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
@@ -3891,6 +3964,7 @@ class RemoteAgentApi
     // Реестр устройств тоже принадлежит прошлому экземпляру: новый сервер
     // может не иметь маршрутов, а старый список не должен всплыть до сверки.
     _supportsClientDevices = false;
+    _supportsApprovalPolicy = false;
     _supportsDevicePush = false;
     _supportsDeviceTrust = false;
     // Новый сервер может быть старой версии: до рукопожатия не показываем
@@ -5329,6 +5403,8 @@ ClientDeviceView _clientDeviceView(Map<String, dynamic> item) {
     ),
     capabilities: DeviceCapabilities.fromJson(item['capabilities']),
     capabilitiesRevision: _int(item, 'capabilitiesRevision'),
+    approvalPolicy: DeviceApprovalPolicy.parse(item['approvalPolicy']),
+    approvalPolicyRevision: _int(item, 'approvalPolicyRevision'),
   );
 }
 
@@ -5359,6 +5435,8 @@ bool _sameClientDevices(
         a.control != b.control ||
         a.capabilities != b.capabilities ||
         a.capabilitiesRevision != b.capabilitiesRevision ||
+        a.approvalPolicy != b.approvalPolicy ||
+        a.approvalPolicyRevision != b.approvalPolicyRevision ||
         !_sameDevicePush(a.push, b.push)) {
       return false;
     }
@@ -5735,6 +5813,10 @@ ApprovalRequest _approval(Map<String, dynamic> json) => ApprovalRequest(
   grantable: json['grantable'] != false,
   risk: ApprovalRisk.parse(json['risk']),
   requiresTrustedDevice: json['requiresTrustedDevice'] == true,
+  // Старый сервер присылает только требует ли карточка доверенного
+  // представления, а нового поля не знает. Не смешиваем их: интерфейс
+  // показывает разные подсказки, и менять политику на старом демоне негде.
+  requiresApprovalPolicy: json['requiresApprovalPolicy'] == true,
   answerDraft: _interactionDraft(json['answerDraft']),
 );
 

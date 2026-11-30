@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 
@@ -815,6 +816,8 @@ final class ClientDeviceView {
     this.push,
     this.capabilities,
     this.capabilitiesRevision = 0,
+    this.approvalPolicy = DeviceApprovalPolicy.none,
+    this.approvalPolicyRevision = 0,
   });
 
   /// `clientId` установки или запасной `deviceId` старого клиента.
@@ -863,6 +866,17 @@ final class ClientDeviceView {
   /// Ревизия последнего сохранённого или эффективного манифеста.
   final int capabilitiesRevision;
 
+  /// Серверная политика подтверждений этого устройства.
+  ///
+  /// Это не манифест интерфейса: устройство с [DeviceApprovalPolicy.none]
+  /// видит статус и может отказать, но не подтверждает действия. Старый сервер
+  /// поля не присылает, поэтому значение по умолчанию — `none`; интерфейс
+  /// скрывает изменение политики, пока сервер не объявит его поддержку.
+  final DeviceApprovalPolicy approvalPolicy;
+
+  /// Ревизия политики подтверждений для защиты от устаревших изменений.
+  final int approvalPolicyRevision;
+
   /// Подпись устройства: имя пользователя или приложение и платформа.
   ///
   /// [fallback] приходит из локализации: доменный пакет не знает язык
@@ -890,6 +904,19 @@ abstract interface class ClientDevicesApi {
   /// присутствие работает как раньше.
   bool get supportsClientDevices;
 
+  /// Умеет ли сервер отдельную политику подтверждений устройства.
+  ///
+  /// false — старый демон: карточки показывают прежнюю подсказку про
+  /// доверенное устройство, а изменение политики скрыто.
+  bool get supportsApprovalPolicy;
+
+  /// Может ли этот профиль выдать полное право локальным bootstrap.
+  ///
+  /// true только у профиля локального демона: приложение читает токен из
+  /// `daemon.json` на машине агента. Удалённый экран не получает токен, даже
+  /// если подключён по loopback через туннель или прокси.
+  bool get canBootstrapApprovals;
+
   /// Изменения реестра. Новый снимок приходит вместе с присутствием.
   Stream<List<ClientDeviceView>> get clientDevices;
 
@@ -898,6 +925,20 @@ abstract interface class ClientDevicesApi {
 
   /// Переименовывает устройство. Пустое имя — ошибка.
   Future<void> renameClientDevice(String id, String name);
+
+  /// Меняет политику подтверждений устройства.
+  ///
+  /// [expectedRevision] — ревизия, которую видел интерфейс. Устаревшая
+  /// ревизия получает `409 approval_policy_revision_conflict`, чтобы два окна
+  /// не перезаписывали решение друг друга молча. [bootstrap] разрешён только
+  /// локальному экрану и только для текущего устройства: так первый компьютер
+  /// получает полное право без удалённого самопарения.
+  Future<void> setClientDeviceApprovalPolicy(
+    String id,
+    DeviceApprovalPolicy policy, {
+    required int expectedRevision,
+    bool bootstrap = false,
+  });
 
   /// Отключает все экраны устройства, кроме текущего представления.
   Future<void> disconnectClientDevice(String id);

@@ -116,7 +116,8 @@ class _DockBody extends StatelessWidget {
       for (final approval in state.approvals)
         if (!readOnly &&
             state.capabilities.approvalActions &&
-            !approval.requiresTrustedDevice)
+            !(approval.requiresApprovalPolicy ||
+                approval.requiresTrustedDevice))
           approval,
     ];
     final showLoad =
@@ -827,8 +828,14 @@ class _ApprovalCard extends StatelessWidget {
     // показывать действия. Отказ доступен и без доверия: остановить опасное
     // действие можно с любого устройства.
     final canShowActions = capabilities.approvalActions;
-    final blockedByTrust = canShowActions && request.requiresTrustedDevice;
-    final canDecide = canShowActions && !request.requiresTrustedDevice;
+    final blockedByPolicy = canShowActions && request.requiresApprovalPolicy;
+    // Старый сервер не знает политику и присылает только это поле: подсказка
+    // должна вести к сопряжению, а не к настройке, которой там нет.
+    final blockedByTrust =
+        canShowActions &&
+        !request.requiresApprovalPolicy &&
+        request.requiresTrustedDevice;
+    final canDecide = canShowActions && !blockedByPolicy && !blockedByTrust;
     final destructive = request.risk == ApprovalRisk.destructive;
     return ActionCard(
       title: l10n.approvalTitle,
@@ -905,13 +912,17 @@ class _ApprovalCard extends StatelessWidget {
           ),
         if (!canDecide)
           Text(
-            blockedByTrust
+            blockedByPolicy
+                ? l10n.approvalPolicyForbidden
+                : blockedByTrust
                 ? l10n.approvalTrustedDeviceRequired
                 : l10n.approvalDeviceUnsupported,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: toneColors(
                 context,
-                blockedByTrust ? AppTone.warning : AppTone.info,
+                blockedByPolicy || blockedByTrust
+                    ? AppTone.warning
+                    : AppTone.info,
               ).foreground,
             ),
           ),

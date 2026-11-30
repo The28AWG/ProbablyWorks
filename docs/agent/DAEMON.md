@@ -75,6 +75,7 @@ POST   /api/v1/client/handoff/{id}/decline отклонить перенос
 DELETE /api/v1/client/handoff/{id} отменить запрос или передачу
 GET    /api/v1/client/devices        реестр устройств: имя и последняя активность
 PATCH  /api/v1/client/devices/{id}   переименовать устройство
+PUT    /api/v1/client/devices/{id}/approval-policy  политика подтверждений устройства
 PUT    /api/v1/client/devices/{id}/control  сделать устройство основным
 DELETE /api/v1/client/devices/{id}/control  снять ручной выбор
 PUT    /api/v1/client/devices/trust  требовать ли доверенное устройство
@@ -387,17 +388,20 @@ device_store_unavailable`; это не отзыв ключа, и клиент с
 описание), к SSE-событиям подтверждения и REST-снимкам чата и входящих (diff
 не отправляется без `diffView`) и к решению подтверждения: запрос от
 устройства с `approvalActions=false` получает `403 capability_not_supported`.
-Опасное действие (`risk = destructive`) дополнительно требует доверенного
-представления: с несопряжённой сессии подтверждение получает `403
-approval_requires_trusted_device`, а отказ (`deny`) проходит. Запрос без сессии
-тоже считается недоверенным. Если бэкенд не умеет вернуть карточку по id,
-решение получает `503 approval_risk_unavailable`, а не проходит без проверки.
-Риск берётся из живой карточки на сервере, а не из тела запроса; в SSE и
-снимках карточка несёт `risk` и `requiresTrustedDevice`. Адресный push тоже
-учитывает доверие: несопряжённому устройству кнопка approve для опасной
-карточки не предлагается, остаются deny и «открыть»; общая рассылка без
-адресатов действует так же. Сервер хранит последний манифест в реестре
-устройства, поэтому адресный push учитывает его и без живой сессии.
+Опасное действие (`risk = destructive`) подтверждает только устройство с
+политикой `destructive`, а безопасное — устройство не ниже `safe`: решение
+получает `403 approval_policy_forbidden`, если сохранённая политика не
+разрешает действие, а отказ (`deny`) проходит с любого экрана. Запрос без
+сессии считается устройством без политики. Если бэкенд не умеет вернуть
+карточку по id, решение получает `503 approval_risk_unavailable`, а не
+проходит без проверки. Риск берётся из живой карточки на сервере, а не из тела
+запроса; в SSE и снимках карточка несёт `risk`, `requiresApprovalPolicy` и
+`requiresTrustedDevice`. Адресный push учитывает политику: `none` получает
+только deny и «открыть», `safe` — approve лишь для безопасных действий,
+`destructive` — для всех. Общая рассылка без адресатов не обещает approve для
+опасной карточки: получатель и его политика неизвестны. Сервер хранит
+последний манифест в реестре устройства, поэтому адресный push учитывает его
+и без живой сессии.
 
 Манифест можно обновить без нового рукопожатия:
 `PUT /api/v1/client/capabilities` с
@@ -633,6 +637,21 @@ approval_requires_trusted_device`, а отказ (`deny`) проходит. За
   `409 last_trusted_device`. Список устройств отдаёт `trusted`, `trustedAt`, а
   снимок — `trustRequired`, `trustRevision`, `trustDegraded`,
   `recoveryKeySet`, `devicePaired` и `canPairCurrentDevice`.
+  Политика подтверждений хранится отдельно от доверия:
+  `PUT /client/devices/{id}/approval-policy` принимает `{"approvalPolicy":
+  "none|safe|destructive", "expectedRevision": N}`. Снимки отдают
+  `approvalPolicy` и `approvalPolicyRevision`; устаревшая ревизия — `409
+  approval_policy_revision_conflict`. Самопарение и код дают только `safe`;
+  повышение до `destructive` разрешено с уже полного устройства, а первый
+  компьютер получает его локальным bootstrap: `{"bootstrap": true,
+  "localToken": "…"}`. Токен лежит в `daemon.json` с правами `0600` и есть
+  только у приложения на машине агента; одного loopback недостаточно, потому
+  что SSH-туннель и reverse proxy тоже приходят с `127.0.0.1`. Запрос без
+  токена получает `403 bootstrap_local_required`. Отзыв сбрасывает политику в
+  `none`.
+  `PUT /approvals/{id}/decision` проверяет сохранённую политику, а не
+  `trusted`: `safe` не подтверждает destructive, `none` не подтверждает даже
+  безопасные действия, `deny` разрешён всегда.
   Неявных исключений нет: при включённом требовании рукопожатие без ключа
   отклоняется и с `127.0.0.1`, и с удалённого адреса. `trustDegraded` означает,
   что доверенных устройств не осталось; такое рукопожатие получает `403
@@ -1159,6 +1178,7 @@ dart run packages/pw_server/bin/api_log.dart filter \
   "protocol": 1,
   "pid": 1234,
   "port": 7787,
+  "localToken": "…",
   "startedAt": "2026-11-12T10:00:00.000Z"
 }
 ```
@@ -1166,6 +1186,9 @@ dart run packages/pw_server/bin/api_log.dart filter \
 Если OS-keyring доступен (Secret Service на Linux, Keychain на macOS), токен
 хранится там и в файл не попадает. При headless-запуске без keyring или
 `PROBABLY_WORKS_NO_KEYRING=1` в файле остаётся поле `token` как fallback.
+`localToken` пишется всегда: это отдельный от API-токена секрет, которым GUI на
+машине агента подтверждает bootstrap политики подтверждений. Он не даёт API-
+доступа и удалённым устройствам не выдаётся.
 
 GUI при старте:
 

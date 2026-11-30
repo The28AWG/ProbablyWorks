@@ -389,7 +389,7 @@ void main() {
   );
 
   test(
-    'a destructive approval keeps approve only on trusted devices',
+    'a destructive approval keeps approve only on a destructive device',
     () async {
       final at = DateTime.utc(2026, 11, 28, 12);
       final devices = DevicePushRepository(db, secrets);
@@ -440,7 +440,7 @@ void main() {
     },
   );
 
-  test('a safe approval keeps approve on an untrusted device', () async {
+  test('a device with the none policy gets no approve in push', () async {
     final at = DateTime.utc(2026, 11, 28, 12);
     final devices = DevicePushRepository(db, secrets);
     await devices.registerToken(
@@ -449,9 +449,109 @@ void main() {
       platform: 'android',
       at: at,
     );
-    final registry = _ManifestDeviceStore({
-      'phone': const DeviceCapabilities(approvalActions: true),
-    });
+    final registry = _ManifestDeviceStore(
+      {'phone': const DeviceCapabilities(approvalActions: true)},
+      policies: const {'phone': DeviceApprovalPolicy.none},
+    );
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      clientDevices: () => registry,
+      approvalRisk: (_) => ApprovalRisk.write,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      approvalId: 'a-none',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['actions'], ['deny', 'open']);
+  });
+
+  test('a safe device gets no approve for a destructive push', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'phone',
+      token: 'phone-token',
+      platform: 'android',
+      at: at,
+    );
+    final registry = _ManifestDeviceStore(
+      {'phone': const DeviceCapabilities(approvalActions: true)},
+      policies: const {'phone': DeviceApprovalPolicy.safe},
+    );
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      clientDevices: () => registry,
+      approvalRisk: (_) => ApprovalRisk.destructive,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      approvalId: 'a-safe-destructive',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['actions'], ['deny', 'open']);
+  });
+
+  test('a destructive device gets approve for a destructive push', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'desktop',
+      token: 'desktop-token',
+      platform: 'linux',
+      at: at,
+    );
+    final registry = _ManifestDeviceStore(
+      {'desktop': const DeviceCapabilities(approvalActions: true)},
+      policies: const {'desktop': DeviceApprovalPolicy.destructive},
+    );
+    final notifier = PushAppNotifier(
+      () => push,
+      pushDevices: () => devices,
+      clientDevices: () => registry,
+      approvalRisk: (_) => ApprovalRisk.destructive,
+      isPaused: () => false,
+      now: () => at,
+    );
+
+    await notifier.notify(
+      kind: AgentNoticeKind.approvalNeeded,
+      chatTitle: 'Approve',
+      approvalId: 'a-destructive-device',
+    );
+
+    final body =
+        jsonDecode(client.requests.single.body) as Map<String, dynamic>;
+    expect(body['actions'], ['approve', 'deny', 'open']);
+  });
+
+  test('a safe approval keeps approve on a safe-policy device', () async {
+    final at = DateTime.utc(2026, 11, 28, 12);
+    final devices = DevicePushRepository(db, secrets);
+    await devices.registerToken(
+      deviceId: 'phone',
+      token: 'phone-token',
+      platform: 'android',
+      at: at,
+    );
+    final registry = _ManifestDeviceStore(
+      {'phone': const DeviceCapabilities(approvalActions: true)},
+      policies: const {'phone': DeviceApprovalPolicy.safe},
+    );
     final notifier = PushAppNotifier(
       () => push,
       pushDevices: () => devices,
@@ -503,10 +603,13 @@ void main() {
         at: at,
       );
     }
-    final manifests = _ManifestDeviceStore({
-      'desktop': const DeviceCapabilities(approvalActions: true),
-      'phone': const DeviceCapabilities(maxPayload: 8 * 1024),
-    });
+    final manifests = _ManifestDeviceStore(
+      {
+        'desktop': const DeviceCapabilities(approvalActions: true),
+        'phone': const DeviceCapabilities(maxPayload: 8 * 1024),
+      },
+      policies: const {'desktop': DeviceApprovalPolicy.safe},
+    );
     final notifier = PushAppNotifier(
       () => push,
       pushDevices: () => devices,
@@ -581,9 +684,10 @@ void main() {
     );
     // Сохранённая запись узкая: без живой сессии push не обещал бы действия
     // и обрезал бы описание. Живые окна устройства умеют больше.
-    final manifests = _ManifestDeviceStore({
-      'phone': const DeviceCapabilities(maxPayload: 1),
-    });
+    final manifests = _ManifestDeviceStore(
+      {'phone': const DeviceCapabilities(maxPayload: 1)},
+      policies: const {'phone': DeviceApprovalPolicy.safe},
+    );
     final registry = ClientSessionRegistry(
       now: () => at,
       sweepInterval: const Duration(hours: 1),
@@ -662,12 +766,19 @@ void main() {
 
 /// Реестр устройств только с манифестами: push-тестам нужен один метод.
 final class _ManifestDeviceStore implements ClientDeviceStore {
-  _ManifestDeviceStore(this.manifests, {this.trusted = const <String>{}});
+  _ManifestDeviceStore(
+    this.manifests, {
+    this.trusted = const <String>{},
+    this.policies = const <String, DeviceApprovalPolicy>{},
+  });
 
   final Map<String, DeviceCapabilities> manifests;
 
   /// Ключи устройств, прошедших сопряжение.
   final Set<String> trusted;
+
+  /// Явные политики подтверждений. Без записи устройство считается `none`.
+  final Map<String, DeviceApprovalPolicy> policies;
 
   @override
   Future<List<ClientDevice>> list() async => [
@@ -681,6 +792,11 @@ final class _ManifestDeviceStore implements ClientDeviceStore {
         firstSeenAt: DateTime.utc(2026, 11, 28),
         lastSeenAt: DateTime.utc(2026, 11, 28),
         capabilities: entry.value,
+        approvalPolicy:
+            policies[entry.key] ??
+            (trusted.contains(entry.key)
+                ? DeviceApprovalPolicy.destructive
+                : DeviceApprovalPolicy.none),
         trusted: trusted.contains(entry.key),
       ),
   ];
@@ -716,6 +832,13 @@ final class _ManifestDeviceStore implements ClientDeviceStore {
     required String id,
     required String credentialHash,
     required DateTime at,
+  }) async => null;
+
+  @override
+  Future<ClientDevice?> setApprovalPolicy({
+    required String id,
+    required DeviceApprovalPolicy policy,
+    required int expectedRevision,
   }) async => null;
 
   @override

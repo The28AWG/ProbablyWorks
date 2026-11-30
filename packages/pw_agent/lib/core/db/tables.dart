@@ -380,6 +380,21 @@ class ClientDevices extends Table {
   IntColumn get capabilitiesRevision =>
       integer().withDefault(const Constant(0))();
 
+  /// Серверная политика подтверждений: `none`, `safe` или `destructive`.
+  ///
+  /// Не выводится из [trusted]: ключ устройства доказывает сопряжение, а не
+  /// право на опасные действия. Сопряжение выдаёт `safe`, destructive
+  /// появляется только явным действием с уже полного устройства или локальным
+  /// bootstrap. Пустая строка у старых баз читается как `none`.
+  TextColumn get approvalPolicy => text().withDefault(const Constant('none'))();
+
+  /// Монотонная ревизия политики подтверждений.
+  ///
+  /// Отдельная от ревизии манифеста: две формы настроек не должны затирать
+  /// друг друга, а устаревшее изменение не должно вернуть отозванное право.
+  IntColumn get approvalPolicyRevision =>
+      integer().withDefault(const Constant(0))();
+
   /// Устройство прошло сопряжение.
   ///
   /// Сам ключ устройства здесь не хранится: только его SHA-256 в

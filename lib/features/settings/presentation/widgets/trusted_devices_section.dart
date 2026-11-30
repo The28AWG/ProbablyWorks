@@ -5,6 +5,7 @@ import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/client_presence.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/domain/client_device.dart';
 
 /// Доверенные устройства и сопряжение.
 ///
@@ -79,11 +80,47 @@ class _TrustedDevicesSectionState extends State<TrustedDevicesSection> {
     }
   }
 
+  /// Перечитывает список после ошибки изменения политики.
+  ///
+  /// Устаревшая ревизия приходит из снимка, который уже обновило другое окно.
+  /// Без сверки повтор упирался бы в тот же `409`, поэтому список читается
+  /// заново, а исходная ошибка остаётся на экране.
+  Future<void> _refreshDevicesQuietly() async {
+    try {
+      final devices = await widget.devicesApi.refreshClientDevices();
+      if (mounted) setState(() => _devices = devices);
+    } on Object {
+      // Ошибку уже показал исходный вызов; фоновая сверка её не заменяет.
+    }
+  }
+
   /// Сопряжено ли представление, от которого открыт раздел.
   ///
   /// Берём признак сервера, а не запись в списке устройств: запись может
   /// остаться доверенной и после того, как клиент потерял свой ключ.
   bool get _paired => _trust.devicePaired;
+
+  /// Текущая запись устройства, если сервер уже прислал снимок.
+  ClientDeviceView? get _currentDevice {
+    for (final device in _devices) {
+      if (device.current) return device;
+    }
+    return null;
+  }
+
+  /// Политика подтверждений текущего устройства.
+  DeviceApprovalPolicy get _currentPolicy =>
+      _currentDevice?.approvalPolicy ?? DeviceApprovalPolicy.none;
+
+  /// Устройство, которое может выдать destructive-право.
+  ClientDeviceView? get _destructiveGrantor {
+    for (final device in _devices) {
+      if (device.trusted && device.approvalPolicy.allowsDestructiveApprovals) {
+        return device;
+      }
+    }
+    return null;
+  }
 
   /// Сопрягает текущее устройство без кода.
   Future<void> _pairThisDevice() async {
@@ -201,6 +238,80 @@ class _TrustedDevicesSectionState extends State<TrustedDevicesSection> {
     }
   }
 
+  /// Меняет политику подтверждений устройства.
+  ///
+  /// Ревизия передаётся из снимка: если другое окно успело изменить политику,
+  /// сервер вернёт конфликт, и список перечитается, а не перезапишет чужое
+  /// решение.
+  Future<void> _setPolicy(
+    ClientDeviceView device,
+    DeviceApprovalPolicy policy,
+  ) async {
+    final l10n = AppLocalizations.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.devicesApi.setClientDeviceApprovalPolicy(
+        device.id,
+        policy,
+        expectedRevision: device.approvalPolicyRevision,
+      );
+      await _load();
+      if (mounted) {
+        AppSnackBar.show(context, l10n.settingsTrustedDevicesApprovalChanged);
+      }
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = '$error');
+      await _refreshDevicesQuietly();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// Выдаёт текущему устройству полное право локальным bootstrap.
+  ///
+  /// Сервер принимает это только для текущего устройства, только по loopback
+  /// и только с токеном из `daemon.json`. Удалённый экран токена не имеет и
+  /// получит `403 bootstrap_local_required`; тогда право выдаёт устройство,
+  /// у которого оно уже есть.
+  Future<void> _bootstrapApprovals() async {
+    final l10n = AppLocalizations.of(context);
+    final device = _currentDevice;
+    if (device == null) return;
+    final confirmed = await ConfirmDialog.confirm(
+      context,
+      title: l10n.settingsTrustedDevicesApprovalBootstrapTitle,
+      message: l10n.settingsTrustedDevicesApprovalBootstrapConfirm,
+      cancelLabel: l10n.commonCancel,
+      confirmLabel: l10n.settingsTrustedDevicesApprovalBootstrapAction,
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.devicesApi.setClientDeviceApprovalPolicy(
+        device.id,
+        DeviceApprovalPolicy.destructive,
+        expectedRevision: device.approvalPolicyRevision,
+        bootstrap: true,
+      );
+      await _load();
+      if (mounted) {
+        AppSnackBar.show(context, l10n.settingsTrustedDevicesApprovalChanged);
+      }
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = '$error');
+      await _refreshDevicesQuietly();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -221,6 +332,23 @@ class _TrustedDevicesSectionState extends State<TrustedDevicesSection> {
         if (device.trusted) device,
     ];
     final paired = _paired;
+    final currentDevice = _currentDevice;
+    final currentPolicy = _currentPolicy;
+    final canManagePolicy =
+        widget.devicesApi.supportsApprovalPolicy &&
+        currentPolicy.allowsApprovals;
+    final grantor = _destructiveGrantor;
+    // Bootstrap — единственный способ выдать полное право, когда его нет ни
+    // у одного устройства. Токен из `daemon.json` есть только у приложения на
+    // машине агента, поэтому удалённый экран кнопку не увидит даже за
+    // loopback-туннелем. Условие по `none` тоже важно: устройство, которое
+    // само сняло себе право, должно суметь его вернуть.
+    final canBootstrap =
+        widget.devicesApi.canBootstrapApprovals &&
+        paired &&
+        (currentDevice?.trusted ?? false) &&
+        !currentPolicy.allowsDestructiveApprovals &&
+        grantor == null;
     return AppSection(
       title: l10n.settingsTrustedDevicesTitle,
       description: l10n.settingsTrustedDevicesHint,
@@ -280,6 +408,53 @@ class _TrustedDevicesSectionState extends State<TrustedDevicesSection> {
           ),
         ),
         const SizedBox(height: AppSpacing.md),
+        if (widget.devicesApi.supportsApprovalPolicy) ...[
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l10n.settingsTrustedDevicesApprovalHintTitle,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  l10n.settingsTrustedDevicesApprovalHint,
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                if (paired && !currentPolicy.allowsDestructiveApprovals) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    grantor == null
+                        ? l10n.settingsTrustedDevicesApprovalNoGrantor
+                        : l10n.settingsTrustedDevicesApprovalGrantor(
+                            clientDeviceLabel(
+                              grantor,
+                              fallback: l10n.chatPresenceUnknownDevice,
+                            ),
+                          ),
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+                if (canBootstrap) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
+                      onPressed: _busy ? null : _bootstrapApprovals,
+                      child: Text(
+                        l10n.settingsTrustedDevicesApprovalBootstrapAction,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+        ],
         if (trusted.isEmpty)
           AppCard(
             child: Text(
@@ -294,6 +469,11 @@ class _TrustedDevicesSectionState extends State<TrustedDevicesSection> {
               child: _TrustedDeviceCard(
                 device: device,
                 busy: _busy,
+                supportsApprovalPolicy:
+                    widget.devicesApi.supportsApprovalPolicy,
+                canManagePolicy: canManagePolicy,
+                canGrantDestructive: currentPolicy.allowsDestructiveApprovals,
+                onPolicyChanged: (policy) => _setPolicy(device, policy),
                 onRevoke: () => _revoke(device),
               ),
             ),
@@ -350,12 +530,27 @@ class _TrustedDeviceCard extends StatelessWidget {
   const _TrustedDeviceCard({
     required this.device,
     required this.busy,
+    required this.supportsApprovalPolicy,
+    required this.canManagePolicy,
+    required this.canGrantDestructive,
+    required this.onPolicyChanged,
     required this.onRevoke,
   });
 
   final ClientDeviceView device;
   final bool busy;
+  final bool supportsApprovalPolicy;
+  final bool canManagePolicy;
+  final bool canGrantDestructive;
+  final ValueChanged<DeviceApprovalPolicy> onPolicyChanged;
   final VoidCallback onRevoke;
+
+  /// Подпись политики для карточки устройства.
+  String _policyLabel(AppLocalizations l10n) => switch (device.approvalPolicy) {
+    DeviceApprovalPolicy.destructive => l10n.settingsTrustedDevicesApprovalAll,
+    DeviceApprovalPolicy.safe => l10n.settingsTrustedDevicesApprovalSafe,
+    DeviceApprovalPolicy.none => l10n.settingsTrustedDevicesApprovalNone,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -366,6 +561,11 @@ class _TrustedDeviceCard extends StatelessWidget {
       fallback: l10n.chatPresenceUnknownDevice,
     );
     final trustedAt = device.trustedAt;
+    // Повысить до destructive может только устройство, у которого это право
+    // уже есть. Остальные варианты доступны подтверждающему устройству, а
+    // `none` не управляет политикой вовсе.
+    final canPickSafe = canManagePolicy;
+    final canPickDestructive = canManagePolicy && canGrantDestructive;
     return AppCard(
       child: Row(
         children: [
@@ -392,9 +592,42 @@ class _TrustedDeviceCard extends StatelessWidget {
                   style: Theme.of(context).textTheme.bodySmall
                       ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
+                if (supportsApprovalPolicy) ...[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    _policyLabel(l10n),
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: device.approvalPolicy.allowsApprovals
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
+          if (supportsApprovalPolicy && canManagePolicy)
+            PopupMenuButton<DeviceApprovalPolicy>(
+              tooltip: l10n.settingsTrustedDevicesApprovalChange,
+              enabled: !busy,
+              onSelected: onPolicyChanged,
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: DeviceApprovalPolicy.none,
+                  child: Text(l10n.settingsTrustedDevicesApprovalNone),
+                ),
+                if (canPickSafe)
+                  PopupMenuItem(
+                    value: DeviceApprovalPolicy.safe,
+                    child: Text(l10n.settingsTrustedDevicesApprovalSafe),
+                  ),
+                if (canPickDestructive)
+                  PopupMenuItem(
+                    value: DeviceApprovalPolicy.destructive,
+                    child: Text(l10n.settingsTrustedDevicesApprovalAll),
+                  ),
+              ],
+            ),
           TextButton(
             onPressed: busy ? null : onRevoke,
             child: Text(l10n.settingsTrustedDevicesRevoke),
