@@ -41,6 +41,7 @@ class SettingsState extends Equatable {
     this.pinnedModels = const [],
     this.stepsDisplay = StepsDisplay.defaults,
     this.saved = 0,
+    this.savedAgent = false,
     this.providerErrors = const {},
     this.providerLoading = const {},
   });
@@ -88,6 +89,11 @@ class SettingsState extends Equatable {
   /// Увеличивается при каждом сохранении: страница показывает снекбар по изменению.
   final int saved;
 
+  /// Сохранение относится к настройкам агента, которые попадают в журнал undo.
+  ///
+  /// Для них плашку «Сохранено» не показываем: она перекрыла бы «Отменить».
+  final bool savedAgent;
+
   SettingsState copyWith({
     ModelCatalogState? catalog,
     ModelRuntimeState? runtime,
@@ -110,6 +116,7 @@ class SettingsState extends Equatable {
     List<String>? pinnedModels,
     StepsDisplay? stepsDisplay,
     int? saved,
+    bool? savedAgent,
     Map<String, String>? providerErrors,
     Set<String>? providerLoading,
   }) => SettingsState(
@@ -134,6 +141,7 @@ class SettingsState extends Equatable {
     pinnedModels: pinnedModels ?? this.pinnedModels,
     stepsDisplay: stepsDisplay ?? this.stepsDisplay,
     saved: saved ?? this.saved,
+    savedAgent: savedAgent ?? this.savedAgent,
     providerErrors: providerErrors ?? this.providerErrors,
     providerLoading: providerLoading ?? this.providerLoading,
   );
@@ -161,6 +169,7 @@ class SettingsState extends Equatable {
     pinnedModels,
     stepsDisplay,
     saved,
+    savedAgent,
     providerErrors,
     providerLoading,
   ];
@@ -327,7 +336,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       final status = await _agentSettings.saveProviderApiKey(providerId, key);
       _putProviderStatus(status);
       await refreshModels();
-      emit(state.copyWith(saved: state.saved + 1));
+      emit(state.copyWith(saved: state.saved + 1, savedAgent: false));
       return true;
     } on Object catch (error) {
       _setProviderError(providerId, _messageOf(error));
@@ -368,7 +377,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       _putProviderStatus(status);
       if (save) {
         await refreshModels();
-        emit(state.copyWith(saved: state.saved + 1));
+        emit(state.copyWith(saved: state.saved + 1, savedAgent: false));
       }
     } on Object catch (error) {
       _setProviderError(providerId, _messageOf(error));
@@ -465,17 +474,17 @@ class SettingsCubit extends Cubit<SettingsState> {
     String id,
     ReasoningPreference reasoning,
   ) async {
-    await _agentSettings.writeSetting(SettingsRepository.keyDefaultModel, id);
-    await _agentSettings.writeSetting(
-      SettingsRepository.keyDefaultReasoning,
-      reasoning.name,
-    );
+    await _agentSettings.writeSettings({
+      SettingsRepository.keyDefaultModel: id,
+      SettingsRepository.keyDefaultReasoning: reasoning.name,
+    });
     await _agentSettings.rememberModels([id]);
     emit(
       state.copyWith(
         defaultModel: id,
         defaultReasoning: reasoning,
         saved: state.saved + 1,
+        savedAgent: true,
       ),
     );
   }
@@ -483,21 +492,23 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> saveTitleModel(String id) async {
     await _agentSettings.writeSetting(SettingsRepository.keyTitleModel, id);
     await _agentSettings.rememberModels([id]);
-    emit(state.copyWith(titleModel: id, saved: state.saved + 1));
+    emit(
+      state.copyWith(titleModel: id, saved: state.saved + 1, savedAgent: true),
+    );
   }
 
   Future<void> saveMemoryModel(String id, ReasoningPreference reasoning) async {
-    await _agentSettings.writeSetting(SettingsRepository.keyMemoryModel, id);
-    await _agentSettings.writeSetting(
-      SettingsRepository.keyMemoryReasoning,
-      reasoning.name,
-    );
+    await _agentSettings.writeSettings({
+      SettingsRepository.keyMemoryModel: id,
+      SettingsRepository.keyMemoryReasoning: reasoning.name,
+    });
     await _agentSettings.rememberModels([id]);
     emit(
       state.copyWith(
         memoryModel: id,
         memoryReasoning: reasoning,
         saved: state.saved + 1,
+        savedAgent: true,
       ),
     );
   }
@@ -506,17 +517,17 @@ class SettingsCubit extends Cubit<SettingsState> {
     String id,
     ReasoningPreference reasoning,
   ) async {
-    await _agentSettings.writeSetting(SettingsRepository.keySubagentModel, id);
-    await _agentSettings.writeSetting(
-      SettingsRepository.keySubagentReasoning,
-      reasoning.name,
-    );
+    await _agentSettings.writeSettings({
+      SettingsRepository.keySubagentModel: id,
+      SettingsRepository.keySubagentReasoning: reasoning.name,
+    });
     await _agentSettings.rememberModels([id]);
     emit(
       state.copyWith(
         subagentModel: id,
         subagentReasoning: reasoning,
         saved: state.saved + 1,
+        savedAgent: true,
       ),
     );
   }
@@ -525,17 +536,17 @@ class SettingsCubit extends Cubit<SettingsState> {
     String id,
     ReasoningPreference reasoning,
   ) async {
-    await _agentSettings.writeSetting(SettingsRepository.keyFallbackModel, id);
-    await _agentSettings.writeSetting(
-      SettingsRepository.keyFallbackReasoning,
-      reasoning.name,
-    );
+    await _agentSettings.writeSettings({
+      SettingsRepository.keyFallbackModel: id,
+      SettingsRepository.keyFallbackReasoning: reasoning.name,
+    });
     await _agentSettings.rememberModels([id]);
     emit(
       state.copyWith(
         fallbackModel: id,
         fallbackReasoning: reasoning,
         saved: state.saved + 1,
+        savedAgent: true,
       ),
     );
   }
@@ -543,13 +554,21 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> saveLanguage(String code) async {
     await _settings.write(ClientSettingsKeys.language, code);
     _locale.apply(code);
-    emit(state.copyWith(language: code, saved: state.saved + 1));
+    emit(
+      state.copyWith(language: code, saved: state.saved + 1, savedAgent: false),
+    );
   }
 
   Future<void> saveThemeMode(ThemeMode mode) async {
     await _settings.write(ClientSettingsKeys.themeMode, mode.name);
     _theme.apply(mode);
-    emit(state.copyWith(themeMode: mode, saved: state.saved + 1));
+    emit(
+      state.copyWith(
+        themeMode: mode,
+        saved: state.saved + 1,
+        savedAgent: false,
+      ),
+    );
   }
 
   Future<void> saveDefaultPolicy(PolicyMode mode) async {
@@ -557,12 +576,24 @@ class SettingsCubit extends Cubit<SettingsState> {
       SettingsRepository.keyDefaultPolicy,
       mode.name,
     );
-    emit(state.copyWith(defaultPolicy: mode, saved: state.saved + 1));
+    emit(
+      state.copyWith(
+        defaultPolicy: mode,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
   }
 
   Future<void> saveStepsDisplay(StepsDisplay value) async {
     await _agentSettings.saveStepsDisplay(value);
-    emit(state.copyWith(stepsDisplay: value, saved: state.saved + 1));
+    emit(
+      state.copyWith(
+        stepsDisplay: value,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
   }
 
   Future<void> togglePin(String modelId) async {
@@ -570,7 +601,13 @@ class SettingsCubit extends Cubit<SettingsState> {
     if (!pins.remove(modelId)) pins.add(modelId);
     if (pins.contains(modelId)) await _agentSettings.rememberModels([modelId]);
     await _agentSettings.savePinnedModels(pins);
-    emit(state.copyWith(pinnedModels: pins, saved: state.saved + 1));
+    emit(
+      state.copyWith(
+        pinnedModels: pins,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
   }
 
   /// Лимиты вложений меняют только свои поля; остальные лимиты сохраняются как есть.
@@ -590,6 +627,7 @@ class SettingsCubit extends Cubit<SettingsState> {
       state.copyWith(
         limitsJson: const JsonEncoder.withIndent('  ').convert(limits.toMap()),
         saved: state.saved + 1,
+        savedAgent: true,
       ),
     );
   }
@@ -601,13 +639,25 @@ class SettingsCubit extends Cubit<SettingsState> {
         .where((line) => line.isNotEmpty)
         .toList();
     await _agentSettings.saveDenylist(patterns);
-    emit(state.copyWith(denylist: patterns.join('\n'), saved: state.saved + 1));
+    emit(
+      state.copyWith(
+        denylist: patterns.join('\n'),
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
   }
 
   /// Записывает уровни команд и увеличивает счётчик сохранения.
   Future<void> saveSecurityProfile(SecurityProfile profile) async {
     await _agentSettings.saveSecurityProfile(profile);
-    emit(state.copyWith(securityProfile: profile, saved: state.saved + 1));
+    emit(
+      state.copyWith(
+        securityProfile: profile,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
   }
 
   /// Лимиты: JSON проверяется до сохранения. Жёсткие правила (Policy, host key) настройками не отключаются.
@@ -623,6 +673,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         limitsError: false,
         limitsJson: const JsonEncoder.withIndent('  ').convert(parsed.toMap()),
         saved: state.saved + 1,
+        savedAgent: true,
       ),
     );
   }

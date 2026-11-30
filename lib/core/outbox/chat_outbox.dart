@@ -328,7 +328,11 @@ final class ChatOutbox {
       }
       return true;
     }
-    final taken = await session.takeQueued(itemId, expectedRevision: revision);
+    final taken = await session.takeQueued(
+      itemId,
+      expectedRevision: revision,
+      undoable: action.undoable,
+    );
     if (taken == null) {
       await _cancel(action, PendingCancelReason.queueItemGone);
       return false;

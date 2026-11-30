@@ -42,7 +42,9 @@ class ToolCallRef {
 }
 
 /// Вложение пользователя. Путь на диске не хранится и не передаётся: модели уходит только содержимое.
-/// Байты ([bytes]) живут в памяти до первого запроса хода и в БД не пишутся.
+/// Байты ([bytes]) живут в памяти; обычный [toJson] их не пишет, а снимок
+/// журнала undo и отложенное действие сохраняют их отдельно, чтобы отмена или
+/// перезапуск не потеряли файл.
 class AttachmentRef {
   const AttachmentRef({
     required this.name,
@@ -65,6 +67,24 @@ class AttachmentRef {
     mimeType: json['mimeType'] as String?,
     sizeBytes: json['sizeBytes'] as int? ?? 0,
   );
+
+  /// Разбирает JSON, записанный [toPersistedJson].
+  factory AttachmentRef.fromPersistedJson(Map<String, dynamic> json) {
+    final attachment = AttachmentRef.fromJson(json);
+    final encoded = json['bytes'];
+    if (encoded is! String || encoded.isEmpty) return attachment;
+    return AttachmentRef(
+      name: attachment.name,
+      mode: attachment.mode,
+      // Вложение может нести и id, и байты: ссылку на серверное содержимое
+      // не теряем.
+      id: attachment.id,
+      content: attachment.content,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+      bytes: Uint8List.fromList(base64Decode(encoded)),
+    );
+  }
 
   final String name;
   final AttachmentMode mode;
@@ -104,6 +124,16 @@ class AttachmentRef {
     'content': content,
     'mimeType': mimeType,
     'sizeBytes': sizeBytes,
+  };
+
+  /// JSON для долговременного снимка: в отличие от [toJson], сохраняет байты.
+  ///
+  /// Отложенное действие и журнал undo должны вернуть файл целиком: у
+  /// вложения с рабочего стола нет серверного `id`, и без байтов после
+  /// перезапуска или отмены оно превратилось бы в пустую подпись.
+  Map<String, Object?> toPersistedJson() => {
+    ...toJson(),
+    if (bytes != null) 'bytes': base64Encode(bytes!),
   };
 
   /// Копия с замаскированными секретами в тексте вложения (перед записью в БД и отправкой модели).

@@ -497,7 +497,6 @@ extension _ChatSessionTurn on ChatSession {
       if (usage != null) {
         final model = step.model ?? prepared.model;
         await _recordUsage(
-          prepared.chat,
           model,
           usage,
           prepared.limit,

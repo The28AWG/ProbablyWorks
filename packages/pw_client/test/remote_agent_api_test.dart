@@ -20,7 +20,9 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -448,6 +450,28 @@ void main() {
     expect(settings.localModelsApi.cleared, 1);
   });
 
+  test('reads and undoes actions from the journal', () async {
+    backend.undoActions.add(
+      ActionUndo(
+        id: 'undo1',
+        kind: ActionUndoKind.chatDelete,
+        targetId: 'c1',
+        title: 'Test chat',
+        createdAt: DateTime.utc(2026, 11, 30, 12),
+        expiresAt: DateTime.utc(2026, 11, 30, 12, 0, 30),
+      ),
+    );
+
+    final actions = await remote.pendingUndoActions();
+    expect(remote.supportsUndo, isTrue);
+    expect(actions.single.kind, ActionUndoKind.chatDelete);
+
+    await remote.undoAction('undo1');
+
+    expect(backend.undoActions, isEmpty);
+    expect(await remote.pendingUndoActions(), isEmpty);
+  });
+
   test('reads and writes settings through the remote API', () async {
     final snapshot = await remote.load();
 
@@ -457,6 +481,10 @@ void main() {
     expect(snapshot.catalog.loaded, isTrue);
 
     await remote.writeSetting('titleModel', 'openai/gpt-4o-mini');
+    await remote.writeSettings({
+      'model': 'openai/gpt-4o-mini',
+      'reasoning': 'high',
+    });
     await remote.savePinnedModels(['a']);
     await remote.saveStepsDisplay(
       const StepsDisplay(group: false, thoughts: ThoughtsVisibility.expanded),
@@ -470,6 +498,8 @@ void main() {
     );
 
     expect(settings.written['titleModel'], 'openai/gpt-4o-mini');
+    expect(settings.written['model'], 'openai/gpt-4o-mini');
+    expect(settings.written['reasoning'], 'high');
     expect(settings.pinned, ['a']);
     expect(settings.steps.group, isFalse);
     expect(settings.steps.thoughts, ThoughtsVisibility.expanded);
@@ -3641,8 +3671,11 @@ final class _FakeAgent
         AttentionSnoozeApi,
         AttentionPauseApi,
         SideChatsApi,
-        HostHandoffApi {
+        HostHandoffApi,
+        UndoApi {
   final changes = DomainChangeBus();
+  final _undo = StreamController<List<ActionUndo>>.broadcast();
+  final undoActions = <ActionUndo>[];
   final _attention = StreamController<AttentionSnapshot>.broadcast();
   final _attentionDue = StreamController<String>.broadcast();
   final _pauseDigest = StreamController<AttentionDigest>.broadcast();
@@ -3743,6 +3776,7 @@ final class _FakeAgent
     await _attention.close();
     await _attentionDue.close();
     await _pauseDigest.close();
+    await _undo.close();
     await changes.close();
   }
 
@@ -3756,8 +3790,24 @@ final class _FakeAgent
   Stream<AttentionSnapshot> get attentionChanges => _attention.stream;
 
   @override
-  Future<void> dismissAttention(String chatId) async {
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) async {
     dismissedAttention.add(chatId);
+  }
+
+  @override
+  bool get supportsUndo => true;
+
+  @override
+  Stream<List<ActionUndo>> get undoChanges => _undo.stream;
+
+  @override
+  Future<List<ActionUndo>> pendingUndoActions() async =>
+      List<ActionUndo>.of(undoActions);
+
+  @override
+  Future<void> undoAction(String id, {ActionOrigin? origin}) async {
+    undoActions.removeWhere((action) => action.id == id);
+    _undo.add(List<ActionUndo>.of(undoActions));
   }
 
   @override
@@ -4011,7 +4061,10 @@ final class _FakeAgent
   ];
 
   @override
-  Future<List<String>> deleteChat(String chatId) async => [chatId];
+  Future<List<String>> deleteChat(
+    String chatId, {
+    ActionOrigin? origin,
+  }) async => [chatId];
 
   @override
   Future<List<ChatMessage>> messages(String chatId) async {
@@ -4314,6 +4367,8 @@ final class _FakeQueueSession implements ChatSessionApi {
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
+    bool undoable = true,
+    ActionOrigin? origin,
   }) async {
     if (expectedRevision != revision) return null;
     final index = items.indexWhere((item) => item.id == itemId);
@@ -4664,32 +4719,56 @@ final class _FakeSettings implements AgentSettingsApi {
   Stream<List<String>> watchPinnedModels() => Stream.value(pinned);
 
   @override
-  Future<void> writeSetting(String key, String? value) async {
+  Future<void> writeSetting(
+    String key,
+    String? value, {
+    ActionOrigin? origin,
+  }) async {
     written[key] = value;
   }
 
   @override
-  Future<void> saveStepsDisplay(StepsDisplay value) async {
+  Future<void> writeSettings(
+    Map<String, String?> values, {
+    ActionOrigin? origin,
+  }) async {
+    written.addAll(values);
+  }
+
+  @override
+  Future<void> saveStepsDisplay(
+    StepsDisplay value, {
+    ActionOrigin? origin,
+  }) async {
     steps = value;
   }
 
   @override
-  Future<void> savePinnedModels(List<String> ids) async {
+  Future<void> savePinnedModels(
+    List<String> ids, {
+    ActionOrigin? origin,
+  }) async {
     pinned = ids;
   }
 
   @override
-  Future<void> saveDenylist(List<String> patterns) async {
+  Future<void> saveDenylist(
+    List<String> patterns, {
+    ActionOrigin? origin,
+  }) async {
     denylist = patterns;
   }
 
   @override
-  Future<void> saveSecurityProfile(SecurityProfile profile) async {
+  Future<void> saveSecurityProfile(
+    SecurityProfile profile, {
+    ActionOrigin? origin,
+  }) async {
     securityProfile = profile;
   }
 
   @override
-  Future<void> saveLimits(AppLimits value) async {
+  Future<void> saveLimits(AppLimits value, {ActionOrigin? origin}) async {
     limits = value;
   }
 

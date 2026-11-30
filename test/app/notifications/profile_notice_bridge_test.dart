@@ -7,6 +7,7 @@ import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -704,7 +705,8 @@ final class _FakeAgentApi
   Future<AttentionSnapshot> attention() async => AttentionSnapshot.empty;
 
   @override
-  Future<void> dismissAttention(String chatId) => Future<void>.value();
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) =>
+      Future<void>.value();
 
   @override
   Future<void> snoozeAttention(String chatId, DateTime until) =>

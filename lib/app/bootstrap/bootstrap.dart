@@ -30,6 +30,7 @@ import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/project/project_lifecycle.dart';
 import 'package:pw_agent/agent/recovery/startup_recovery.dart';
 import 'package:pw_agent/agent/schedule/task_scheduler.dart';
+import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/core/config/app_paths.dart';
 import 'package:pw_agent/core/config/local_daemon_info.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
@@ -132,6 +133,9 @@ Future<bool> _bootstrapEmbedded(
   await configureDependencies();
   // Настройки в память до любого чтения: первый кадр нового чата берёт модель и политику синхронно.
   await getIt<SettingsRepository>().preload();
+  // Окно undo живёт на сервере, но встроенный агент тоже должен убрать
+  // истёкший мягко удалённый чат при запуске, даже если журнал не откроют.
+  await getIt<ActionUndoService>().sweepExpired();
   await migrateClientSettings(clientSettings, getIt<SettingsRepository>());
   await getIt<ProfileService>().load();
   // До чтения mcp.json: старые версии оставили 0644, и аудит считал бы это изменением.

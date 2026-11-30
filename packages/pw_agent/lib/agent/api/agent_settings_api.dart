@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
@@ -91,12 +92,29 @@ abstract interface class AgentSettingsApi implements LlmProviderSettingsApi {
   LocalModelsSource get localModels;
   Stream<List<String>> watchPinnedModels();
 
-  Future<void> writeSetting(String key, String? value);
-  Future<void> saveStepsDisplay(StepsDisplay value);
-  Future<void> savePinnedModels(List<String> ids);
-  Future<void> saveDenylist(List<String> patterns);
-  Future<void> saveSecurityProfile(SecurityProfile profile);
-  Future<void> saveLimits(AppLimits limits);
+  /// Изменяющие методы принимают необязательный [origin] для журнала undo.
+  /// Удалённый клиент его не передаёт: сервер подписывает действие своей
+  /// сессией, а клиент не выбирает, с какого устройства он выглядит.
+  Future<void> writeSetting(String key, String? value, {ActionOrigin? origin});
+
+  /// Записывает несколько ключей как одно действие.
+  ///
+  /// Журнал undo хранит общий снимок, поэтому «Отменить» возвращает все
+  /// значения сразу. Нужно выбору модели: её id и режим рассуждения — одна
+  /// настройка для пользователя, и отмена половины выглядела бы поломкой.
+  Future<void> writeSettings(
+    Map<String, String?> values, {
+    ActionOrigin? origin,
+  });
+
+  Future<void> saveStepsDisplay(StepsDisplay value, {ActionOrigin? origin});
+  Future<void> savePinnedModels(List<String> ids, {ActionOrigin? origin});
+  Future<void> saveDenylist(List<String> patterns, {ActionOrigin? origin});
+  Future<void> saveSecurityProfile(
+    SecurityProfile profile, {
+    ActionOrigin? origin,
+  });
+  Future<void> saveLimits(AppLimits limits, {ActionOrigin? origin});
 
   Future<void> refreshModels();
   Future<void> rememberModels(List<String> ids);

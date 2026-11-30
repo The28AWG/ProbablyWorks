@@ -25,8 +25,10 @@ import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/run_terminal_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -1277,8 +1279,13 @@ final class ApiServer {
             request.method == 'POST') {
           return _resetSettings(request);
         }
+      case 'actions':
+        return _routeActions(request, rest);
       case 'settings':
         if (rest.isEmpty && request.method == 'GET') return _settings(request);
+        if (rest.isEmpty && request.method == 'PUT') {
+          return _writeSettings(request);
+        }
         if (rest.length == 1 &&
             rest.first == 'pinned' &&
             request.method == 'PUT') {
@@ -1620,6 +1627,7 @@ final class ApiServer {
       // Новый сервер продолжает SSE по `Last-Event-ID`, а не только
       // перечитывает снимки. Старый клиент поле игнорирует.
       'supportsSseReplay': true,
+      'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
     });
     return Future<void>.value();
@@ -1749,6 +1757,7 @@ final class ApiServer {
       // Новый сервер продолжает SSE по `Last-Event-ID` и сообщает об этом
       // заголовком `x-sse-replay`.
       'supportsSseReplay': true,
+      'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
       // Новый сервер умеет боковые ветки от сообщения. Старый клиент просто
       // не показывает действие, если поля нет.
@@ -1987,6 +1996,7 @@ final class ApiServer {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSseReplay': true,
+      'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
@@ -2030,6 +2040,7 @@ final class ApiServer {
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSseReplay': true,
+      'supportsUndo': _supportsUndo,
       'supportsRunControl': _supportsRunControl,
       'supportsSideChats': _supportsSideChats,
       // Новый сервер умеет переносить чат на другой Host вместе с папкой.
@@ -4800,7 +4811,7 @@ final class ApiServer {
       }
     }
     if (rest.length == 1 && request.method == 'DELETE') {
-      await api.dismissAttention(rest.first);
+      await api.dismissAttention(rest.first, origin: _actionOrigin(request));
       return _json(request.response, HttpStatus.noContent, {});
     }
     throw const AgentApiException(
@@ -4852,6 +4863,48 @@ final class ApiServer {
       HttpStatus.badRequest,
       'bad_field',
       'unknown notification pause reason',
+    );
+  }
+
+  /// Короткий журнал отмен.
+  ///
+  /// `GET /actions` отдаёт только действия, которые ещё можно отменить.
+  /// `POST /actions/{id}/undo` применяет снимок и отвечает свежим списком:
+  /// окно на другом устройстве сразу убирает действие, не дожидаясь SSE.
+  Future<void> _routeActions(HttpRequest request, List<String> rest) async {
+    final api = _requireUndoApi();
+    if (rest.isEmpty && request.method == 'GET') {
+      final actions = await api.pendingUndoActions();
+      return _json(request.response, HttpStatus.ok, {
+        'windowSeconds': actionUndoWindow.inSeconds,
+        'actions': [for (final action in actions) _undoJson(action)],
+      });
+    }
+    if (rest.length == 2 && rest[1] == 'undo' && request.method == 'POST') {
+      // Следящий экран — наблюдение, а не второй пульт: отмена меняет общий
+      // объект так же, как удаление или правка.
+      _requireNotFollowing(_requestSession(request));
+      await api.undoAction(rest.first, origin: _actionOrigin(request));
+      final actions = await api.pendingUndoActions();
+      return _json(request.response, HttpStatus.ok, {
+        'windowSeconds': actionUndoWindow.inSeconds,
+        'actions': [for (final action in actions) _undoJson(action)],
+      });
+    }
+    throw const AgentApiException(
+      HttpStatus.notFound,
+      'not_found',
+      'unknown action endpoint',
+    );
+  }
+
+  UndoApi _requireUndoApi() {
+    final Object backend = _backend;
+    if (backend is UndoApi && backend.supportsUndo) return backend;
+    throw const AgentApiException(
+      HttpStatus.notImplemented,
+      'not_supported',
+      'undo is not available',
     );
   }
 
@@ -4910,7 +4963,10 @@ final class ApiServer {
       if (request.method == 'PUT') return _saveChat(request, id);
       if (request.method == 'PATCH') return _renameChat(request, id);
       if (request.method == 'DELETE') {
-        final deleted = await _backend.deleteChat(id);
+        final deleted = await _backend.deleteChat(
+          id,
+          origin: _actionOrigin(request),
+        );
         // Бэкенд отдаёт и субагентов, удалённых каскадом. Пустой ответ
         // означает старый/внешний бэкенд: корневой чат всё равно закрываем.
         final ids = deleted.isEmpty ? [id] : deleted;
@@ -5794,6 +5850,16 @@ final class ApiServer {
   /// Умеет ли бэкенд отдавать живой PTY и принимать lease.
   bool get _supportsRunControl => _terminalApi != null;
 
+  /// Умеет ли бэкенд вести короткий журнал undo.
+  ///
+  /// Проверка через [Object], как и у остальных необязательных интерфейсов:
+  /// тестовый адаптер без журнала не должен обещать кнопку, которая ответит
+  /// `501`. Узкая сборка `LocalChatApi` без журнала тоже не объявляет undo.
+  bool get _supportsUndo {
+    final Object backend = _backend;
+    return backend is UndoApi && backend.supportsUndo;
+  }
+
   Future<void> _sideChats(HttpRequest request, String chatId) async {
     final chats = await _requireSideChatsApi().sideChats(chatId);
     _json(request.response, HttpStatus.ok, {
@@ -6008,7 +6074,51 @@ final class ApiServer {
         'value must be a string or null',
       );
     }
-    await _requireSettingsApi().writeSetting(key, value as String?);
+    await _requireSettingsApi().writeSetting(
+      key,
+      value as String?,
+      origin: _actionOrigin(request),
+    );
+    _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Записывает несколько ключей как одно действие.
+  ///
+  /// Нужно выбору модели: её id и режим рассуждения — одна настройка для
+  /// пользователя, и отмена половины выглядела бы поломкой.
+  Future<void> _writeSettings(HttpRequest request) async {
+    final body = await _body(request);
+    final raw = body['values'];
+    if (raw is! Map) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'values_required',
+        'values must be an object',
+      );
+    }
+    final values = <String, String?>{};
+    for (final entry in raw.entries) {
+      final value = entry.value;
+      if (value != null && value is! String) {
+        throw const AgentApiException(
+          HttpStatus.badRequest,
+          'bad_value',
+          'values must contain only strings or null',
+        );
+      }
+      values['${entry.key}'] = value as String?;
+    }
+    if (values.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'values_required',
+        'values must not be empty',
+      );
+    }
+    await _requireSettingsApi().writeSettings(
+      values,
+      origin: _actionOrigin(request),
+    );
     _json(request.response, HttpStatus.noContent, {});
   }
 
@@ -6112,6 +6222,7 @@ final class ApiServer {
         ),
         tools: ToolsVisibility.values.byName('${body['tools'] ?? 'all'}'),
       ),
+      origin: _actionOrigin(request),
     );
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -6128,6 +6239,7 @@ final class ApiServer {
     }
     await _requireSettingsApi().saveLimits(
       AppLimits.fromJson(jsonEncode(Map<String, dynamic>.from(raw))),
+      origin: _actionOrigin(request),
     );
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -6145,7 +6257,7 @@ final class ApiServer {
     await _requireSettingsApi().saveDenylist([
       for (final item in raw)
         if (item is String) item,
-    ]);
+    ], origin: _actionOrigin(request));
     _json(request.response, HttpStatus.noContent, {});
   }
 
@@ -6153,6 +6265,7 @@ final class ApiServer {
     final body = await _body(request);
     await _requireSettingsApi().saveSecurityProfile(
       SecurityProfile.decode('${body['profile'] ?? '{}'}'),
+      origin: _actionOrigin(request),
     );
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -6170,7 +6283,7 @@ final class ApiServer {
     await _requireSettingsApi().savePinnedModels([
       for (final id in pinned)
         if (id is String) id,
-    ]);
+    ], origin: _actionOrigin(request));
     _json(request.response, HttpStatus.noContent, {});
   }
 
@@ -7085,8 +7198,15 @@ final class ApiServer {
         'expectedRevision is required',
       );
     }
-    final item = await _session(chatId)
-        .takeQueued(itemId, expectedRevision: revision);
+    // Правка возвращает элемент в поле ввода и не должна попадать в журнал
+    // undo: иначе «Отменить» вернуло бы его вторым способом.
+    final undoable = request.uri.queryParameters['undoable'] != 'false';
+    final item = await _session(chatId).takeQueued(
+      itemId,
+      expectedRevision: revision,
+      undoable: undoable,
+      origin: _actionOrigin(request),
+    );
     if (item == null) throw _queueConflict();
     _json(request.response, HttpStatus.noContent, {});
   }
@@ -7378,6 +7498,7 @@ final class ApiServer {
         currentSessionId: sessionId,
         capabilities: _requestCapabilities(request),
         trusted: _requestSession(request)?.trusted,
+        supportsUndo: _supportsUndo,
       );
       // Номер уже выдан общим журналом. Если события там нет (синтетическое
       // состояние для списка чатов), выдаём новый, чтобы поток оставался
@@ -7589,6 +7710,7 @@ final class ApiServer {
             currentSessionId: sessionId,
             capabilities: _requestCapabilities(request),
             trusted: _requestSession(request)?.trusted,
+            supportsUndo: _supportsUndo,
           );
           writeEntry(seq: entry.seq, event: encoded.$1, data: encoded.$2);
         }
@@ -7786,6 +7908,10 @@ final class ApiServer {
       ],
       if (backend is AttentionApi)
         backend.attentionChanges.listen(controller.add),
+      if (backend is UndoApi)
+        backend.undoChanges
+            .map<_UndoChanged>(_UndoChanged.new)
+            .listen(controller.add),
       if (backend is AttentionSnoozeApi)
         backend.attentionDue
             .map<_AttentionDue>(_AttentionDue.new)
@@ -8402,6 +8528,16 @@ Map<String, Object?> _turnSnapshotJson(TurnSnapshot snapshot) => {
   'pauseRequested': snapshot.pauseRequested,
 };
 
+Map<String, Object?> _undoJson(ActionUndo action) => {
+  'id': action.id,
+  'kind': action.kind.name,
+  'targetId': action.targetId,
+  'title': action.title,
+  'createdAt': action.createdAt.toUtc().toIso8601String(),
+  'expiresAt': action.expiresAt.toUtc().toIso8601String(),
+  if (action.origin != null) 'origin': action.origin!.toJson(),
+};
+
 Map<String, Object?> _queueJson(QueuedPrompt item) => {
   'id': item.id,
   'text': item.text,
@@ -8651,6 +8787,7 @@ bool _requestedBySession(
   String? currentSessionId,
   DeviceCapabilities? capabilities,
   bool? trusted,
+  bool supportsUndo = false,
 }) => switch (event) {
   AgentTurnStarted value => ('turnStarted', {'chatId': value.chatId}),
   AgentPauseChanged value => (
@@ -8813,6 +8950,7 @@ bool _requestedBySession(
       // Новый сервер умеет открыть один чат на неавторизованном устройстве.
       'supportsGuestHandoff': true,
       'supportsSseReplay': true,
+      'supportsUndo': supportsUndo,
       'supportsRunControl': true,
       'controlDeviceKey': value.controlDeviceKey,
       'trustRequired': value.trustRequired,
@@ -8850,6 +8988,13 @@ bool _requestedBySession(
       trusted: trusted,
       currentSessionId: currentSessionId,
     ),
+  ),
+  _UndoChanged value => (
+    'undoChanged',
+    {
+      'windowSeconds': actionUndoWindow.inSeconds,
+      'actions': [for (final action in value.actions) _undoJson(action)],
+    },
   ),
   _AttentionDue value => ('attentionDue', _attentionDueJson(value.chatId)),
   _NotificationDigestDue value => (
@@ -8981,6 +9126,17 @@ final class _StateChanged {
   const _StateChanged(this.area);
 
   final String area;
+}
+
+/// Журнал undo изменился.
+///
+/// Событие несёт весь короткий список, а не один id: окно на другом
+/// устройстве должно одновременно убрать отменённое действие и не показать
+/// уже истёкшее. Размер журнала ограничен окном, поэтому снимок дешёвый.
+final class _UndoChanged {
+  const _UndoChanged(this.actions);
+
+  final List<ActionUndo> actions;
 }
 
 /// Одноразовый код успешно погашен.

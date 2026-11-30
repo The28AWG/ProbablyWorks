@@ -2,6 +2,7 @@ import 'package:injectable/injectable.dart';
 import 'package:pw_agent/agent/api/chat_run_stopper.dart';
 import 'package:pw_agent/agent/exec/exec_log_store.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_store.dart';
+import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/agent/workspace/workspace_copier.dart';
 import 'package:pw_agent/core/config/app_paths.dart';
 import 'package:pw_agent/core/data/local_model_download_repository.dart';
@@ -113,6 +114,10 @@ abstract class AgentCoreModule {
   /// Остановка хода для очистки истории: реализация живёт в [AgentHub].
   @lazySingleton
   ChatRunStopper chatRunStopper(AgentHub hub) => hub;
+
+  /// Возврат элемента в очередь для undo: реализация живёт в [AgentHub].
+  @lazySingleton
+  QueuedPromptRestoreHost queuedPromptRestoreHost(AgentHub hub) => hub;
 
   /// Копирование рабочей папки между хостами. Конструктор с лимитами не
   /// должен попадать в генератор зависимостей: лимит — не сервис.

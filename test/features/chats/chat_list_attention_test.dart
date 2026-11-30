@@ -354,7 +354,8 @@ final class _FakeAgent
   Stream<AttentionSnapshot> get attentionChanges => _attention.stream;
 
   @override
-  Future<void> dismissAttention(String chatId) => Future<void>.value();
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) =>
+      Future<void>.value();
 
   @override
   Future<void> snoozeAttention(String chatId, DateTime until) async {

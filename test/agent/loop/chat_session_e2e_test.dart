@@ -5214,9 +5214,16 @@ final class _OfflineSession implements ChatSessionApi {
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
+    bool undoable = true,
+    ActionOrigin? origin,
   }) {
     if (_api.offline) throw http.ClientException('offline');
-    return _inner.takeQueued(itemId, expectedRevision: expectedRevision);
+    return _inner.takeQueued(
+      itemId,
+      expectedRevision: expectedRevision,
+      undoable: undoable,
+      origin: origin,
+    );
   }
 
   @override

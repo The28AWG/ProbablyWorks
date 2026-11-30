@@ -1207,6 +1207,34 @@ void main() {
     expect(column.read<String?>('dflt_value'), null);
   });
 
+  test('v37 → v38 adds chat recovery and the action journal', () async {
+    final db = _openAtVersion(37);
+    addTearDown(db.close);
+
+    final column = await db
+        .customSelect(
+          "SELECT name, dflt_value FROM pragma_table_info('chats') "
+          "WHERE name = 'deleted_at'",
+        )
+        .getSingle();
+    expect(column.read<String>('name'), 'deleted_at');
+    expect(column.read<String?>('dflt_value'), null);
+    final journal = await db
+        .customSelect(
+          'SELECT name FROM sqlite_master '
+          "WHERE type = 'table' AND name = 'action_journal_entries'",
+        )
+        .getSingle();
+    expect(journal.read<String>('name'), 'action_journal_entries');
+    final index = await db
+        .customSelect(
+          'SELECT name FROM sqlite_master '
+          "WHERE type = 'index' AND name = 'action_journal_expires'",
+        )
+        .getSingle();
+    expect(index.read<String>('name'), 'action_journal_expires');
+  });
+
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
     final db = _openSharedV26();
     addTearDown(db.close);

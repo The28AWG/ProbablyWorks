@@ -47,6 +47,7 @@ import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
@@ -129,6 +130,18 @@ class _SettingsViewState extends State<_SettingsView> {
     final next = _groupFromName(requested);
     settingsRequestedGroup.value = null;
     if (next != null) _selectGroup(context, next);
+  }
+
+  /// Показывает «Сохранено», только когда плашку undo не покажут.
+  ///
+  /// Оба уведомления делят один `ScaffoldMessenger`: второй вызов скрыл бы
+  /// «Отменить». Изменения агента и так подтверждает плашка журнала.
+  void _onSaved(BuildContext context, SettingsState state) {
+    final Object source =
+        ProfileScope.maybeOf(context)?.agentApi ?? getIt<AgentApi>();
+    final undoApi = source is UndoApi ? source : null;
+    if (state.savedAgent && (undoApi?.supportsUndo ?? false)) return;
+    AppSnackBar.show(context, AppLocalizations.of(context).settingsSaved);
   }
 
   @override
@@ -251,8 +264,7 @@ class _SettingsViewState extends State<_SettingsView> {
     final settingsApi = scope?.settingsApi ?? getIt<AgentSettingsApi>();
     return BlocConsumer<SettingsCubit, SettingsState>(
       listenWhen: (previous, current) => current.saved != previous.saved,
-      listener: (context, state) =>
-          AppSnackBar.show(context, l10n.settingsSaved),
+      listener: _onSaved,
       builder: (context, state) {
         if (!_initialized && state.limitsJson.isNotEmpty) {
           _denylist.text = state.denylist;

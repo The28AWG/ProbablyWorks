@@ -58,6 +58,7 @@ import 'agent/tools/self_tool_handler.dart' as _i865;
 import 'agent/tools/tool_executor.dart' as _i780;
 import 'agent/turn/turn_changeset_service.dart' as _i214;
 import 'agent/turn/turn_changeset_store.dart' as _i221;
+import 'agent/undo/action_undo_service.dart' as _i251;
 import 'agent/workspace/host_handoff_service.dart' as _i898;
 import 'agent/workspace/mention_search_service.dart' as _i92;
 import 'agent/workspace/workspace_context_loader.dart' as _i1055;
@@ -65,6 +66,7 @@ import 'agent/workspace/workspace_copier.dart' as _i423;
 import 'agent_module.dart' as _i200;
 import 'core/appearance/appearance_port.dart' as _i196;
 import 'core/config/app_paths.dart' as _i342;
+import 'core/data/action_journal_repository.dart' as _i626;
 import 'core/data/chat_draft_store.dart' as _i171;
 import 'core/data/chat_repository.dart' as _i906;
 import 'core/data/client_device_repository.dart' as _i619;
@@ -141,6 +143,9 @@ extension GetItInjectableX on _i174.GetIt {
     );
     gh.lazySingleton<_i453.ScheduledTaskRepository>(
       () => _i453.ScheduledTaskRepository(gh<_i232.AppDatabase>()),
+    );
+    gh.lazySingleton<_i626.ActionJournalRepository>(
+      () => _i626.ActionJournalRepository(gh<_i232.AppDatabase>()),
     );
     gh.lazySingleton<_i906.ChatRepository>(
       () => _i906.ChatRepository(gh<_i232.AppDatabase>()),
@@ -349,6 +354,17 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i206.DomainChangeBus>(),
       ),
     );
+    gh.lazySingleton<_i110.AgentSettingsApi>(
+      () => _i825.LocalAgentSettingsApi(
+        gh<_i384.SettingsRepository>(),
+        gh<_i370.ModelCatalogService>(),
+        gh<_i502.LlmProviderRegistry>(),
+        gh<_i119.LlmProviderSettingsStore>(),
+        gh<_i225.ModelRuntimeService>(),
+        gh<_i869.LocalModelsSource>(),
+        gh<_i251.ActionUndoService>(),
+      ),
+    );
     gh.lazySingleton<_i894.ContextCompactor>(
       () => _i894.ContextCompactor(
         gh<_i906.ChatRepository>(),
@@ -421,16 +437,6 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i206.DomainChangeBus>(),
       ),
     );
-    gh.lazySingleton<_i110.AgentSettingsApi>(
-      () => _i825.LocalAgentSettingsApi(
-        gh<_i384.SettingsRepository>(),
-        gh<_i370.ModelCatalogService>(),
-        gh<_i502.LlmProviderRegistry>(),
-        gh<_i119.LlmProviderSettingsStore>(),
-        gh<_i225.ModelRuntimeService>(),
-        gh<_i869.LocalModelsSource>(),
-      ),
-    );
     gh.lazySingleton<_i176.McpService>(
       () => _i176.McpService(
         gh<_i7.McpServerRepository>(),
@@ -477,18 +483,33 @@ extension GetItInjectableX on _i174.GetIt {
     gh.lazySingleton<_i773.ChatRunStopper>(
       () => agentCoreModule.chatRunStopper(gh<_i667.AgentHub>()),
     );
+    gh.lazySingleton<_i251.QueuedPromptRestoreHost>(
+      () => agentCoreModule.queuedPromptRestoreHost(gh<_i667.AgentHub>()),
+    );
     gh.lazySingleton<_i866.LocalChatApi>(
       () => _i866.LocalChatApi(
         gh<_i667.AgentHub>(),
         gh<_i225.ModelRuntimeService>(),
         gh<_i206.DomainChangeBus>(),
         gh<_i898.HostHandoffService>(),
+        gh<_i251.ActionUndoService>(),
+        gh<_i1027.ChatDeletionService>(),
       ),
     );
     gh.lazySingleton<_i778.TaskScheduler>(
       () => _i778.TaskScheduler(
         gh<_i667.AgentHub>(),
         gh<_i453.ScheduledTaskRepository>(),
+      ),
+    );
+    gh.lazySingleton<_i269.LocalAgentApi>(
+      () => _i269.LocalAgentApi(
+        gh<_i667.AgentHub>(),
+        gh<_i225.ModelRuntimeService>(),
+        gh<_i206.DomainChangeBus>(),
+        gh<_i898.HostHandoffService>(),
+        gh<_i251.ActionUndoService>(),
+        gh<_i1027.ChatDeletionService>(),
       ),
     );
     gh.lazySingleton<_i60.PluginApi>(
@@ -519,11 +540,13 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i206.DomainChangeBus>(),
       ),
     );
-    gh.lazySingleton<_i269.LocalAgentApi>(
-      () => _i269.LocalAgentApi(
-        gh<_i667.AgentHub>(),
-        gh<_i225.ModelRuntimeService>(),
-        gh<_i206.DomainChangeBus>(),
+    gh.lazySingleton<_i251.ActionUndoService>(
+      () => _i251.ActionUndoService(
+        gh<_i626.ActionJournalRepository>(),
+        gh<_i906.ChatRepository>(),
+        gh<_i384.SettingsRepository>(),
+        gh<_i1027.ChatDeletionService>(),
+        gh<_i251.QueuedPromptRestoreHost>(),
       ),
     );
     return this;

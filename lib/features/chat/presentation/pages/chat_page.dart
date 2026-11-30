@@ -4,13 +4,11 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/router/app_router.dart';
-import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
-import 'package:probably_works/l10n/generated/app_localizations.dart';
 
 /// Открытый чат. Маршрут — вложенный в вкладку чатов, поэтому раскладка окна на него не влияет:
 /// на узком экране в шапке кнопка меню, на широком чат показывается справа от панели.
@@ -68,13 +66,14 @@ class _ChatPageState extends State<ChatPage> {
   ///
   /// Замена маршрута одновременно очищает `activeChatId` в присутствии.
   /// Активный раздел не переключаем: удаление в другом окне не должно
-  /// выдёргивать пользователя из настроек. Сообщение объясняет, почему экран
-  /// вернулся к новому чату.
+  /// выдёргивать пользователя из настроек.
+  ///
+  /// Отдельную плашку здесь не показываем: удаление обратимо, и глобальный
+  /// хост undo уже предлагает «Отменить» с любого экрана.
   void _handleChatDeleted() {
     if (!mounted) return;
     final tabs = AutoTabsRouter.of(context);
     if (selectedChatIdOf(tabs) != widget.chatId) return;
     resetOpenChat(context);
-    AppSnackBar.show(context, AppLocalizations.of(context).chatsDeleted);
   }
 }

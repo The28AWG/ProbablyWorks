@@ -22,6 +22,7 @@ import 'package:pw_agent/agent/project/project_lifecycle.dart';
 import 'package:pw_agent/agent/recovery/startup_recovery.dart';
 import 'package:pw_agent/agent/schedule/task_scheduler.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
+import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/agent_di.dart';
 import 'package:pw_agent/core/appearance/appearance_port.dart';
 import 'package:pw_agent/core/config/app_paths.dart';
@@ -133,6 +134,9 @@ Future<int> runDaemon(List<String> args) async {
 
   final settings = getIt<SettingsRepository>();
   await settings.preload();
+  // Истёкшие окна undo не должны переживать перезапуск: мягко удалённый чат
+  // физически очищается здесь, даже если окно с журналом больше не откроется.
+  await getIt<ActionUndoService>().sweepExpired();
   await getIt<StartupRecovery>().run(
     closedText: 'The daemon was restarted while a run was active.',
   );

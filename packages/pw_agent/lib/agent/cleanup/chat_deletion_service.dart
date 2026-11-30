@@ -33,6 +33,56 @@ class ChatDeletionService {
   final ProjectLifecycleService _projects;
   final ChatRunStopper _stopper;
 
+  /// Мягко удаляет чат вместе со скрытыми потомками и возвращает id скрытых
+  /// строк.
+  ///
+  /// Данные и файлы остаются на месте: короткое окно undo должно вернуть чат
+  /// целиком, а не пустую оболочку. Ход останавливается сразу, а карточки
+  /// снимаются: продолжать работу в скрытом чате нельзя. Новая строка с
+  /// `deletedAt` появится в списке только после [purge].
+  Future<List<String>> softDelete(String chatId, {DateTime? at}) async {
+    final marked = await markDeleted(chatId, at: at);
+    await afterSoftDelete(chatId, marked);
+    return marked;
+  }
+
+  /// Помечает чат и потомков скрытыми, не трогая запуски и карточки.
+  ///
+  /// Отдельно от [afterSoftDelete]: сервис undo фиксирует метку и снимок в
+  /// одной транзакции, а побочные эффекты выполняет после коммита.
+  Future<List<String>> markDeleted(String chatId, {DateTime? at}) =>
+      _chats.softDeleteChat(chatId, (at ?? DateTime.now()).toUtc());
+
+  /// Останавливает ход и снимает карточки после мягкого удаления.
+  ///
+  /// Открытый экран закрывается даже для уже скрытого чата: событие всё
+  /// равно нужно, иначе окно продолжало бы показывать пустую запись.
+  Future<void> afterSoftDelete(String rootId, List<String> marked) async {
+    if (marked.isEmpty) {
+      _stopper.notifyChatDeleted(rootId);
+      return;
+    }
+    for (final id in marked) {
+      await _stopper.stopChat(id);
+      _broker.clearChatGrants(id);
+    }
+    _stopper.notifyChatDeleted(rootId);
+  }
+
+  /// Физически удаляет мягко удалённый чат после истечения окна undo.
+  ///
+  /// Тот же путь, что у обычного удаления, но поиск дерева включает скрытые
+  /// строки: иначе после мягкого удаления потомки уже не находились бы.
+  ///
+  /// Видимый чат не трогается: снимок журнала не должен удалять объект,
+  /// который успели восстановить или который никогда не скрывали.
+  Future<List<String>> purge(String chatId) async {
+    if (!await _chats.isSoftDeleted(chatId)) return const [];
+    final tree = await _chats.chatAndDescendants(chatId, includeDeleted: true);
+    if (tree.isEmpty) return const [];
+    return deleteTree(tree);
+  }
+
   /// Останавливает ход и удаляет чат вместе со скрытыми потомками:
   /// субагентами и боковыми ветками.
   ///

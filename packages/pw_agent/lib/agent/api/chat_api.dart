@@ -365,9 +365,15 @@ abstract interface class ChatSessionApi {
 
   /// Вынуть элемент очереди по id. null — элемента уже нет или снимок
   /// устарел: клиент перечитывает очередь и показывает актуальное состояние.
+  ///
+  /// [undoable] false нужен редактированию: элемент уже возвращается в поле
+  /// ввода, и второе «Отменить» вернуло бы его ещё раз. [origin] заполняет
+  /// сервер; встроенный агент может передать подпись явно.
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
+    bool undoable = true,
+    ActionOrigin? origin,
   });
   Future<bool> editUserMessage(
     String messageId,

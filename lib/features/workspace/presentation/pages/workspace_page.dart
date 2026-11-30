@@ -7,6 +7,7 @@ import 'package:probably_works/app/profiles/agent_profile.dart';
 import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/profiles/profile_service.dart';
 import 'package:probably_works/app/router/app_router.dart';
+import 'package:probably_works/app/ui/undo_snack_bar_host.dart';
 import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
@@ -98,7 +99,12 @@ class WorkspacePage extends StatelessWidget {
                 tabs: AutoTabsRouter.of(context),
                 sessionApi: _sessionApi(agentApi),
                 workspaceChats: context.read<WorkspaceChatsCubit>(),
-                child: CommandPaletteHost(child: WorkspaceShell(child: child)),
+                child: UndoSnackBarHost(
+                  api: agentApi,
+                  child: CommandPaletteHost(
+                    child: WorkspaceShell(child: child),
+                  ),
+                ),
               ),
             ),
           ),

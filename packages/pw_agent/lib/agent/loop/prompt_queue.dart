@@ -36,6 +36,39 @@ class QueuedPrompt {
       kind = QueuedPromptKind.steer,
       isEvent = true;
 
+  /// Восстанавливает элемент из снимка журнала.
+  ///
+  /// Неизвестные значения не бросают исключение: запись, созданная новее
+  /// клиента или сервера, не должна ломать отмену всего действия.
+  factory QueuedPrompt.fromJson(Map<String, dynamic> json) {
+    final attachments = [
+      for (final item in json['attachments'] as List? ?? const [])
+        if (item is Map)
+          AttachmentRef.fromPersistedJson(Map<String, dynamic>.from(item)),
+    ];
+    final mentions = [
+      for (final item in json['mentions'] as List? ?? const [])
+        if (item is Map) MentionRef.fromJson(Map<String, dynamic>.from(item)),
+    ];
+    final origin = ActionOrigin.fromJson(json['origin']);
+    final id = json['id'] as String? ?? '';
+    final text = json['text'] as String? ?? '';
+    final kind = _kindFrom(json['kind']);
+    if (json['isEvent'] == true) {
+      return QueuedPrompt.event(text, id: id, origin: origin);
+    }
+    return QueuedPrompt.user(
+      text,
+      id: id,
+      attachments: attachments,
+      mentions: mentions,
+      note: json['note'] as String?,
+      clientMessageId: json['clientMessageId'] as String?,
+      origin: origin,
+      kind: kind,
+    );
+  }
+
   final String id;
   final String text;
   final List<AttachmentRef> attachments;
@@ -84,6 +117,36 @@ class QueuedPrompt {
           origin: origin,
           kind: QueuedPromptKind.steer,
         );
+
+  /// JSON для журнала undo.
+  ///
+  /// Вложения сериализуются вместе с байтами: у файла с рабочего стола нет
+  /// серверного `id`, и без байтов отменённый элемент очереди потерял бы
+  /// содержимое. Ссылки на серверное хранилище тоже сохраняются.
+  Map<String, Object?> toJson() => {
+    'id': id,
+    'text': text,
+    'attachments': [
+      for (final attachment in attachments) attachment.toPersistedJson(),
+    ],
+    'mentions': [for (final mention in mentions) mention.toJson()],
+    'isEvent': isEvent,
+    'kind': kind.name,
+    if (clientMessageId != null) 'clientMessageId': clientMessageId,
+    if (note != null) 'note': note,
+    if (origin != null) 'origin': origin!.toJson(),
+  };
+
+  /// Намерение из снимка. Неизвестное значение читается как steering:
+  /// прежнее поведение очереди, а не потерянное сообщение.
+  static QueuedPromptKind _kindFrom(Object? raw) {
+    if (raw is String) {
+      for (final kind in QueuedPromptKind.values) {
+        if (kind.name == raw) return kind;
+      }
+    }
+    return QueuedPromptKind.steer;
+  }
 
   /// Копия элемента с назначенной identity.
   QueuedPrompt withId(String value) => isEvent
@@ -161,6 +224,22 @@ class PromptQueue {
     final item = takeById(id);
     if (item == null) return false;
     _items.insert(0, item.asSteer());
+    return true;
+  }
+
+  /// Возвращает вынутый элемент на прежнее место.
+  ///
+  /// [position] ограничивается текущей длиной: очередь могла измениться, пока
+  /// окно undo было открыто. Элемент с тем же id не дублируется — повторная
+  /// отмена безопасна.
+  ///
+  /// Возвращает false, если элемент уже есть.
+  bool restore(QueuedPrompt prompt, {int? position}) {
+    if (prompt.id.isNotEmpty && _items.any((item) => item.id == prompt.id)) {
+      return false;
+    }
+    final index = (position ?? _items.length).clamp(0, _items.length);
+    _items.insert(index, _identified(prompt));
     return true;
   }
 

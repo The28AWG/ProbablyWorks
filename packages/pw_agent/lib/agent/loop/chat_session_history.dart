@@ -124,7 +124,6 @@ extension _ChatSessionHistory on ChatSession {
   }
 
   Future<void> _recordUsage(
-    Chat chat,
     String model,
     LlmUsage usage,
     int limit, {
@@ -139,7 +138,11 @@ extension _ChatSessionHistory on ChatSession {
       costUsd: cost ?? 0,
     );
     final budget = await _hub.settings.readDailyBudget(chatId);
-    final current = await _hub.chats.chat(chatId) ?? chat;
+    // Чат могли скрыть окном undo, пока ответ модели был в пути. Писать
+    // метаданные в скрытую строку нельзя, а падать с 404 незачем: расход уже
+    // учтён выше, а отмена вернёт чат с прежними счётчиками.
+    final current = await _hub.chats.chat(chatId);
+    if (current == null) return;
     await _hub.chats.saveChat(
       current.copyWith(
         lastPromptTokens: usage.promptTokens,
@@ -264,7 +267,8 @@ extension _ChatSessionHistory on ChatSession {
     // и модель получит только устаревшую сводку вместо диалога. Перечитываем чат:
     // restoreBefore/restoreAfter уже могли сохранить новый currentRevisionId.
     if (chat.compactedUntilSeq > fromSeq - 1) {
-      final current = await _hub.chats.chat(chatId) ?? chat;
+      final current = await _hub.chats.chat(chatId);
+      if (current == null) return;
       await _hub.chats.saveChat(
         current.copyWith(clearCompactionSummary: true, compactedUntilSeq: 0),
       );

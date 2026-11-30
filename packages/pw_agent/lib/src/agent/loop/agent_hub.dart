@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/exec/exec_log_store.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/chat_session.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/memory/project_memory_service.dart';
 import 'package:pw_agent/agent/plugins/plugin_service.dart';
@@ -27,6 +28,7 @@ import 'package:pw_agent/agent/subagent/subagent_manager.dart';
 import 'package:pw_agent/agent/subagent/subagent_tool_source.dart';
 import 'package:pw_agent/agent/tools/tool_executor.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_service.dart';
+import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/agent/workspace/workspace_context_loader.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/chat_repository.dart';
@@ -44,7 +46,8 @@ import 'package:uuid/uuid.dart';
 /// Точка входа агента: зависимости хода и одна сессия на чат.
 /// Сессии живут, пока работает приложение: фоновые команды доставляют результаты в свой чат.
 @singleton
-class AgentHub implements ChatRunStopper, SubagentHost {
+class AgentHub
+    implements ChatRunStopper, SubagentHost, QueuedPromptRestoreHost {
   AgentHub(
     this.chats,
     this.settings,
@@ -183,6 +186,20 @@ class AgentHub implements ChatRunStopper, SubagentHost {
   @override
   void notifyChatDeleted(String chatId) {
     _sessions[chatId]?.notifyDeleted();
+  }
+
+  /// Возвращает элемент в очередь после undo.
+  ///
+  /// Чат проверяется до создания сессии: отмена удалённого чата не должна
+  /// воскрешать пустую сессию в памяти.
+  @override
+  Future<bool> restoreQueuedPrompt(
+    String chatId,
+    QueuedPrompt item, {
+    int? position,
+  }) async {
+    if (await chats.chat(chatId) == null) return false;
+    return session(chatId).restoreQueued(item, position: position);
   }
 
   /// Чаты, в которых сейчас идёт ход.

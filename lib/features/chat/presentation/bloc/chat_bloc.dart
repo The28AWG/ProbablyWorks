@@ -2317,6 +2317,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         emit(state.copyWith(queue: _visibleQueueItems()));
         return;
       }
+      // Удаление из очереди обратимо: сервер хранит элемент и позицию. Undo
+      // доступно с любого устройства, а не только с этого экрана.
       await _enqueueQueueAction(PendingActionKind.queueRemove, event.id, emit);
       return;
     }
@@ -2337,15 +2339,23 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         .firstOrNull;
     final QueuedPrompt? item;
     try {
-      item = await _takeQueued(event.id);
+      // Правка возвращает текст в поле ввода. Записывать это как удаление
+      // очереди нельзя: «Отменить» вернуло бы элемент вторым способом.
+      item = await _takeQueued(event.id, undoable: false);
     } on Object catch (error) {
       if (!isOutboxTransportFailure(error)) {
         emit(state.copyWith(queue: _visibleQueueItems()));
         return;
       }
       // Текст уже есть в снимке очереди: возвращаем его в поле сразу, а
-      // удаление на сервере уйдёт после восстановления связи.
-      await _enqueueQueueAction(PendingActionKind.queueRemove, event.id, emit);
+      // удаление на сервере уйдёт после восстановления связи. Правка не
+      // должна попасть в журнал undo: элемент вернулся в поле ввода.
+      await _enqueueQueueAction(
+        PendingActionKind.queueRemove,
+        event.id,
+        emit,
+        undoable: false,
+      );
       final restored = original;
       if (restored == null) return;
       emit(
@@ -2390,12 +2400,19 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  Future<QueuedPrompt?> _takeQueued(String itemId) async {
+  Future<QueuedPrompt?> _takeQueued(
+    String itemId, {
+    bool undoable = true,
+  }) async {
     final session = _session;
     if (session == null) return null;
     final revision = session.queueRevision;
     try {
-      return await session.takeQueued(itemId, expectedRevision: revision);
+      return await session.takeQueued(
+        itemId,
+        expectedRevision: revision,
+        undoable: undoable,
+      );
     } on Object catch (error, stack) {
       if (isOutboxTransportFailure(error)) rethrow;
       AppLog.root.warning('cannot take queued prompt', error, stack);
@@ -2412,8 +2429,9 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   Future<void> _enqueueQueueAction(
     PendingActionKind kind,
     String itemId,
-    Emitter<ChatState> emit,
-  ) async {
+    Emitter<ChatState> emit, {
+    bool undoable = true,
+  }) async {
     final store = outbox;
     final chatId = state.chatId;
     if (store == null || chatId == null || _session == null) return;
@@ -2434,6 +2452,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         createdAt: DateTime.now().toUtc(),
         itemId: itemId,
         text: item?.text ?? '',
+        undoable: undoable,
       ),
     };
     await store.enqueue(action);

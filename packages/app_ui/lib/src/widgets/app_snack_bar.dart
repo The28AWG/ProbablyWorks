@@ -10,6 +10,7 @@ abstract final class AppSnackBar {
     String message, {
     String? actionLabel,
     VoidCallback? onAction,
+    Duration? duration,
   }) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -18,6 +19,7 @@ abstract final class AppSnackBar {
       ..showSnackBar(
         SnackBar(
           content: Text(message),
+          duration: duration ?? const Duration(seconds: 4),
           action: actionLabel == null || onAction == null
               ? null
               : SnackBarAction(label: actionLabel, onPressed: onAction),

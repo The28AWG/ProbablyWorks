@@ -7,6 +7,7 @@ import 'package:probably_works/core/outbox/pending_action.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
@@ -377,6 +378,8 @@ final class _FakeSession implements ChatSessionApi {
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
+    bool undoable = true,
+    ActionOrigin? origin,
   }) async {
     final item = queueItems.where((entry) => entry.id == itemId).firstOrNull;
     if (item == null) return null;

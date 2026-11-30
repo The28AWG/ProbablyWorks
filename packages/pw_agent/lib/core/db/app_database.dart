@@ -36,12 +36,13 @@ part 'app_database.g.dart';
     ClientDevices,
     DeviceTrustConfigs,
     DevicePushRegistrations,
+    ActionJournalEntries,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 37;
+  static const currentSchemaVersion = 38;
 
   static const _uuid = Uuid();
 
@@ -57,6 +58,7 @@ class AppDatabase extends _$AppDatabase {
       await m.createAll();
       await _createSearchIndex();
       await _createScheduledTasksIndex();
+      await _createActionJournalIndex();
     },
     onUpgrade: (m, from, to) async {
       // v2: таймаут подключения и результат последней проверки Host.
@@ -284,6 +286,20 @@ class AppDatabase extends _$AppDatabase {
           !await _hasColumn('chats', 'origin_message_id')) {
         await m.addColumn(chats, chats.originMessageId);
       }
+      // Версия 38: короткое окно undo. Чат получает мягкое удаление, а журнал
+      // действий хранит снимок для отмены удаления, очереди и настроек.
+      // Таблица создаётся до индекса; колонка проверяется отдельно, потому что
+      // chats мог появиться в этом же проходе с уже готовой схемой.
+      if (from < 38) {
+        if (await _hasTable('chats') &&
+            !await _hasColumn('chats', 'deleted_at')) {
+          await m.addColumn(chats, chats.deletedAt);
+        }
+        if (!await _hasTable('action_journal_entries')) {
+          await m.createTable(actionJournalEntries);
+        }
+        await _createActionJournalIndex();
+      }
     },
   );
 
@@ -319,6 +335,17 @@ class AppDatabase extends _$AppDatabase {
         'SELECT name FROM pragma_table_info(?) WHERE name = ?',
         variables: [Variable.withString(table), Variable.withString(column)],
       ).get()).isNotEmpty;
+
+  /// Индекс по сроку журнала действий.
+  ///
+  /// createTable не создаёт индекс из аннотации таблицы, поэтому новые базы и
+  /// миграция вызывают его явно. Индекс нужен очистке истёкших записей.
+  Future<void> _createActionJournalIndex() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS action_journal_expires '
+      'ON action_journal_entries (expires_at)',
+    );
+  }
 
   /// Пересоздаёт FTS-индекс из сохранённых сообщений.
   ///

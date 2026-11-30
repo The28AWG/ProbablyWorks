@@ -49,7 +49,10 @@ final class LocalDataApi implements DataApi {
 
   @override
   Future<DataUsage> usage() async {
-    final all = await _chats.allChats();
+    // Скрытые окном undo чаты всё ещё занимают сообщения, запуски и файлы,
+    // поэтому считаются вместе с видимыми: иначе «Данные» показывали бы
+    // пустой список при непустом объёме.
+    final all = await _chats.allChats(includeDeleted: true);
     // Боковые ветки и субагенты не видны в списке чатов, поэтому считаются
     // отдельно: иначе «Данные» показывали бы больше чатов, чем список.
     final chats = all.where((chat) => chat.kind == ChatKind.main).length;
@@ -95,7 +98,10 @@ final class LocalDataApi implements DataApi {
     }
     final beforeFiles = await _chatFilesBytes();
     final beforeDatabase = await _databaseBytes();
-    final all = await _chats.allChats();
+    // Очистка истории явно удаляет и чаты, которые ещё лежат в окне undo:
+    // пользователь выбрал «удалить всё», и скрытые строки не должны занимать
+    // место до следующего запуска.
+    final all = await _chats.allChats(includeDeleted: true);
     final byId = {for (final chat in all) chat.id: chat};
     final cutoff = olderThanDays == null
         ? null
@@ -122,7 +128,7 @@ final class LocalDataApi implements DataApi {
     // Снимок мог устареть. Читаем текущее дерево один раз: корни берём из
     // снимка, поэтому новый обычный чат под очистку не попадёт, а новые
     // субагенты удаляемого корня и их файлы будут учтены.
-    final current = await _chats.allChats();
+    final current = await _chats.allChats(includeDeleted: true);
     final currentById = {for (final chat in current) chat.id: chat};
     final children = <String, List<Chat>>{};
     for (final chat in current) {

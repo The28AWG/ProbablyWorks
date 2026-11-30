@@ -5,9 +5,6 @@
 /// что нужно для повторной идемпотентной отправки, включая байты вложений.
 library;
 
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
@@ -83,6 +80,7 @@ final class PendingAction {
     this.mentions = const [],
     this.clientMessageId,
     this.itemId,
+    this.undoable = true,
     this.approvalAction,
     this.approvalReason,
   });
@@ -132,6 +130,9 @@ final class PendingAction {
 
   /// «Убрать из очереди». Текст элемента попадает в подпись, чтобы после
   /// перезапуска было понятно, что именно не отправилось.
+  ///
+  /// [undoable] false — правка: элемент возвращается в поле ввода, и второе
+  /// «Отменить» вернуло бы его ещё раз. Флаг уходит на сервер при отправке.
   factory PendingAction.queueRemove({
     required String id,
     required String profileId,
@@ -139,6 +140,7 @@ final class PendingAction {
     required DateTime createdAt,
     required String itemId,
     required String text,
+    bool undoable = true,
   }) => PendingAction._(
     id: id,
     profileId: profileId,
@@ -147,6 +149,7 @@ final class PendingAction {
     createdAt: createdAt,
     title: text,
     itemId: itemId,
+    undoable: undoable,
   );
 
   /// Решение по карточке подтверждения.
@@ -200,7 +203,11 @@ final class PendingAction {
       }
       final attachments = <AttachmentRef>[];
       for (final item in (json['attachments'] as List? ?? const [])) {
-        if (item is Map) attachments.add(_attachmentFromJson(item));
+        if (item is Map) {
+          attachments.add(
+            AttachmentRef.fromPersistedJson(Map<String, dynamic>.from(item)),
+          );
+        }
       }
       final mentions = <MentionRef>[];
       for (final item in (json['mentions'] as List? ?? const [])) {
@@ -246,6 +253,7 @@ final class PendingAction {
         mentions: mentions,
         clientMessageId: clientMessageId,
         itemId: itemId,
+        undoable: json['undoable'] != false,
         approvalAction: approvalAction,
         approvalReason: json['approvalReason'] as String?,
       );
@@ -303,6 +311,12 @@ final class PendingAction {
   /// бы и применилось к другому состоянию очереди.
   final String? itemId;
 
+  /// Записывать ли удаление элемента очереди в журнал undo.
+  ///
+  /// Правка возвращает текст в поле ввода, поэтому её нельзя предлагать к
+  /// отмене как удаление: «Отменить» вернуло бы элемент вторым способом.
+  final bool undoable;
+
   // --- подтверждение ---------------------------------------------------------
 
   final ApprovalAction? approvalAction;
@@ -343,6 +357,7 @@ final class PendingAction {
     mentions: mentions,
     clientMessageId: clientMessageId,
     itemId: itemId,
+    undoable: undoable,
     approvalAction: approvalAction,
     approvalReason: approvalReason,
   );
@@ -378,13 +393,14 @@ final class PendingAction {
       'text': text,
       'sendNow': sendNow,
       'promptKind': promptKind.name,
-      'attachments': [for (final item in attachments) _attachmentToJson(item)],
+      'attachments': [for (final item in attachments) item.toPersistedJson()],
       'mentions': [for (final item in mentions) item.toJson()],
       'clientMessageId': clientMessageId,
     },
     if (kind == PendingActionKind.queuePromote ||
         kind == PendingActionKind.queueRemove) ...{
       'itemId': itemId,
+      if (!undoable) 'undoable': false,
     },
     if (kind == PendingActionKind.approval) ...{
       'itemId': itemId,
@@ -392,29 +408,4 @@ final class PendingAction {
       'approvalReason': approvalReason,
     },
   };
-}
-
-/// Вложение вместе с байтами: обычный [AttachmentRef.toJson] их не сохраняет,
-/// а отложенное сообщение после перезапуска должно остаться полным.
-Map<String, Object?> _attachmentToJson(AttachmentRef attachment) => {
-  ...attachment.toJson(),
-  if (attachment.bytes != null) 'bytes': base64Encode(attachment.bytes!),
-};
-
-AttachmentRef _attachmentFromJson(Map<dynamic, dynamic> json) {
-  final attachment = AttachmentRef.fromJson(Map<String, dynamic>.from(json));
-  final encoded = json['bytes'];
-  if (encoded is! String || encoded.isEmpty) return attachment;
-  final bytes = base64Decode(encoded);
-  return AttachmentRef(
-    name: attachment.name,
-    mode: attachment.mode,
-    // Не теряем ссылку на серверное содержимое: вложение может нести и id,
-    // и байты, а восстановленное действие должно остаться полным.
-    id: attachment.id,
-    content: attachment.content,
-    mimeType: attachment.mimeType,
-    sizeBytes: attachment.sizeBytes,
-    bytes: Uint8List.fromList(bytes),
-  );
 }

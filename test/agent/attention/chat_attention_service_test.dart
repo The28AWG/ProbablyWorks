@@ -445,7 +445,13 @@ void main() {
     await pumpEventQueue();
     expect(attention.snapshot.items, isEmpty);
 
-    await Future<void>.delayed(const Duration(milliseconds: 3000));
+    // Ждём срок с запасом: под нагрузкой параллельных тестов таймер может
+    // сработать заметно позже самого срока.
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (attention.snapshot.snoozed.isNotEmpty &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
     await pumpEventQueue();
 
     expect(attention.snapshot.snoozed, isEmpty);

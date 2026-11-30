@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
@@ -93,7 +94,7 @@ void main() {
     expect(await cubit.pendingScheduledTasks('c1'), isNull);
   });
 
-  test('deleting a chat discards drafts of the whole cascade', () async {
+  test('deleting a chat keeps drafts for the undo window', () async {
     final drafts = ChatDraftStore.unbound()
       ..update('c1', const ChatDraft(text: 'root'))
       ..update('s1', const ChatDraft(text: 'subagent'));
@@ -107,8 +108,10 @@ void main() {
 
     await cubit.delete('c1');
 
-    expect(drafts.of('c1').isEmpty, isTrue);
-    expect(drafts.of('s1').isEmpty, isTrue);
+    // Удаление обратимо: черновик и отложенные действия должны пережить
+    // окно undo и вернуться вместе с чатом.
+    expect(drafts.of('c1').text, 'root');
+    expect(drafts.of('s1').text, 'subagent');
   });
 }
 
@@ -166,7 +169,10 @@ final class _FakeAgent implements AgentApi, StreamResumeApi {
   }
 
   @override
-  Future<List<String>> deleteChat(String chatId) async => deletedIds;
+  Future<List<String>> deleteChat(
+    String chatId, {
+    ActionOrigin? origin,
+  }) async => deletedIds;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>

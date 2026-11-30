@@ -20,7 +20,9 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -2564,6 +2566,22 @@ void main() {
 
       expect(status, HttpStatus.noContent);
       expect(settings.written, {'titleModel': 'openai/gpt-4o-mini'});
+    });
+
+    test('writes several keys as one action', () async {
+      final (status, _) = await _request(
+        client,
+        settingsBase,
+        'PUT',
+        '/api/v1/settings',
+        token: _token,
+        body: {
+          'values': {'model': 'a', 'reasoning': 'high'},
+        },
+      );
+
+      expect(status, HttpStatus.noContent);
+      expect(settings.written, {'model': 'a', 'reasoning': 'high'});
     });
 
     test('saves structured settings without treating them as keys', () async {
@@ -7352,6 +7370,42 @@ void main() {
       );
     });
   });
+
+  test('undo journal exposes the window and applies the undo route', () async {
+    backend.undoActions.add(
+      ActionUndo(
+        id: 'undo1',
+        kind: ActionUndoKind.chatDelete,
+        targetId: 'c1',
+        title: 'Чат',
+        createdAt: DateTime.utc(2026, 11, 30, 12),
+        expiresAt: DateTime.utc(2026, 11, 30, 12, 0, 30),
+      ),
+    );
+
+    final (status, body) = await _request(
+      client,
+      base,
+      'GET',
+      '/api/v1/actions',
+      token: _token,
+    );
+    expect(status, HttpStatus.ok);
+    final json = jsonDecode(body) as Map;
+    expect(json['windowSeconds'], 30);
+    expect(((json['actions'] as List).single as Map)['kind'], 'chatDelete');
+
+    final (undoStatus, undoBody) = await _request(
+      client,
+      base,
+      'POST',
+      '/api/v1/actions/undo1/undo',
+      token: _token,
+    );
+    expect(undoStatus, HttpStatus.ok);
+    expect((jsonDecode(undoBody) as Map)['actions'], isEmpty);
+    expect(backend.undoActions, isEmpty);
+  });
 }
 
 /// Адресные push-настройки в памяти: без SQLite и хранилища секретов.
@@ -7814,7 +7868,8 @@ final class _FakeBackend
         AttentionDigestApi,
         AttentionSnoozeApi,
         AttentionPauseApi,
-        SideChatsApi {
+        SideChatsApi,
+        UndoApi {
   final _events = StreamController<AgentEvent>.broadcast();
   final _approvals = StreamController<ApprovalRequest>.broadcast();
   final _questions = StreamController<UserQuestion>.broadcast();
@@ -7825,6 +7880,8 @@ final class _FakeBackend
   final _attention = StreamController<AttentionSnapshot>.broadcast();
   final _attentionDue = StreamController<String>.broadcast();
   final _pauseDigest = StreamController<AttentionDigest>.broadcast();
+  final _undo = StreamController<List<ActionUndo>>.broadcast();
+  final undoActions = <ActionUndo>[];
   AttentionSnapshot attentionValue = AttentionSnapshot.empty;
   AttentionDigest digestValue = AttentionDigest.empty;
   final dismissedAttention = <String>[];
@@ -7916,6 +7973,7 @@ final class _FakeBackend
     await _attention.close();
     await _attentionDue.close();
     await _pauseDigest.close();
+    await _undo.close();
   }
 
   @override
@@ -7928,7 +7986,7 @@ final class _FakeBackend
   Stream<AttentionSnapshot> get attentionChanges => _attention.stream;
 
   @override
-  Future<void> dismissAttention(String chatId) async {
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) async {
     dismissedAttention.add(chatId);
   }
 
@@ -8126,8 +8184,26 @@ final class _FakeBackend
   ];
 
   @override
-  Future<List<String>> deleteChat(String chatId) async =>
-      deletedChatIds.isEmpty ? [chatId] : deletedChatIds;
+  bool get supportsUndo => true;
+
+  @override
+  Stream<List<ActionUndo>> get undoChanges => _undo.stream;
+
+  @override
+  Future<List<ActionUndo>> pendingUndoActions() async =>
+      List<ActionUndo>.unmodifiable(undoActions);
+
+  @override
+  Future<void> undoAction(String id, {ActionOrigin? origin}) async {
+    undoActions.removeWhere((action) => action.id == id);
+    _undo.add(List<ActionUndo>.of(undoActions));
+  }
+
+  @override
+  Future<List<String>> deleteChat(
+    String chatId, {
+    ActionOrigin? origin,
+  }) async => deletedChatIds.isEmpty ? [chatId] : deletedChatIds;
 
   @override
   Future<Chat> createChat(String hostId) async {
@@ -8614,6 +8690,8 @@ final class _FakeQueueSession implements ChatSessionApi {
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
+    bool undoable = true,
+    ActionOrigin? origin,
   }) async {
     if (expectedRevision != revision) return null;
     final index = items.indexWhere((item) => item.id == itemId);
@@ -8958,32 +9036,56 @@ final class _FakeSettings implements AgentSettingsApi {
   Stream<List<String>> watchPinnedModels() => Stream.value(pinned);
 
   @override
-  Future<void> writeSetting(String key, String? value) async {
+  Future<void> writeSetting(
+    String key,
+    String? value, {
+    ActionOrigin? origin,
+  }) async {
     written[key] = value;
   }
 
   @override
-  Future<void> saveStepsDisplay(StepsDisplay value) async {
+  Future<void> writeSettings(
+    Map<String, String?> values, {
+    ActionOrigin? origin,
+  }) async {
+    written.addAll(values);
+  }
+
+  @override
+  Future<void> saveStepsDisplay(
+    StepsDisplay value, {
+    ActionOrigin? origin,
+  }) async {
     steps = value;
   }
 
   @override
-  Future<void> savePinnedModels(List<String> ids) async {
+  Future<void> savePinnedModels(
+    List<String> ids, {
+    ActionOrigin? origin,
+  }) async {
     pinned = ids;
   }
 
   @override
-  Future<void> saveDenylist(List<String> patterns) async {
+  Future<void> saveDenylist(
+    List<String> patterns, {
+    ActionOrigin? origin,
+  }) async {
     denylist = patterns;
   }
 
   @override
-  Future<void> saveSecurityProfile(SecurityProfile profile) async {
+  Future<void> saveSecurityProfile(
+    SecurityProfile profile, {
+    ActionOrigin? origin,
+  }) async {
     securityProfile = profile;
   }
 
   @override
-  Future<void> saveLimits(AppLimits value) async {
+  Future<void> saveLimits(AppLimits value, {ActionOrigin? origin}) async {
     limits = value;
   }
 

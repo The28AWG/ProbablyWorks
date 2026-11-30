@@ -172,7 +172,10 @@ abstract interface class AgentApi {
   /// Возвращает id всех удалённых чатов: каскад затрагивает подчаты, и
   /// клиенту нужно очистить их черновики. Локальный backend отдаёт полный
   /// список, удалённый получает его из ответа сервера.
-  Future<List<String>> deleteChat(String chatId);
+  ///
+  /// [origin] — экран, с которого удалили чат. Сервер подписывает действие
+  /// сам; встроенный агент передаёт подпись из очереди или оставляет null.
+  Future<List<String>> deleteChat(String chatId, {ActionOrigin? origin});
 
   Future<List<ChatMessage>> messages(String chatId);
   Future<List<ToolRun>> runs(String chatId);

@@ -8,6 +8,7 @@ import 'package:probably_works/features/settings/presentation/widgets/notificati
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/attention_api.dart';
 import 'package:pw_agent/agent/api/attention_pause_api.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
@@ -25,7 +26,8 @@ final class _FakeAttention implements AttentionApi, AttentionPauseApi {
   Stream<AttentionSnapshot> get attentionChanges => changes.stream;
 
   @override
-  Future<void> dismissAttention(String chatId) => Future<void>.value();
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) =>
+      Future<void>.value();
 
   @override
   bool get supportsPause => true;

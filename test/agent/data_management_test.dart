@@ -58,6 +58,21 @@ final class _CreatingDeletion implements ChatDeletionService {
   Future<List<String>> delete(String chatId) => _inner.delete(chatId);
 
   @override
+  Future<List<String>> softDelete(String chatId, {DateTime? at}) =>
+      _inner.softDelete(chatId, at: at);
+
+  @override
+  Future<List<String>> markDeleted(String chatId, {DateTime? at}) =>
+      _inner.markDeleted(chatId, at: at);
+
+  @override
+  Future<void> afterSoftDelete(String rootId, List<String> marked) =>
+      _inner.afterSoftDelete(rootId, marked);
+
+  @override
+  Future<List<String>> purge(String chatId) => _inner.purge(chatId);
+
+  @override
   Future<List<String>> deleteTree(List<Chat> tree) async {
     await _onCreate();
     return _inner.deleteTree(tree);

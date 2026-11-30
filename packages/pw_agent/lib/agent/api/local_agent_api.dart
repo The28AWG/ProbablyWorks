@@ -9,7 +9,14 @@ import 'package:pw_agent/agent/api/local_chat_api.dart';
 @lazySingleton
 final class LocalAgentApi extends LocalChatApi
     implements AgentApi, InteractionEventsApi {
-  LocalAgentApi(super.hub, super.runtime, super.changes);
+  LocalAgentApi(
+    super.hub,
+    super.runtime,
+    super.changes, [
+    super.hostHandoffs,
+    super.undoService,
+    super.deletion,
+  ]);
 
   @override
   AgentStatus get status => AgentStatus.online;

@@ -506,6 +506,22 @@ class ChatSession {
     return item;
   }
 
+  /// Возвращает вынутый элемент очереди после undo.
+  ///
+  /// Действие адресуется устойчивым id, а не ревизией: окно отмены живёт
+  /// дольше одного действия. Если элемент уже вернулся или его срок истёк,
+  /// сервис undo сам решает, что показать пользователю; повторная вставка не
+  /// создаёт дубль.
+  ///
+  /// Возвращает true, если элемент действительно появился в очереди.
+  Future<bool> restoreQueued(QueuedPrompt item, {int? position}) async {
+    _throwIfHandingOff();
+    final restored = _queue.restore(item, position: position);
+    if (!restored) return false;
+    _emitQueue();
+    return true;
+  }
+
   /// Ручное сжатие истории (кнопка) или проверка контекста после смены модели.
   /// Не выполняется во время хода: ход сам управляет контекстом.
   Future<void> compactNow({bool force = false}) async {

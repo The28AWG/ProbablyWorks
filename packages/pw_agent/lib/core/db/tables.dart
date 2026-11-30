@@ -192,8 +192,43 @@ class Chats extends Table {
 
   /// Версия метаданных чата для точечного PATCH.
   IntColumn get revision => integer().withDefault(const Constant(0))();
+
+  /// Мягкое удаление: чат скрыт из списка, но данные ещё можно вернуть.
+  ///
+  /// Null — чат виден. Значение ставится на короткое окно undo и снимается
+  /// восстановлением. После окна строка и её файлы удаляются полностью, поэтому
+  /// поле не заменяет обычное удаление, а даёт ему обратимую фазу.
+  DateTimeColumn get deletedAt => dateTime().nullable()();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {id};
+}
+
+/// Журнал обратимых пользовательских действий.
+///
+/// Запись живёт короткое окно undo. В ней лежит всё, что нужно для отмены:
+/// тип действия, цель, снимок прежнего состояния и подпись источника. Журнал
+/// не является аудитом: после окна запись удаляется, а необратимые действия
+/// (например, подтверждение команды) сюда не попадают.
+@DataClassName('ActionJournalRow')
+@TableIndex(name: 'action_journal_expires', columns: {#expiresAt})
+class ActionJournalEntries extends Table {
+  TextColumn get id => text()();
+  TextColumn get kind => text()();
+  TextColumn get targetId => text().withDefault(const Constant(''))();
+  TextColumn get title => text().withDefault(const Constant(''))();
+
+  /// JSON с данными для отмены. Формат зависит от [kind].
+  TextColumn get payload => text().withDefault(const Constant('{}'))();
+
+  /// Подпись действия ([ActionOrigin.toJson]) в виде JSON.
+  TextColumn get origin => text().nullable()();
+  DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get expiresAt => dateTime()();
+  DateTimeColumn get undoneAt => dateTime().nullable()();
+  TextColumn get undoneBy => text().nullable()();
 
   @override
   Set<Column<Object>> get primaryKey => {id};

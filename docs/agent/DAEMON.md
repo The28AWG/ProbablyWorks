@@ -133,8 +133,11 @@ PUT    /api/v1/chats/{id}/message-edits    {"edits": {...}, "revision": 1}
 PUT    /api/v1/chats/{id}/read             {"seq": 42, "expectedRevision": 3}
 GET    /api/v1/chats/{id}/session    очередь, ревизия, turnSnapshot и пауза
 PATCH  /api/v1/chats/{id}/queue/{itemId}   {"expectedRevision": 3, "position": 0}
-DELETE /api/v1/chats/{id}/queue/{itemId}?expectedRevision=3
+DELETE /api/v1/chats/{id}/queue/{itemId}?expectedRevision=3&undoable=false
+       (undoable=false — правка: элемент вернётся в поле ввода, а не в журнал undo)
 
+GET    /api/v1/actions               короткий журнал отмен
+POST   /api/v1/actions/{id}/undo     отменить удаление, элемент очереди или настройку
 GET    /api/v1/attention             входящие
 GET    /api/v1/attention/digest      дайджест «пока вас не было»
 PUT    /api/v1/attention/{chatId}/snooze   {"until": "2026-11-28T09:00:00Z"}
@@ -198,6 +201,8 @@ PUT    /api/v1/push                           {"enabled": true, "relayUrl": "...
 POST   /api/v1/push/test
 GET    /api/v1/settings
 PUT    /api/v1/settings/{key}                 {"value": "..." | null}
+PUT    /api/v1/settings                      {"values": {"key": "...", "key2": null}}
+       (несколько ключей одним действием: журнал undo хранит общий снимок)
 PUT    /api/v1/settings/pinned                {"pinnedModels": ["..."]}
 PUT    /api/v1/settings/steps                 {"group": true, "expandWhileActive": true, "thoughts": "...", "tools": "..."}
 PUT    /api/v1/settings/limits                {"limits": {...}}
@@ -302,12 +307,12 @@ heartbeat, текущую `presenceRevision`, принятый `capabilities`, �
 `devicePaired` и `canPairCurrentDevice`. Новый сервер добавляет
 `supportsControl: true` и `controlDeviceKey` — выбранное вручную основное
 устройство или `null` — а также `supportsHandoff`, `supportsWorkspace`,
-`supportsFollow` и
-`supportsSideChats`, `supportsHostHandoff`, `supportsSseReplay`,
-`supportsRunControl`: клиент показывает передачу чата, перенос рабочей
-области, режим слежения, боковые ветки, перенос на другой `Host`, продолжение
-SSE с пропущенных событий или живой терминал запуска с lease, только если
-сервер их подтвердил. Дальше клиент передаёт
+`supportsFollow`, `supportsSideChats`, `supportsHostHandoff`,
+`supportsSseReplay`, `supportsUndo`, `supportsRunControl`: клиент показывает
+передачу чата, перенос рабочей области, режим слежения, боковые ветки,
+перенос на другой `Host`, продолжение SSE с пропущенных событий, отмену
+действий или живой терминал запуска с lease, только если сервер их
+подтвердил. Дальше клиент передаёт
 `X-Client-Session: <sessionId>`
 на всех запросах, включая SSE.
 
@@ -716,6 +721,21 @@ chat_running`. На всё время копирования новые ходы
 /chats/{id}/turn`. `revision` монотонна: запоздавший ответ `GET /attention`
 не должен вернуть уже закрытую карточку.
 
+`GET /actions` возвращает короткий журнал отмен: `windowSeconds` и `actions`.
+У действия есть `id`, `kind` (`chatDelete`, `queueRemove`, `attentionDismiss`
+или `settingChange`), `targetId`, `title`, `createdAt`, `expiresAt` и
+необязательный `origin`. `POST /actions/{id}/undo` применяет сохранённый
+снимок и возвращает свежий список. Окно — 30 секунд; истёкшее действие
+получает `410 action_expired`, исчезнувшая цель — `409 action_target_missing`,
+неизвестный id — `404 action_not_found`. Удаление чата сначала скрывает его
+вместе со скрытыми потомками и возвращает `chatIds`; отмена возвращает чат в
+список, но не открывает маршрут заново. Выбор модели пишет id и режим
+рассуждения одной записью `PUT /settings`, поэтому отмена возвращает оба
+значения. Необратимые действия в журнал не попадают, поэтому кнопка
+«Отменить» не обещает откат команды или ответа агенту. После окна запись
+удаляется, а мягко удалённый чат физически очищается по таймеру сервиса или
+при следующем обращении к журналу.
+
 `PUT /attention/{chatId}/snooze` откладывает напоминание о чате до `until`
 (ISO-8601), а `DELETE /attention/{chatId}/snooze` снимает его. Пока срок не
 наступил, чат не попадает в `items` и в дайджест и не присылает системных и
@@ -758,6 +778,7 @@ snooze_in_past`, неизвестный чат — `404 chat_not_found`. По н
 not_supported`.
 
 SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, `textDelta`,
+`undoChanged`,
 `reasoningDelta`, `turnSnapshot`, `runChanged`, `runClaimChanged`,
 `queueChanged`, `failure`,
 `trustNeeded`, `usage`, `stateChanged`, `chatChanged`, `chatDeleted`,
@@ -854,6 +875,11 @@ SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, 
 фоновое изменение каталога моделей тоже доходят до окон. `chatChanged`
 обновляет открытый чат; `chatDeleted` с `chatId` сообщает, что чат удалён, и
 открытый экран закрывает маршрут, а не перечитывает пустую запись.
+`undoChanged` несёт `windowSeconds` и `actions` — тот же снимок, что и
+`GET /actions`. Действие адресуется `id` журнала; отмена применяется на
+сервере, поэтому кнопка работает с любого устройства и не требует копии
+объекта на клиенте. После окна запись исчезает, а мягко удалённый чат
+физически очищается. Необратимые действия в журнал не попадают.
 `chatReadChanged` несёт `lastReadSeq`, `lastMessageSeq`, `unreadCount` и
 `readRevision`: соседнее окно уменьшает бейдж, но не двигает свою прокрутку. Удаление
 чата и каскадная очистка истории публикуют событие по одному на каждый

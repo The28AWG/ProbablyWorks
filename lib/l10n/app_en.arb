@@ -326,9 +326,9 @@
   "@chatsDeleteConfirm": {
     "description": "Confirmation text before a chat and its messages are deleted."
   },
-  "chatsDeleteTasksConfirm": "This chat has scheduled tasks: {count}. They will be deleted with the chat and its history. Continue?",
+  "chatsDeleteTasksConfirm": "This chat has scheduled tasks: {count}. They will be deleted with the chat and its history unless you undo within 30 seconds. Continue?",
   "@chatsDeleteTasksConfirm": {
-    "description": "Confirmation before deleting a chat that still has pending scheduled tasks; they are deleted together with the chat.",
+    "description": "Confirmation before deleting a chat that still has pending scheduled tasks; they are deleted together with the chat unless the action is undone during the short recovery window.",
     "placeholders": {
       "count": {
         "type": "int"
@@ -339,7 +339,7 @@
   "@chatsDeleted": {
     "description": "Notification and empty state after the open chat was deleted here or in another window."
   },
-  "chatsDeletedHint": "It was deleted here or on another device. The draft and history are no longer available.",
+  "chatsDeletedHint": "It was deleted here or on another device. The draft and history are hidden; the undo window may still restore the chat.",
   "@chatsDeletedHint": {
     "description": "Explanation in the chat screen after its chat was deleted."
   },
@@ -5326,5 +5326,35 @@
   "chatOutboxNewChatOffline": "A new chat can only be created online. The text is still in the input field.",
   "@chatOutboxNewChatOffline": {
     "description": "Shown when the first message of a new chat cannot be sent offline."
+  },
+  "commonUndo": "Undo",
+  "@commonUndo": {
+    "description": "Action button that reverses the last reversible operation."
+  },
+  "undoChatDeleted": "Chat “{title}” deleted",
+  "@undoChatDeleted": {
+    "description": "Undo banner after a chat was moved to the recovery window.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "undoQueueRemoved": "Queued message removed",
+  "@undoQueueRemoved": {
+    "description": "Undo banner after a queued prompt was removed."
+  },
+  "undoAttentionDismissed": "Problem in “{title}” hidden",
+  "@undoAttentionDismissed": {
+    "description": "Undo banner after a failed turn was dismissed from the inbox.",
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "undoSettingsChanged": "Agent settings changed",
+  "@undoSettingsChanged": {
+    "description": "Undo banner after agent settings were changed."
   }
 }

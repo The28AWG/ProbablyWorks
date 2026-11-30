@@ -35,6 +35,11 @@ class ChatRepository implements DraftPersistence {
   $ToolRunsTable get _toolRunsTable => _db.toolRuns;
   $SessionRevisionsTable get _sessionRevisionsTable => _db.sessionRevisions;
 
+  /// Выполняет [action] в одной транзакции базы.
+  ///
+  /// Нужен и многотабличным изменениям самого репозитория, и сервису undo:
+  /// мягкое удаление чата и запись снимка должны фиксироваться вместе, иначе
+  /// падение между ними оставит скрытый чат без записи журнала.
   Future<T> transaction<T>(Future<T> Function() action) =>
       _db.transaction(action);
 
@@ -52,7 +57,10 @@ class ChatRepository implements DraftPersistence {
               _readTable.chatId.equalsExp(_chatsTable.id),
             ),
           ])
-          ..where(_chatsTable.kind.equals(ChatKind.main.name))
+          ..where(
+            _chatsTable.kind.equals(ChatKind.main.name) &
+                _chatsTable.deletedAt.isNull(),
+          )
           ..orderBy([OrderingTerm.desc(_chatsTable.updatedAt)]);
     return query
         .watch()
@@ -101,7 +109,8 @@ class ChatRepository implements DraftPersistence {
           ])
           ..where(
             _chatsTable.projectId.equals(projectId) &
-                _chatsTable.kind.equals(ChatKind.main.name),
+                _chatsTable.kind.equals(ChatKind.main.name) &
+                _chatsTable.deletedAt.isNull(),
           )
           ..orderBy([OrderingTerm.desc(_chatsTable.updatedAt)]);
     return query.watch().map(
@@ -127,7 +136,8 @@ class ChatRepository implements DraftPersistence {
               ])
               ..where(
                 _chatsTable.parentChatId.equals(parentChatId) &
-                    _chatsTable.kind.equals(ChatKind.side.name),
+                    _chatsTable.kind.equals(ChatKind.side.name) &
+                    _chatsTable.deletedAt.isNull(),
               )
               ..orderBy([OrderingTerm.desc(_chatsTable.updatedAt)]))
             .get();
@@ -179,9 +189,10 @@ class ChatRepository implements DraftPersistence {
     int? expectedRevision, {
     bool edits = false,
   }) => _db.transaction(() async {
-    final row = await (_db.select(
-      _chatsTable,
-    )..where((t) => t.id.equals(chatId))).getSingleOrNull();
+    final row =
+        await (_db.select(_chatsTable)
+              ..where((t) => t.id.equals(chatId) & t.deletedAt.isNull()))
+            .getSingleOrNull();
     if (row == null) {
       throw AgentApiException(404, 'chat_not_found', 'chat $chatId not found');
     }
@@ -199,17 +210,26 @@ class ChatRepository implements DraftPersistence {
     return next;
   });
 
-  /// Id всех чатов. После старта по ним ищут незакрытый шаг: у него может не быть
-  /// активного запуска, если процесс уже прерван, а остальные вызовы не начались.
+  /// Id видимых чатов. После старта по ним ищут незакрытый шаг: у него может
+  /// не быть активного запуска, если процесс уже прерван, а остальные вызовы
+  /// не начались.
   Future<List<String>> chatIds() async {
-    final rows = await _db.select(_chatsTable).get();
+    final rows = await (_db.select(
+      _chatsTable,
+    )..where((t) => t.deletedAt.isNull())).get();
     return [for (final row in rows) row.id];
   }
 
-  /// Все чаты, включая скрытых субагентов. Нужно восстановлению.
-  Future<List<Chat>> allChats() async {
-    final rows = await _db.select(_chatsTable).get();
-    return [for (final row in rows) _chat(row)];
+  /// Все видимые чаты, включая скрытых субагентов.
+  ///
+  /// [includeDeleted] нужен очистке истории и физическому удалению после
+  /// окна undo: мягко удалённый чат не должен навсегда оставаться в базе.
+  Future<List<Chat>> allChats({bool includeDeleted = false}) async {
+    final query = _db.select(_chatsTable);
+    if (!includeDeleted) {
+      query.where((t) => t.deletedAt.isNull());
+    }
+    return [for (final row in await query.get()) _chat(row)];
   }
 
   /// Чат и все его потомки, самые глубокие сначала: дочерние строки удаляются раньше родителя.
@@ -217,8 +237,11 @@ class ChatRepository implements DraftPersistence {
   /// `deleteChat` сам рекурсивно удаляет детей, но очистке истории нужны id
   /// каждого чата: у скрытых субагентов свои логи и снимки файлов, и они не
   /// уходят каскадом внешних ключей. Пустой список — чата нет.
-  Future<List<Chat>> chatAndDescendants(String rootId) async {
-    final all = await allChats();
+  Future<List<Chat>> chatAndDescendants(
+    String rootId, {
+    bool includeDeleted = false,
+  }) async {
+    final all = await allChats(includeDeleted: includeDeleted);
     final children = <String, List<Chat>>{};
     Chat? root;
     for (final chat in all) {
@@ -252,7 +275,7 @@ class ChatRepository implements DraftPersistence {
   Future<_ChatListEntry?> _chatEntry(String id) async {
     final query = _db.select(_chatsTable).join([
       leftOuterJoin(_readTable, _readTable.chatId.equalsExp(_chatsTable.id)),
-    ])..where(_chatsTable.id.equals(id));
+    ])..where(_chatsTable.id.equals(id) & _chatsTable.deletedAt.isNull());
     final row = await query.getSingleOrNull();
     if (row == null) return null;
     return (
@@ -261,34 +284,48 @@ class ChatRepository implements DraftPersistence {
     );
   }
 
-  Future<void> saveChat(Chat chat) => _db
-      .into(_chatsTable)
-      .insertOnConflictUpdate(
-        ChatsCompanion.insert(
-          id: chat.id,
-          hostId: chat.hostId,
-          projectId: Value(chat.projectId),
-          title: chat.title,
-          titleSource: Value(chat.titleSource.name),
-          kind: Value(chat.kind.name),
-          parentChatId: Value(chat.parentChatId),
-          rootChatId: Value(chat.rootChatId),
-          depth: Value(chat.depth),
-          originMessageId: Value(chat.originMessageId),
-          model: Value(chat.model),
-          reasoning: Value(chat.reasoning.name),
-          policyMode: Value(chat.policyMode.name),
-          workspace: Value(chat.workspace),
-          lastPromptTokens: Value(chat.lastPromptTokens),
-          lastCompletionTokens: Value(chat.lastCompletionTokens),
-          contextLength: Value(chat.contextLength),
-          compactionSummary: Value(chat.compactionSummary),
-          compactedUntilSeq: Value(chat.compactedUntilSeq),
-          currentRevisionId: Value(chat.currentRevisionId),
-          createdAt: chat.createdAt,
-          updatedAt: chat.updatedAt,
-        ),
+  Future<void> saveChat(Chat chat) async {
+    final existing = await (_db.select(
+      _chatsTable,
+    )..where((t) => t.id.equals(chat.id))).getSingleOrNull();
+    if (existing?.deletedAt != null) {
+      // Пока открыто окно undo, чат скрыт. Полное сохранение с устаревшего
+      // экрана не должно вернуть его в обход отмены.
+      throw AgentApiException(
+        404,
+        'chat_not_found',
+        'chat ${chat.id} not found',
       );
+    }
+    await _db
+        .into(_chatsTable)
+        .insertOnConflictUpdate(
+          ChatsCompanion.insert(
+            id: chat.id,
+            hostId: chat.hostId,
+            projectId: Value(chat.projectId),
+            title: chat.title,
+            titleSource: Value(chat.titleSource.name),
+            kind: Value(chat.kind.name),
+            parentChatId: Value(chat.parentChatId),
+            rootChatId: Value(chat.rootChatId),
+            depth: Value(chat.depth),
+            originMessageId: Value(chat.originMessageId),
+            model: Value(chat.model),
+            reasoning: Value(chat.reasoning.name),
+            policyMode: Value(chat.policyMode.name),
+            workspace: Value(chat.workspace),
+            lastPromptTokens: Value(chat.lastPromptTokens),
+            lastCompletionTokens: Value(chat.lastCompletionTokens),
+            contextLength: Value(chat.contextLength),
+            compactionSummary: Value(chat.compactionSummary),
+            compactedUntilSeq: Value(chat.compactedUntilSeq),
+            currentRevisionId: Value(chat.currentRevisionId),
+            createdAt: chat.createdAt,
+            updatedAt: chat.updatedAt,
+          ),
+        );
+  }
 
   /// Точечно меняет метаданные чата, не переписывая строку целиком.
   ///
@@ -305,9 +342,10 @@ class ChatRepository implements DraftPersistence {
     bool workspaceSpecified = false,
     int? expectedRevision,
   }) => _db.transaction(() async {
-    final row = await (_db.select(
-      _chatsTable,
-    )..where((t) => t.id.equals(chatId))).getSingleOrNull();
+    final row =
+        await (_db.select(_chatsTable)
+              ..where((t) => t.id.equals(chatId) & t.deletedAt.isNull()))
+            .getSingleOrNull();
     if (row == null) {
       throw AgentApiException(404, 'chat_not_found', 'chat $chatId not found');
     }
@@ -346,6 +384,67 @@ class ChatRepository implements DraftPersistence {
     final read = await _readRow(chatId);
     return _chat(updated, read);
   });
+
+  /// Мягко удаляет чат и его скрытых потомков, возвращая id скрытых строк.
+  ///
+  /// Уже удалённые потомки не входят в результат: их окно undo принадлежит
+  /// другому действию и не должно быть продлено или отменено чужим
+  /// восстановлением. `updatedAt` не меняется, чтобы после отмены чат остался
+  /// на прежнем месте в списке.
+  Future<List<String>> softDeleteChat(String rootId, DateTime at) async {
+    final rows = await _db.select(_chatsTable).get();
+    final byParent = <String, List<ChatRow>>{};
+    ChatRow? root;
+    for (final row in rows) {
+      if (row.id == rootId) root = row;
+      final parentId = row.parentChatId;
+      if (parentId != null) {
+        byParent.putIfAbsent(parentId, () => []).add(row);
+      }
+    }
+    if (root == null) return const [];
+    final tree = <ChatRow>[];
+    void visit(ChatRow row) {
+      tree.add(row);
+      for (final child in byParent[row.id] ?? const <ChatRow>[]) {
+        visit(child);
+      }
+    }
+
+    visit(root);
+    final marked = [
+      for (final row in tree)
+        if (row.deletedAt == null) row.id,
+    ];
+    if (marked.isEmpty) return const [];
+    await (_db.update(_chatsTable)..where((t) => t.id.isIn(marked))).write(
+      ChatsCompanion(deletedAt: Value(at)),
+    );
+    return marked;
+  }
+
+  /// Возвращает мягко удалённые чаты в список.
+  ///
+  /// Возвращает число восстановленных строк: если чат уже физически удалён,
+  /// отмена честно не срабатывает, а не делает вид, что объект вернулся.
+  Future<int> restoreChats(Iterable<String> ids) async {
+    final values = ids.toSet().toList();
+    if (values.isEmpty) return 0;
+    return (_db.update(_chatsTable)..where((t) => t.id.isIn(values))).write(
+      const ChatsCompanion(deletedAt: Value(null)),
+    );
+  }
+
+  /// Скрыт ли чат мягким удалением. False — строки нет или она видима.
+  ///
+  /// Нужно очистке после окна undo: снимок журнала не должен физически
+  /// удалять чат, который успели восстановить или который никогда не скрывали.
+  Future<bool> isSoftDeleted(String id) async {
+    final row = await (_db.select(
+      _chatsTable,
+    )..where((t) => t.id.equals(id))).getSingleOrNull();
+    return row?.deletedAt != null;
+  }
 
   /// Удаляет чат и его скрытых потомков: субагентов и боковые ветки.
   Future<void> deleteChat(String id) async {
@@ -488,7 +587,8 @@ class ChatRepository implements DraftPersistence {
           'message_search.chat_id AS chat_id, c.title AS chat_title '
           'FROM message_search '
           'JOIN chats c ON c.id = message_search.chat_id '
-          'WHERE message_search MATCH ? AND c.kind = ?$projectClause '
+          'WHERE message_search MATCH ? AND c.kind = ? '
+          'AND c.deleted_at IS NULL$projectClause '
           'ORDER BY rank LIMIT ?',
           variables: variables,
         )
@@ -571,7 +671,10 @@ class ChatRepository implements DraftPersistence {
             innerJoin(_chatsTable, _chatsTable.id.equalsExp(_readTable.chatId)),
           ])
           ..addColumns([unread])
-          ..where(_chatsTable.kind.equals(ChatKind.main.name));
+          ..where(
+            _chatsTable.kind.equals(ChatKind.main.name) &
+                _chatsTable.deletedAt.isNull(),
+          );
     final row = await query.getSingle();
     return row.read(unread) ?? 0;
   }
@@ -752,6 +855,7 @@ class ChatRepository implements DraftPersistence {
           ),
         ])..where(
           _chatsTable.kind.equals(ChatKind.main.name) &
+              _chatsTable.deletedAt.isNull() &
               _messagesTable.role.equals(MessageRole.assistant.name) &
               (_readTable.lastReadSeq.isNull() |
                   _messagesTable.seq.isBiggerThan(_readTable.lastReadSeq)),
@@ -835,6 +939,23 @@ class ChatRepository implements DraftPersistence {
           ),
         );
   });
+
+  /// Текущее проблемное завершение чата. Null — проблемы нет.
+  ///
+  /// Нужно undo скрытия: снимок прежней строки сохраняется в журнале, чтобы
+  /// восстановить именно причину и время, а не выдумывать новую.
+  Future<ChatAttentionRecord?> attentionRecord(String chatId) async {
+    final row = await (_db.select(
+      _attentionTable,
+    )..where((t) => t.chatId.equals(chatId))).getSingleOrNull();
+    if (row == null) return null;
+    return ChatAttentionRecord(
+      chatId: row.chatId,
+      turn: ChatAttentionTurn.fromStorage(row.turn) ?? ChatAttentionTurn.failed,
+      occurredAt: row.occurredAt,
+      revision: row.revision,
+    );
+  }
 
   /// Снимает проблемное завершение хода: начался новый ход или пользователь
   /// разобрал его во входящих.

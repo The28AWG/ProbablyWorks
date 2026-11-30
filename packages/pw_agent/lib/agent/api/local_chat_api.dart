@@ -10,8 +10,10 @@ import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/run_terminal_api.dart';
+import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/cleanup/chat_deletion_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -29,6 +31,7 @@ import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/agent/workspace/host_handoff_service.dart';
 import 'package:pw_agent/agent/workspace/mention_search_service.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
@@ -59,25 +62,30 @@ class LocalChatApi
         InteractionLookupApi,
         SideChatsApi,
         HostHandoffApi,
-        RunTerminalApi {
+        RunTerminalApi,
+        UndoApi {
   LocalChatApi(
     AgentHub hub, [
     this.runtime,
     this.changes,
     HostHandoffService? hostHandoffs,
+    ActionUndoService? undoService,
+    ChatDeletionService? deletion,
   ]) : _hub = hub,
-       _hostHandoffs = hostHandoffs {
+       _hostHandoffs = hostHandoffs,
+       _undo = undoService,
+       _deletion =
+           deletion ??
+           ChatDeletionService(
+             hub.chats,
+             hub.settings,
+             hub.broker,
+             hub.logs,
+             hub.turnChangesets,
+             hub.projects,
+             hub,
+           ) {
     _mentions = MentionSearchService(hub.projectStore, hub.hosts, hub.runtimes);
-    // Удаление живёт в отдельном сервисе: тот же путь использует очистка истории.
-    _deletion = ChatDeletionService(
-      hub.chats,
-      hub.settings,
-      hub.broker,
-      hub.logs,
-      hub.turnChangesets,
-      hub.projects,
-      hub,
-    );
   }
 
   final AgentHub _hub;
@@ -106,6 +114,10 @@ class LocalChatApi
 
   late final MentionSearchService _mentions;
   late final ChatDeletionService _deletion;
+
+  /// Журнал undo. Null в узких тестах без DI: удаление тогда остаётся
+  /// прежним физическим, а экран не показывает «Отменить».
+  final ActionUndoService? _undo;
 
   /// Runtime-сервис есть у приложения и демона. В узких тестах его можно
   /// не передавать: модели работают, но прогресс и управление недоступны.
@@ -143,7 +155,7 @@ class LocalChatApi
 
   @override
   ChatSessionApi session(String chatId) =>
-      _LocalChatSession(_hub.session(chatId));
+      _LocalChatSession(_hub.session(chatId), chatId, _undo);
 
   @override
   Future<AppLimits> limits() => _hub.limits();
@@ -241,7 +253,19 @@ class LocalChatApi
   Stream<AttentionSnapshot> get attentionChanges => _hub.attentionChanges;
 
   @override
-  Future<void> dismissAttention(String chatId) => _hub.dismissAttention(chatId);
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) async {
+    final record = await _hub.chats.attentionRecord(chatId);
+    final title = (await _hub.chats.chat(chatId))?.title ?? '';
+    await _hub.dismissAttention(chatId);
+    if (record != null) {
+      await _undo?.recordAttentionDismiss(
+        chatId: chatId,
+        title: title,
+        record: record,
+        origin: origin,
+      );
+    }
+  }
 
   @override
   Future<AttentionDigest> attentionDigest() => _hub.attentionDigest();
@@ -460,13 +484,62 @@ class LocalChatApi
   @override
   Future<List<Chat>> sideChats(String chatId) => _hub.chats.sideChats(chatId);
 
-  Future<List<String>> deleteChat(String chatId) async {
-    final ids = await _deletion.delete(chatId);
+  Future<List<String>> deleteChat(String chatId, {ActionOrigin? origin}) async {
+    final undo = _undo;
+    final List<String> ids;
+    if (undo == null) {
+      // Тестовая сборка без журнала: сохраняем прежнее физическое удаление,
+      // чтобы не оставлять скрытые строки, которые некому восстановить.
+      ids = await _deletion.delete(chatId);
+    } else {
+      final chat = await _hub.chats.chat(chatId);
+      // Метка и снимок фиксируются одной транзакцией: иначе падение между
+      // ними оставило бы скрытый чат без записи журнала.
+      final marked = await undo.softDeleteChat(
+        chatId,
+        title: chat?.title ?? '',
+        origin: origin,
+      );
+      // Открытый экран закрываем даже если чат уже был скрыт другим окном.
+      ids = marked.isEmpty ? [chatId] : marked;
+    }
     _publishChats(projects: true);
     // Удаление меняет счётчики и объём истории: раздел «Данные» перечитывает
     // сводку только по этому событию.
     changes?.publish(SharedResource.data);
     return ids;
+  }
+
+  @override
+  bool get supportsUndo => _undo != null;
+
+  @override
+  Future<List<ActionUndo>> pendingUndoActions() async =>
+      await _undo?.pending() ?? const [];
+
+  @override
+  Stream<List<ActionUndo>> get undoChanges =>
+      _undo?.changes ?? const Stream.empty();
+
+  @override
+  Future<void> undoAction(String id, {ActionOrigin? origin}) async {
+    final undo = _undo;
+    if (undo == null) {
+      throw const AgentApiException(
+        501,
+        'not_supported',
+        'undo is not available',
+      );
+    }
+    final kind = await undo.undo(id, origin: origin);
+    // Публикуем только затронутый снимок: очередь и входящие приходят своими
+    // событиями, а восстановление чата меняет список и объём данных.
+    if (kind == ActionUndoKind.chatDelete) {
+      _publishChats(projects: true);
+      changes?.publish(SharedResource.data);
+    } else if (kind == ActionUndoKind.settingChange) {
+      changes?.publish(SharedResource.settings);
+    }
   }
 
   Future<List<ChatMessage>> messages(String chatId) async {
@@ -1115,9 +1188,11 @@ final class _LocalInteractions implements InteractionsStore {
 }
 
 final class _LocalChatSession implements ChatSessionApi {
-  _LocalChatSession(this._session);
+  _LocalChatSession(this._session, this._chatId, this._undo);
 
   final dynamic _session;
+  final String _chatId;
+  final ActionUndoService? _undo;
 
   @override
   bool get isRunning => _session.isRunning;
@@ -1171,7 +1246,26 @@ final class _LocalChatSession implements ChatSessionApi {
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
-  }) => _session.takeQueued(itemId, expectedRevision: expectedRevision);
+    bool undoable = true,
+    ActionOrigin? origin,
+  }) async {
+    final position = _session.queue.toList().indexWhere(
+      (item) => item.id == itemId,
+    );
+    final item = await _session.takeQueued(
+      itemId,
+      expectedRevision: expectedRevision,
+    );
+    if (item != null && undoable) {
+      await _undo?.recordQueueRemove(
+        chatId: _chatId,
+        item: item,
+        position: position < 0 ? 0 : position,
+        origin: origin,
+      );
+    }
+    return item;
+  }
 
   @override
   Future<bool> editUserMessage(

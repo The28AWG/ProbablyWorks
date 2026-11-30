@@ -25,7 +25,9 @@ import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/api/state_events_api.dart';
+import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -97,7 +99,8 @@ class RemoteAgentApi
         AttentionApi,
         AttentionDigestApi,
         AttentionSnoozeApi,
-        AttentionPauseApi {
+        AttentionPauseApi,
+        UndoApi {
   RemoteAgentApi({
     required this.baseUri,
     required this.token,
@@ -521,6 +524,11 @@ class RemoteAgentApi
   /// поэтому клиент сохраняет прежнее поведение, пока поле не пришло.
   var _supportsSseReplay = false;
 
+  /// Признак — `supportsUndo` в рукопожатии или снимке присутствия. Старый
+  /// сервер не ведёт журнал, и экран не показывает «Отменить».
+  var _supportsUndo = false;
+  final _undoChanges = StreamController<List<ActionUndo>>.broadcast();
+
   /// Последний принятый номер SSE-события в текущем `instanceId`.
   ///
   /// Нужен как `Last-Event-ID` при переподключении. Сбрасывается при смене
@@ -691,8 +699,59 @@ class RemoteAgentApi
   Stream<AttentionSnapshot> get attentionChanges => _attentionChanges.stream;
 
   @override
-  Future<void> dismissAttention(String chatId) async {
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) async {
+    // Origin подписывает сервер своей сессией: клиент не выбирает устройство.
     await _send('DELETE', '/attention/$chatId');
+  }
+
+  @override
+  bool get supportsUndo => _supportsUndo;
+
+  @override
+  Future<List<ActionUndo>> pendingUndoActions() async {
+    final json = await _get('/actions');
+    final actions = _undoActionsFrom(json);
+    _applyUndoActions(actions);
+    _supportsUndo = true;
+    return actions;
+  }
+
+  @override
+  Stream<List<ActionUndo>> get undoChanges => _undoChanges.stream;
+
+  @override
+  Future<void> undoAction(String id, {ActionOrigin? origin}) async {
+    final json = await _send('POST', '/actions/$id/undo');
+    _applyUndoActions(_undoActionsFrom(json));
+    _supportsUndo = true;
+  }
+
+  static List<ActionUndo> _undoActionsFrom(Object? json) {
+    if (json is! Map) return const [];
+    return [
+      for (final item in json['actions'] as List? ?? const [])
+        if (item is Map) ActionUndo.fromJson(Map<String, dynamic>.from(item)),
+    ];
+  }
+
+  void _applyUndoActions(List<ActionUndo> actions) =>
+      _publishUndoActions(actions);
+
+  Future<void> _refreshUndoQuietly() async {
+    // Без сессии запрос всё равно потребует рукопожатия: не превращаем
+    // обновление журнала в лишнюю попытку подключения к недоверенному серверу.
+    if (_sessionId == null) return;
+    try {
+      final json = await _get('/actions');
+      _supportsUndo = true;
+      _applyUndoActions(_undoActionsFrom(json));
+    } on Object {
+      // Старый сервер или обрыв: следующее событие повторит попытку.
+    }
+  }
+
+  void _publishUndoActions(List<ActionUndo> actions) {
+    if (!_undoChanges.isClosed) _undoChanges.add(actions);
   }
 
   @override
@@ -996,6 +1055,7 @@ class RemoteAgentApi
       _supportsGuestHandoff = true;
     }
     if (json['supportsSseReplay'] == true) _supportsSseReplay = true;
+    if (json['supportsUndo'] == true) _supportsUndo = true;
     final revision = json['presenceRevision'];
     if (revision is num && revision.toInt() < _clientSessionsRevision) {
       return _clientSessions;
@@ -1882,6 +1942,7 @@ class RemoteAgentApi
       _supportsGuestHandoff = true;
     }
     if (json['supportsSseReplay'] == true) _supportsSseReplay = true;
+    if (json['supportsUndo'] == true) _supportsUndo = true;
     final revision = json['presenceRevision'];
     if (revision is num) {
       final value = revision.toInt();
@@ -2010,6 +2071,7 @@ class RemoteAgentApi
     await _guestHandoffChanges.close();
     await _attentionChanges.close();
     await _attentionDue.close();
+    await _undoChanges.close();
     await _pauseDigestDue.close();
     await _reconnects.close();
     await _resumes.close();
@@ -2296,8 +2358,12 @@ class RemoteAgentApi
   }
 
   @override
-  Future<List<String>> deleteChat(String chatId) async {
+  Future<List<String>> deleteChat(String chatId, {ActionOrigin? origin}) async {
+    // Подпись действия — сессия на сервере, а не поле клиента.
     final json = await _send('DELETE', '/chats/$chatId');
+    // Ответ мог прийти раньше события журнала: без отдельного чтения
+    // «Отменить» не появилось бы, если SSE в этот момент переподключался.
+    unawaited(_refreshUndoQuietly());
     _running.remove(chatId);
     _waiting.remove(chatId);
     final ids = json is Map
@@ -2806,13 +2872,41 @@ class RemoteAgentApi
   }
 
   @override
-  Future<void> writeSetting(String key, String? value) async {
+  Future<void> writeSetting(
+    String key,
+    String? value, {
+    ActionOrigin? origin,
+  }) async {
     await _send('PUT', '/settings/$key', body: {'value': value});
     _publishSettings({key: value});
   }
 
   @override
-  Future<void> saveStepsDisplay(StepsDisplay value) async {
+  Future<void> writeSettings(
+    Map<String, String?> values, {
+    ActionOrigin? origin,
+  }) async {
+    if (values.isEmpty) return;
+    try {
+      await _send('PUT', '/settings', body: {'values': values});
+    } on AgentApiException catch (error) {
+      // Старый демон не знает пакетную запись: сохраняем по одному ключу.
+      // Журнала undo у него всё равно нет, поэтому частичная отмена не
+      // появится.
+      if (error.status != 404 && error.status != 501) rethrow;
+      for (final entry in values.entries) {
+        await writeSetting(entry.key, entry.value);
+      }
+      return;
+    }
+    _publishSettings(values);
+  }
+
+  @override
+  Future<void> saveStepsDisplay(
+    StepsDisplay value, {
+    ActionOrigin? origin,
+  }) async {
     final json = {
       'group': value.group,
       'expandWhileActive': value.expandWhileActive,
@@ -2824,20 +2918,29 @@ class RemoteAgentApi
   }
 
   @override
-  Future<void> savePinnedModels(List<String> ids) async {
+  Future<void> savePinnedModels(
+    List<String> ids, {
+    ActionOrigin? origin,
+  }) async {
     await _send('PUT', '/settings/pinned', body: {'pinnedModels': ids});
     _publishSettings({'pinnedModels': ids});
     if (!_pinnedChanges.isClosed) _pinnedChanges.add(ids);
   }
 
   @override
-  Future<void> saveDenylist(List<String> patterns) async {
+  Future<void> saveDenylist(
+    List<String> patterns, {
+    ActionOrigin? origin,
+  }) async {
     await _send('PUT', '/settings/denylist', body: {'denylist': patterns});
     _publishSettings({'denylist': patterns});
   }
 
   @override
-  Future<void> saveSecurityProfile(SecurityProfile profile) async {
+  Future<void> saveSecurityProfile(
+    SecurityProfile profile, {
+    ActionOrigin? origin,
+  }) async {
     final encoded = profile.encode();
     await _send(
       'PUT',
@@ -2848,7 +2951,7 @@ class RemoteAgentApi
   }
 
   @override
-  Future<void> saveLimits(AppLimits limits) async {
+  Future<void> saveLimits(AppLimits limits, {ActionOrigin? origin}) async {
     final json = limits.toMap();
     await _send('PUT', '/settings/limits', body: {'limits': json});
     _publishSettings({'limits': json});
@@ -3500,6 +3603,7 @@ class RemoteAgentApi
       _supportsGuestHandoff = true;
     }
     if (map['supportsSseReplay'] == true) _supportsSseReplay = true;
+    if (map['supportsUndo'] == true) _supportsUndo = true;
     if (map['supportsRunControl'] == true) _supportsRunControl = true;
     final heartbeat = map['heartbeatIntervalMs'];
     if (heartbeat is num && heartbeat > 0) {
@@ -3574,6 +3678,8 @@ class RemoteAgentApi
     _supportsCompanionUpload = false;
     _supportsGuestHandoff = false;
     _supportsSseReplay = false;
+    _supportsUndo = false;
+    _publishUndoActions(const []);
     // Номера SSE относятся к прошлому запуску: после смены instanceId
     // `Last-Event-ID` с прежним числом означал бы чужое событие.
     _lastEventSeq = null;
@@ -3824,7 +3930,12 @@ class RemoteAgentApi
   /// поднимает статус, повторное рукопожатие меняет `instanceId`, новый поток
   /// продолжает прерванный). Уведомление откладывается на микрозадачу и
   /// схлопывается, иначе подписчики получили бы два одинаковых обновления.
-  void _notifyReconnect() => _scheduleReconcile(heavy: true);
+  void _notifyReconnect() {
+    // Журнал undo мог измениться, пока поток был оборван. Снимок дешевле
+    // потерянной кнопки «Отменить» после переподключения.
+    unawaited(_refreshUndoQuietly());
+    _scheduleReconcile(heavy: true);
+  }
 
   /// Мягкая сверка после подтверждённого продолжения журнала.
   ///
@@ -4298,6 +4409,9 @@ class RemoteAgentApi
         if (chatId.isNotEmpty && !_attentionDue.isClosed) {
           _attentionDue.add(chatId);
         }
+      case 'undoChanged':
+        _supportsUndo = true;
+        _applyUndoActions(_undoActionsFrom(json));
       case 'turnStarted':
         final chatId = _string(json, 'chatId');
         _running.add(chatId);
@@ -6355,6 +6469,8 @@ final class _RemoteChatSession implements ChatSessionApi {
   Future<QueuedPrompt?> takeQueued(
     String itemId, {
     required int expectedRevision,
+    bool undoable = true,
+    ActionOrigin? origin,
   }) async {
     var revision = expectedRevision;
     // Как и promote: одна повторная попытка по тому же id после конфликта.
@@ -6364,12 +6480,16 @@ final class _RemoteChatSession implements ChatSessionApi {
       if (items == null || index < 0) return null;
       final item = items[index];
       try {
+        // Правка возвращает текст в поле ввода: сервер не должен записывать
+        // её в журнал undo как удаление.
+        final undoParam = undoable ? '' : '&undoable=false';
         await _api.sendJson(
           'DELETE',
           '/chats/$_chatId/queue/${Uri.encodeComponent(itemId)}'
-              '?expectedRevision=$revision',
+              '?expectedRevision=$revision$undoParam',
         );
         await _api._trySyncSession(_chatId);
+        if (undoable) unawaited(_api._refreshUndoQuietly());
         return item;
       } on AgentApiException catch (error) {
         if (error.code != 'queue_conflict') rethrow;

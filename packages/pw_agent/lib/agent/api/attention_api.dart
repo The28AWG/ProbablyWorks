@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 
 /// Входящие: сводка решений и проблем по всем чатам.
@@ -18,5 +19,8 @@ abstract interface class AttentionApi {
   ///
   /// Карточки и непрочитанное так не снимаются: решение по ним принимается
   /// явно, а чтение двигает курсор отдельным действием.
-  Future<void> dismissAttention(String chatId);
+  ///
+  /// Скрытие обратимо в коротком окне undo: сервер сохраняет прежнюю причину
+  /// и время, а не придумывает новую.
+  Future<void> dismissAttention(String chatId, {ActionOrigin? origin});
 }
