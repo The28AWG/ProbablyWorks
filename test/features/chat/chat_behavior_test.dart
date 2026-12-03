@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
+import 'package:probably_works/features/chat/presentation/bloc/chat_stream.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_attention_dock.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_composer.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_message_tile.dart';
@@ -43,6 +44,23 @@ class _TestApp extends StatelessWidget {
           : BlocProvider<ChatBloc>.value(value: bloc!, child: child),
     ),
   );
+}
+
+/// Счётчик сборок для проверки переиспользования ленты при смене ширины.
+class _BuildCounter {
+  int builds = 0;
+}
+
+class _CountingEditor extends StatelessWidget {
+  const _CountingEditor({required this.counter});
+
+  final _BuildCounter counter;
+
+  @override
+  Widget build(BuildContext context) {
+    counter.builds++;
+    return const SizedBox.shrink();
+  }
 }
 
 Finder _sendButtonFinder(AppLocalizations l10n) => find.ancestor(
@@ -1765,6 +1783,46 @@ void main() {
     expect(question! - window.top, closeTo(AppSpacing.md, 0.5));
   });
 
+  testWidgets('width change does not rebuild timeline rows', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final counter = _BuildCounter();
+    final editor = _CountingEditor(counter: counter);
+    await tester.pumpWidget(
+      _TestApp(
+        ChatTimeline(
+          state: _state(count: 3),
+          editingMessageId: 'm1',
+          messageEditor: editor,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final before = counter.builds;
+
+    await tester.binding.setSurfaceSize(const Size(900, 600));
+    await tester.pumpAndSettle();
+
+    expect(counter.builds, before);
+  });
+
+  testWidgets('streamed text comes from ChatStreamState', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final base = _state(count: 3);
+    final stream = ValueNotifier(ChatStreamState.empty);
+    addTearDown(stream.dispose);
+    await tester.pumpWidget(
+      _TestApp(ChatTimeline(state: base, stream: stream)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Live answer'), findsNothing);
+
+    stream.value = const ChatStreamState(text: 'Live answer');
+    await tester.pumpAndSettle();
+    expect(find.text('Live answer'), findsOneWidget);
+  });
+
   testWidgets('streamed answer keeps its end at the bottom of the window', (
     tester,
   ) async {
@@ -1772,16 +1830,14 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     // Длинный чат: короткий не может прокрутиться до конца отступа, и его ответ стоит сверху.
     final base = _state(count: 20);
-    await tester.pumpWidget(_TestApp(ChatTimeline(state: base)));
+    final stream = ValueNotifier(ChatStreamState.empty);
+    addTearDown(stream.dispose);
+    await tester.pumpWidget(
+      _TestApp(ChatTimeline(state: base, stream: stream)),
+    );
     await tester.pumpAndSettle();
     for (var i = 1; i <= 5; i++) {
-      await tester.pumpWidget(
-        _TestApp(
-          ChatTimeline(
-            state: base.copyWith(streamText: 'Line $i\n\n' * (i * 3)),
-          ),
-        ),
-      );
+      stream.value = ChatStreamState(text: 'Line $i\n\n' * (i * 3));
       await tester.pumpAndSettle();
       expect(_fromEnd(_position(tester)), closeTo(_followOffset, 1));
     }

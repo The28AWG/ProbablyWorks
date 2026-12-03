@@ -73,9 +73,6 @@ class ChatState extends Equatable {
     this.defaultModelId,
     this.defaultReasoning = ReasoningPreference.auto,
     this.limits = AppLimits.defaults,
-    this.streamText = '',
-    this.streamReasoning = '',
-    this.live = const {},
     this.isRunning = false,
     this.stepLimitReached = false,
     this.budgetReached = false,
@@ -323,14 +320,6 @@ class ChatState extends Equatable {
   bool get modelHasProblem =>
       modelUnavailable || modelProviderUnavailable || modelProviderDisabled;
 
-  /// Текст шага, который ещё не записан в БД (живой стрим).
-  final String streamText;
-
-  /// Рассуждения модели, которые ещё не записаны в БД (живой стрим).
-  final String streamReasoning;
-
-  /// Живой вывод команд по runId (только пока команда выполняется).
-  final Map<String, String> live;
   final bool isRunning;
   final bool stepLimitReached;
 
@@ -446,9 +435,6 @@ class ChatState extends Equatable {
     String? defaultModelId,
     ReasoningPreference? defaultReasoning,
     AppLimits? limits,
-    String? streamText,
-    String? streamReasoning,
-    Map<String, String>? live,
     bool? isRunning,
     bool? stepLimitReached,
     bool? budgetReached,
@@ -517,9 +503,6 @@ class ChatState extends Equatable {
     defaultModelId: defaultModelId ?? this.defaultModelId,
     defaultReasoning: defaultReasoning ?? this.defaultReasoning,
     limits: limits ?? this.limits,
-    streamText: streamText ?? this.streamText,
-    streamReasoning: streamReasoning ?? this.streamReasoning,
-    live: live ?? this.live,
     isRunning: isRunning ?? this.isRunning,
     stepLimitReached: stepLimitReached ?? this.stepLimitReached,
     budgetReached: budgetReached ?? this.budgetReached,
@@ -605,9 +588,6 @@ class ChatState extends Equatable {
     defaultModelId,
     defaultReasoning,
     limits,
-    streamText,
-    streamReasoning,
-    live,
     isRunning,
     stepLimitReached,
     budgetReached,

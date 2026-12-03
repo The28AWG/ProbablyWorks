@@ -6,7 +6,6 @@ import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.
 import 'package:probably_works/features/chats/presentation/fork_tasks_prompt.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/client_presence.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
-import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/core/domain/host.dart';
@@ -45,89 +44,85 @@ class ChatListPanel extends StatelessWidget {
     final l10n = AppLocalizations.of(context);
     final scheme = Theme.of(context).colorScheme;
     final headerBackground = background ?? scheme.surface;
-    return BackendStatusBuilder(
-      builder: (context, status) {
-        if (status == AgentStatus.offline) {
-          return const BackendOfflineView(compact: true);
-        }
-        return BlocBuilder<ChatListCubit, ChatListState>(
-          buildWhen: (previous, current) =>
-              previous.chats != current.chats ||
-              previous.hosts != current.hosts ||
-              previous.sessions != current.sessions ||
-              previous.attention != current.attention ||
-              previous.snoozeSupported != current.snoozeSupported ||
-              previous.runningIds != current.runningIds ||
-              previous.waitingIds != current.waitingIds,
-          builder: (context, state) {
-            if (state.chats.isEmpty) {
-              return AppEmptyState(
-                icon: Icons.forum_outlined,
-                title: l10n.chatsEmpty,
-              );
-            }
-            final now = DateTime.now();
-            final hosts = {for (final host in state.hosts) host.id: host};
-            final groups = {
-              for (final bucket in DayBucket.values) bucket: <Chat>[],
-            };
-            for (final chat in state.chats) {
-              groups[dayBucket(chat.updatedAt, now: now)]!.add(chat);
-            }
-            return CustomScrollView(
-              slivers: [
-                for (final bucket in DayBucket.values)
-                  if (groups[bucket]!.isNotEmpty)
-                    SliverMainAxisGroup(
-                      slivers: [
-                        SliverPersistentHeader(
-                          pinned: true,
-                          delegate: _GroupHeaderDelegate(
-                            title: switch (bucket) {
-                              DayBucket.today => l10n.chatsGroupToday,
-                              DayBucket.yesterday => l10n.chatsGroupYesterday,
-                              DayBucket.earlier => l10n.chatsGroupEarlier,
-                            },
-                            background: headerBackground,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                        SliverList.builder(
-                          itemCount: groups[bucket]!.length,
-                          itemBuilder: (context, index) {
-                            final chat = groups[bucket]![index];
-                            return _ChatTile(
-                              chat: chat,
-                              host: hosts[chat.hostId],
-                              viewers: state.viewersOf(chat.id),
-                              selected: chat.id == selectedId,
-                              running: state.runningIds.contains(chat.id),
-                              waiting: state.waitingIds.contains(chat.id),
-                              snoozedUntil: state.attention
-                                  .snoozeOf(chat.id)
-                                  ?.until,
-                              onTap: () => onOpen(chat.id),
-                              onMenu: (position) => _showChatMenu(
-                                context,
-                                chat,
-                                position,
-                                onOpen: onOpen,
-                                onDeleted: onDeleted,
-                                snoozed:
-                                    state.attention.snoozeOf(chat.id) != null,
-                                snoozeSupported: state.snoozeSupported,
-                              ),
-                            );
-                          },
-                        ),
-                      ],
-                    ),
-                SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
-              ],
+    return OfflineGate(
+      compact: true,
+      child: BlocBuilder<ChatListCubit, ChatListState>(
+        buildWhen: (previous, current) =>
+            previous.chats != current.chats ||
+            previous.hosts != current.hosts ||
+            previous.sessions != current.sessions ||
+            previous.attention != current.attention ||
+            previous.snoozeSupported != current.snoozeSupported ||
+            previous.runningIds != current.runningIds ||
+            previous.waitingIds != current.waitingIds,
+        builder: (context, state) {
+          if (state.chats.isEmpty) {
+            return AppEmptyState(
+              icon: Icons.forum_outlined,
+              title: l10n.chatsEmpty,
             );
-          },
-        );
-      },
+          }
+          final now = DateTime.now();
+          final hosts = {for (final host in state.hosts) host.id: host};
+          final groups = {
+            for (final bucket in DayBucket.values) bucket: <Chat>[],
+          };
+          for (final chat in state.chats) {
+            groups[dayBucket(chat.updatedAt, now: now)]!.add(chat);
+          }
+          return CustomScrollView(
+            slivers: [
+              for (final bucket in DayBucket.values)
+                if (groups[bucket]!.isNotEmpty)
+                  SliverMainAxisGroup(
+                    slivers: [
+                      SliverPersistentHeader(
+                        pinned: true,
+                        delegate: _GroupHeaderDelegate(
+                          title: switch (bucket) {
+                            DayBucket.today => l10n.chatsGroupToday,
+                            DayBucket.yesterday => l10n.chatsGroupYesterday,
+                            DayBucket.earlier => l10n.chatsGroupEarlier,
+                          },
+                          background: headerBackground,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      SliverList.builder(
+                        itemCount: groups[bucket]!.length,
+                        itemBuilder: (context, index) {
+                          final chat = groups[bucket]![index];
+                          return _ChatTile(
+                            chat: chat,
+                            host: hosts[chat.hostId],
+                            viewers: state.viewersOf(chat.id),
+                            selected: chat.id == selectedId,
+                            running: state.runningIds.contains(chat.id),
+                            waiting: state.waitingIds.contains(chat.id),
+                            snoozedUntil: state.attention
+                                .snoozeOf(chat.id)
+                                ?.until,
+                            onTap: () => onOpen(chat.id),
+                            onMenu: (position) => _showChatMenu(
+                              context,
+                              chat,
+                              position,
+                              onOpen: onOpen,
+                              onDeleted: onDeleted,
+                              snoozed:
+                                  state.attention.snoozeOf(chat.id) != null,
+                              snoozeSupported: state.snoozeSupported,
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+              SliverToBoxAdapter(child: SizedBox(height: AppSpacing.lg)),
+            ],
+          );
+        },
+      ),
     );
   }
 }

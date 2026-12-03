@@ -14,7 +14,6 @@ import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
-import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/core/domain/host.dart';
 
@@ -42,8 +41,35 @@ class AgentPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
     final profile = ProfileScope.maybeOf(context)?.profile;
+    // В приложении кубит создаётся здесь и живёт вместе с экраном. В тестах
+    // его могут передать сверху готовым: тогда второй экземпляр не нужен.
+    final hasProvider =
+        context
+            .findAncestorWidgetOfExactType<
+              BlocProvider<AgentOverviewCubit>
+            >() !=
+        null;
+    if (hasProvider) return _AgentView(profile: profile);
+    final scope = ProfileScope.maybeOf(context);
+    if (scope == null) return _AgentView(profile: profile);
+    return BlocProvider(
+      create: (_) => AgentOverviewCubit(scope.agentApi, scope.chatApi),
+      child: _AgentView(profile: profile),
+    );
+  }
+}
+
+/// Содержимое пульта. Отдельный виджет, чтобы кубит создавался над ним и
+/// закрывался вместе с экраном.
+class _AgentView extends StatelessWidget {
+  const _AgentView({required this.profile});
+
+  final AgentProfile? profile;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return AppScaffold(
       appBar: AppBar(
         leading: context.workspaceLayout == .compact
@@ -55,11 +81,12 @@ class AgentPage extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          if (profile != null && !profile.isLocal)
+          if (profile != null && !profile!.isLocal)
             IconButton(
               tooltip: l10n.monitorOpen,
               icon: const Icon(Icons.monitor_outlined),
-              onPressed: () => unawaited(_openMonitor(context, profile)),
+              onPressed: () =>
+                  unawaited(AgentPage._openMonitor(context, profile!)),
             ),
           BlocBuilder<AgentOverviewCubit, AgentOverviewState>(
             buildWhen: (previous, current) =>
@@ -76,15 +103,10 @@ class AgentPage extends StatelessWidget {
         ],
       ),
       maxWidth: AppLayout.tableMaxWidth,
-      body: BackendStatusBuilder(
-        builder: (context, status) {
-          if (status == AgentStatus.offline) {
-            return const BackendOfflineView();
-          }
-          return BlocBuilder<AgentOverviewCubit, AgentOverviewState>(
-            builder: (context, state) => _AgentBody(state: state),
-          );
-        },
+      body: OfflineGate(
+        child: BlocBuilder<AgentOverviewCubit, AgentOverviewState>(
+          builder: (context, state) => _AgentBody(state: state),
+        ),
       ),
     );
   }

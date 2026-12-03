@@ -8,7 +8,10 @@
 import 'package:probably_works/app/ui/ui.dart';
 ```
 
-Правила оформления (токены, раскладка, состояния) описаны в [RULEBOOK.md](RULEBOOK.md).
+Правила оформления (токены, раскладка, состояния) описаны в [RULEBOOK.md](RULEBOOK.md),
+дерево экранов и повторяющихся узлов — в [WIDGET_TREE.md](WIDGET_TREE.md), а логические
+состояния и переходы в виджеты — в [LOGICAL_TREE.md](LOGICAL_TREE.md). Сложные зависимости
+и оптимизация границ перерисовки разобраны в [DEPENDENCY_ANALYSIS.md](DEPENDENCY_ANALYSIS.md).
 
 ## 1. Когда брать собственный виджет
 

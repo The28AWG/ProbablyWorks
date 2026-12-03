@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/ui/run_terminal_binding.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
+import 'package:probably_works/features/chat/presentation/bloc/chat_stream.dart';
 import 'package:probably_works/features/chat/presentation/widgets/anchored_sliver_list.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_column.dart';
+import 'package:probably_works/features/chat/presentation/widgets/chat_density.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_message_tile.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_step_ledger.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_viewport.dart';
@@ -29,6 +32,7 @@ import 'package:pw_agent/core/domain/host.dart';
 class ChatTimeline extends StatefulWidget {
   const ChatTimeline({
     required this.state,
+    this.stream,
     this.jumpToMessageId,
     this.unreadMessageId,
     this.onReadUpTo,
@@ -45,6 +49,10 @@ class ChatTimeline extends StatefulWidget {
   });
 
   final ChatState state;
+
+  /// Текст ответа, рассуждение и живой вывод. Меняется отдельно от
+  /// [ChatState], чтобы токен не перестраивал весь экран.
+  final ValueListenable<ChatStreamState>? stream;
 
   /// Сообщение, к которому нужно прокрутить ленту после открытия.
   ///
@@ -206,6 +214,18 @@ class _ChatTimelineState extends State<ChatTimeline>
   final _seenIds = <String>{};
   var _built = false;
 
+  /// Готовая лента на прошлом кадре. Ширина окна меняется при сворачивании
+  /// панели и перетаскивании, но высота и состояние те же: строки можно не
+  /// пересобирать, пока не изменилась плотность или данные.
+  ChatState? _cachedState;
+  double? _cachedHeight;
+  ChatDensity? _cachedDensity;
+  bool? _cachedFollow;
+  bool? _cachedNewArrivals;
+  String? _cachedHighlightId;
+  String? _cachedSentId;
+  Widget? _cachedTimeline;
+
   @override
   void initState() {
     super.initState();
@@ -234,6 +254,7 @@ class _ChatTimelineState extends State<ChatTimeline>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _cachedTimeline = null;
     final enabled = TickerMode.valuesOf(context).enabled;
     final scope = VisibleChatScope.maybeOf(context);
     _reportAtEnd = scope?.onAtEndChanged;
@@ -282,6 +303,7 @@ class _ChatTimelineState extends State<ChatTimeline>
   @override
   void didUpdateWidget(covariant ChatTimeline oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _cachedTimeline = null;
     final messages = widget.state.messages;
     if (widget.state.chatId != oldWidget.state.chatId ||
         widget.state.chatId != _chatId) {
@@ -801,28 +823,30 @@ class _ChatTimelineState extends State<ChatTimeline>
   bool _isFresh(String id) => _built && !_seenIds.contains(id);
 
   @override
-  Widget build(BuildContext context) {
-    final state = widget.state;
-    final visible = [
-      for (final m in state.messages)
-        if (m.role != MessageRole.tool) m,
-    ];
-    // Пустой чат показывает ChatBody (приветствие и композер), здесь лента пуста.
-    final empty = visible.isEmpty && !state.isRunning;
-    return AnimatedSwitcher(
-      duration: AppDurations.normal,
-      child: empty
-          ? const SizedBox.shrink(key: ValueKey('empty'))
-          : LayoutBuilder(
-              key: const ValueKey('timeline'),
-              builder: (context, constraints) =>
-                  _buildTimeline(visible, constraints.maxHeight),
-            ),
-    );
-  }
+  Widget build(BuildContext context) => _ChatTimelineBody(
+    state: widget.state,
+    stream: widget.stream,
+    buildTimeline: _buildTimeline,
+  );
 
-  Widget _buildTimeline(List<ChatMessage> visible, double viewportHeight) {
+  Widget _buildTimeline(
+    List<ChatMessage> visible,
+    double viewportHeight,
+    ValueListenable<ChatStreamState>? stream,
+  ) {
     final state = widget.state;
+    final density = ChatDensityScope.of(context);
+    final cached = _cachedTimeline;
+    if (cached != null &&
+        identical(state, _cachedState) &&
+        viewportHeight == _cachedHeight &&
+        density == _cachedDensity &&
+        _follow == _cachedFollow &&
+        _newArrivals == _cachedNewArrivals &&
+        _highlightId == _cachedHighlightId &&
+        _sentId == _cachedSentId) {
+      return cached;
+    }
     final chat = state.chat;
     final runsByMessage = <String, List<ToolRun>>{};
     for (final run in state.runs) {
@@ -867,9 +891,9 @@ class _ChatTimelineState extends State<ChatTimeline>
           fresh: _isFresh(id),
           child: ChatColumn.item(
             context,
-            ChatStepLedger(
+            _LiveLedger(
+              stream: stream,
               steps: value,
-              live: state.live,
               terminalFor: widget.terminalFor,
               expandThoughts: display.thoughts == ThoughtsVisibility.expanded,
               expandTools: display.tools == ToolsVisibility.expanded,
@@ -1014,31 +1038,17 @@ class _ChatTimelineState extends State<ChatTimeline>
         }
       }
     }
-    // Рассуждение, которое ещё стримится, новее всех записанных шагов и всегда видно.
-    if (state.streamReasoning.isNotEmpty) {
-      step(
-        ThoughtStep(
-          id: 'thought:live',
-          text: state.streamReasoning,
-          live: state.streamText.isEmpty,
-        ),
-        'thought#${thoughts++}',
-      );
-    }
+    // Рассуждение и текст, которые ещё стримятся, живут в отдельном виджете:
+    // он слушает поток и не перестраивает историю.
     flush();
 
-    final streaming = state.streamText.isNotEmpty;
-    if (streaming) _liveIds.add('stream');
-    final stream = streaming
-        ? _KeyedTimelineItem(
-            id: 'stream',
-            fresh: _isFresh('stream'),
-            child: ChatColumn.item(
-              context,
-              AppMarkdown(data: state.streamText),
-            ),
-          )
-        : null;
+    final liveTail = _LiveTail(
+      stream: stream,
+      display: display,
+      terminalFor: widget.terminalFor,
+      workspace: _projectWorkspace(state),
+      windows: _hostWindows(state),
+    );
 
     // Ключи нужны только строкам текущей ленты: якорь считается по ним на
     // каждом событии прокрутки, и удалённые сообщения не должны копить мусор.
@@ -1060,12 +1070,12 @@ class _ChatTimelineState extends State<ChatTimeline>
           key: const ValueKey('tail'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
-          children: [?stream, gapBox],
+          children: [liveTail, gapBox],
         ),
       ];
     } else {
       final userId = visible[lastUser].id;
-      final turn = [...rows.sublist(turnStart), ?stream, gapBox];
+      final turn = [...rows.sublist(turnStart), liveTail, gapBox];
       children = [
         ...rows.sublist(0, turnStart),
         // Высота выезжает от нуля, когда пользователь только отправил сообщение.
@@ -1087,7 +1097,7 @@ class _ChatTimelineState extends State<ChatTimeline>
       ];
     }
 
-    return ChatViewport(
+    final timeline = ChatViewport(
       height: viewportHeight,
       child: Stack(
         children: [
@@ -1127,6 +1137,15 @@ class _ChatTimelineState extends State<ChatTimeline>
         ],
       ),
     );
+    _cachedState = state;
+    _cachedHeight = viewportHeight;
+    _cachedDensity = density;
+    _cachedFollow = _follow;
+    _cachedNewArrivals = _newArrivals;
+    _cachedHighlightId = _highlightId;
+    _cachedSentId = _sentId;
+    _cachedTimeline = timeline;
+    return timeline;
   }
 
   /// Id ответов, под которыми стоит «Копировать»: закрывающее сообщение каждого законченного хода.
@@ -1209,6 +1228,198 @@ class _ChatTimelineState extends State<ChatTimeline>
     if (until <= 0) return -1;
     final index = visible.indexWhere((m) => m.seq > until);
     return index > 0 ? index : -1;
+  }
+}
+
+/// Журнал шагов, который обновляет только живой вывод. Текст ответа не
+/// перестраивает сами шаги: он приходит в отдельном `_LiveTail`.
+class _LiveLedger extends StatelessWidget {
+  const _LiveLedger({
+    required this.stream,
+    required this.steps,
+    required this.terminalFor,
+    required this.expandThoughts,
+    required this.expandTools,
+    required this.expandWhileActive,
+    required this.workspace,
+    required this.windows,
+  });
+
+  final ValueListenable<ChatStreamState>? stream;
+  final List<LedgerStep> steps;
+  final RunTerminalBinding? Function(String runId)? terminalFor;
+  final bool expandThoughts;
+  final bool expandTools;
+  final bool expandWhileActive;
+  final String? workspace;
+  final bool windows;
+
+  @override
+  Widget build(BuildContext context) {
+    final stream = this.stream;
+    if (stream == null) {
+      return _LedgerBody(
+        steps: steps,
+        live: const {},
+        terminalFor: terminalFor,
+        expandThoughts: expandThoughts,
+        expandTools: expandTools,
+        expandWhileActive: expandWhileActive,
+        workspace: workspace,
+        windows: windows,
+      );
+    }
+    return ValueListenableBuilder<ChatStreamState>(
+      valueListenable: stream,
+      builder: (context, value, _) => _LedgerBody(
+        steps: steps,
+        live: value.live,
+        terminalFor: terminalFor,
+        expandThoughts: expandThoughts,
+        expandTools: expandTools,
+        expandWhileActive: expandWhileActive,
+        workspace: workspace,
+        windows: windows,
+      ),
+    );
+  }
+}
+
+/// Один журнал шагов с подставленным живым выводом.
+class _LedgerBody extends StatelessWidget {
+  const _LedgerBody({
+    required this.steps,
+    required this.live,
+    required this.terminalFor,
+    required this.expandThoughts,
+    required this.expandTools,
+    required this.expandWhileActive,
+    required this.workspace,
+    required this.windows,
+  });
+
+  final List<LedgerStep> steps;
+  final Map<String, String> live;
+  final RunTerminalBinding? Function(String runId)? terminalFor;
+  final bool expandThoughts;
+  final bool expandTools;
+  final bool expandWhileActive;
+  final String? workspace;
+  final bool windows;
+
+  @override
+  Widget build(BuildContext context) => ChatStepLedger(
+    steps: steps,
+    live: live,
+    terminalFor: terminalFor,
+    expandThoughts: expandThoughts,
+    expandTools: expandTools,
+    expandWhileActive: expandWhileActive,
+    workspace: workspace,
+    windows: windows,
+  );
+}
+
+/// Хвост ленты: рассуждение и текст, которые ещё не стали сообщением.
+///
+/// Слушает `ChatStreamState` только здесь, поэтому токен не перестраивает
+/// сообщения, шаги и остальные строки истории.
+class _LiveTail extends StatelessWidget {
+  const _LiveTail({
+    required this.stream,
+    required this.display,
+    required this.terminalFor,
+    required this.workspace,
+    required this.windows,
+  });
+
+  final ValueListenable<ChatStreamState>? stream;
+  final StepsDisplay display;
+  final RunTerminalBinding? Function(String runId)? terminalFor;
+  final String? workspace;
+  final bool windows;
+
+  @override
+  Widget build(BuildContext context) {
+    final stream = this.stream;
+    if (stream == null) return const SizedBox.shrink();
+    return ValueListenableBuilder<ChatStreamState>(
+      valueListenable: stream,
+      builder: (context, value, _) {
+        if (value.reasoning.isEmpty && value.text.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (value.reasoning.isNotEmpty)
+              ChatColumn.item(
+                context,
+                ChatStepLedger(
+                  steps: [
+                    ThoughtStep(
+                      id: 'thought:live',
+                      text: value.reasoning,
+                      live: value.text.isEmpty,
+                    ),
+                  ],
+                  live: value.live,
+                  terminalFor: terminalFor,
+                  expandThoughts:
+                      display.thoughts == ThoughtsVisibility.expanded,
+                  expandTools: display.tools == ToolsVisibility.expanded,
+                  expandWhileActive: display.expandWhileActive,
+                  workspace: workspace,
+                  windows: windows,
+                ),
+              ),
+            if (value.text.isNotEmpty)
+              ChatColumn.item(context, AppMarkdown(data: value.text)),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Тело ленты, отделённое от состояния прокрутки: перестраивается только при
+/// новом сообщении, шаге или изменении стрима, но не при каждом изменении
+/// `ChatTimeline`.
+class _ChatTimelineBody extends StatelessWidget {
+  const _ChatTimelineBody({
+    required this.state,
+    required this.stream,
+    required this.buildTimeline,
+  });
+
+  final ChatState state;
+  final ValueListenable<ChatStreamState>? stream;
+  final Widget Function(
+    List<ChatMessage> visible,
+    double viewportHeight,
+    ValueListenable<ChatStreamState>? stream,
+  )
+  buildTimeline;
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = [
+      for (final message in state.messages)
+        if (message.role != MessageRole.tool) message,
+    ];
+    // Пустой чат показывает ChatBody (приветствие и композер), здесь лента пуста.
+    final empty = visible.isEmpty && !state.isRunning;
+    return AnimatedSwitcher(
+      duration: AppDurations.normal,
+      child: empty
+          ? const SizedBox.shrink(key: ValueKey('empty'))
+          : LayoutBuilder(
+              key: const ValueKey('timeline'),
+              builder: (context, constraints) =>
+                  buildTimeline(visible, constraints.maxHeight, stream),
+            ),
+    );
   }
 }
 

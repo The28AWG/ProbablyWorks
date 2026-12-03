@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/core/outbox/pending_action.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
+import 'package:probably_works/features/chat/presentation/bloc/chat_stream.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_column.dart';
 import 'package:probably_works/features/models/presentation/model_runtime_labels.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_runtime_builder.dart';
@@ -28,9 +30,18 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 /// карточки в свёрнутом виде только увеличивают счётчик. Владельцу сворачивать
 /// нечего — он и так должен видеть ожидающие решения.
 class ChatAttentionDock extends StatefulWidget {
-  const ChatAttentionDock({required this.state, this.runtime, super.key});
+  const ChatAttentionDock({
+    required this.state,
+    this.stream,
+    this.runtime,
+    super.key,
+  });
 
   final ChatState state;
+
+  /// Текст ответа, рассуждение и живой вывод. Нужен только для баннера
+  /// загрузки модели: пока текст не пошёл, док может показать прогресс.
+  final ValueListenable<ChatStreamState>? stream;
 
   /// Источник runtime моделей. Null — док не следит за загрузкой (например,
   /// в изолированном тесте).
@@ -60,16 +71,18 @@ class _ChatAttentionDockState extends State<ChatAttentionDock> {
     final collapsed = readOnly && _collapsed;
     final source = widget.runtime;
     if (source == null) {
-      return _DockBody(
+      return _DockStreamBody(
         state: widget.state,
+        stream: widget.stream,
         collapsed: collapsed,
         onToggle: readOnly ? _toggle : null,
       );
     }
     return ModelRuntimeBuilder(
       source: source,
-      builder: (context, runtime) => _DockBody(
+      builder: (context, runtime) => _DockStreamBody(
         state: widget.state,
+        stream: widget.stream,
         runtime: runtime,
         collapsed: collapsed,
         onToggle: readOnly ? _toggle : null,
@@ -80,17 +93,63 @@ class _ChatAttentionDockState extends State<ChatAttentionDock> {
   void _toggle() => setState(() => _collapsed = !_collapsed);
 }
 
+/// Док, который перестраивается ещё и на текст ответа: пока текст пуст,
+/// можно показать прогресс загрузки модели.
+class _DockStreamBody extends StatelessWidget {
+  const _DockStreamBody({
+    required this.state,
+    required this.stream,
+    required this.collapsed,
+    this.runtime,
+    this.onToggle,
+  });
+
+  final ChatState state;
+  final ValueListenable<ChatStreamState>? stream;
+  final ModelRuntimeState? runtime;
+  final bool collapsed;
+  final VoidCallback? onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final stream = this.stream;
+    if (stream == null) {
+      return _DockBody(
+        state: state,
+        runtime: runtime,
+        collapsed: collapsed,
+        streamTextEmpty: true,
+        onToggle: onToggle,
+      );
+    }
+    return ValueListenableBuilder<ChatStreamState>(
+      valueListenable: stream,
+      builder: (context, value, _) => _DockBody(
+        state: state,
+        runtime: runtime,
+        collapsed: collapsed,
+        streamTextEmpty: value.text.isEmpty,
+        onToggle: onToggle,
+      ),
+    );
+  }
+}
+
 /// Содержимое дока. Вынесено в отдельный виджет, чтобы runtime можно было
 /// подписать точечно и не перестраивать ленту чата.
 class _DockBody extends StatelessWidget {
   const _DockBody({
     required this.state,
+    required this.streamTextEmpty,
     this.runtime,
     this.collapsed = false,
     this.onToggle,
   });
 
   final ChatState state;
+
+  /// Текст ответа ещё пуст: можно показать прогресс загрузки модели.
+  final bool streamTextEmpty;
   final ModelRuntimeState? runtime;
 
   /// Карточки свёрнуты в бейджи: список карточек не строится.
@@ -122,7 +181,7 @@ class _DockBody extends StatelessWidget {
     ];
     final showLoad =
         state.isRunning &&
-        state.streamText.isEmpty &&
+        streamTextEmpty &&
         model?.phase == ModelRuntimePhase.loading &&
         (model?.startedAt == null ||
             DateTime.now().toUtc().difference(model!.startedAt!) >

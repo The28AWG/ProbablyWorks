@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_bloc.dart';
+import 'package:probably_works/features/chat/presentation/bloc/chat_stream.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_timeline.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -55,9 +57,10 @@ ToolRun _run() => ToolRun(
 );
 
 class _TestApp extends StatelessWidget {
-  const _TestApp(this.state);
+  const _TestApp(this.state, {this.stream});
 
   final ChatState state;
+  final ValueListenable<ChatStreamState>? stream;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -66,7 +69,10 @@ class _TestApp extends StatelessWidget {
     localizationsDelegates: appLocalizationsDelegates,
     supportedLocales: AppLocalizations.supportedLocales,
     home: Scaffold(
-      body: SizedBox(height: 500, child: ChatTimeline(state: state)),
+      body: SizedBox(
+        height: 500,
+        child: ChatTimeline(state: state, stream: stream),
+      ),
     ),
   );
 }
@@ -207,7 +213,6 @@ void main() {
   /// Один ответ: вопрос, мысль с текстом и команды. Настройки задаются по тесту.
   ChatState response({
     required StepsDisplay display,
-    String? streamReasoning,
     List<ToolRun>? runs,
     String reasoning = 'Старая мысль',
   }) => ChatState(
@@ -249,7 +254,6 @@ void main() {
       ),
     ],
     runs: runs ?? [_run()],
-    streamReasoning: streamReasoning ?? '',
     stepsDisplay: display,
   );
 
@@ -269,12 +273,16 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 500));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      final stream = ValueNotifier(
+        const ChatStreamState(reasoning: 'Новая мысль'),
+      );
+      addTearDown(stream.dispose);
       await tester.pumpWidget(
         _TestApp(
           response(
             display: const StepsDisplay(thoughts: ThoughtsVisibility.current),
-            streamReasoning: 'Новая мысль',
           ),
+          stream: stream,
         ),
       );
       await tester.pumpAndSettle();

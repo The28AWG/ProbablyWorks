@@ -329,11 +329,14 @@ class _SettingsViewState extends State<_SettingsView> {
                 if (mounted) _syncGroupRoute(selectedGroup);
               });
             }
-            final groups = <_Group, List<Widget>>{
-              _Group.account: _accountSections(state, cubit, l10n, source),
-              _Group.agents: const [AgentProfilesSection()],
-              _Group.models: _modelSections(settingsApi, source),
-              _Group.interface: _interfaceSections(
+            // Секции строим только для нужной группы: на широком экране
+            // открыта одна, а не все сразу. В компактной раскладке группы
+            // идут подряд, но каждая собирается в момент показа.
+            List<Widget> sectionsFor(_Group group) => switch (group) {
+              _Group.account => _accountSections(state, cubit, l10n, source),
+              _Group.agents => const [AgentProfilesSection()],
+              _Group.models => _modelSections(settingsApi, source),
+              _Group.interface => _interfaceSections(
                 state,
                 cubit,
                 l10n,
@@ -345,16 +348,16 @@ class _SettingsViewState extends State<_SettingsView> {
                 pauseApi,
                 offline: offline,
               ),
-              _Group.safety: _safetySections(
+              _Group.safety => _safetySections(
                 state,
                 cubit,
                 l10n,
                 securityAuditApi,
               ),
-              _Group.plugins: _pluginSections(pluginApi, agentApi),
-              _Group.mcp: _mcpSections(mcpApi),
-              _Group.data: _dataSections(dataApi, offline: offline),
-              _Group.advanced: _advancedSections(
+              _Group.plugins => _pluginSections(pluginApi, agentApi),
+              _Group.mcp => _mcpSections(mcpApi),
+              _Group.data => _dataSections(dataApi, offline: offline),
+              _Group.advanced => _advancedSections(
                 context,
                 state,
                 cubit,
@@ -414,8 +417,9 @@ class _SettingsViewState extends State<_SettingsView> {
                                         hint: titles[selectedGroup]!.$2,
                                       ),
                                       const SizedBox(height: AppSpacing.xl),
-                                      for (final section
-                                          in groups[selectedGroup]!) ...[
+                                      for (final section in sectionsFor(
+                                        selectedGroup,
+                                      )) ...[
                                         section,
                                         const SizedBox(height: AppSpacing.xl),
                                       ],
@@ -446,7 +450,7 @@ class _SettingsViewState extends State<_SettingsView> {
                                   hint: titles[group]!.$2,
                                 ),
                                 const SizedBox(height: AppSpacing.lg),
-                                for (final section in groups[group]!) ...[
+                                for (final section in sectionsFor(group)) ...[
                                   section,
                                   const SizedBox(height: AppSpacing.xl),
                                 ],

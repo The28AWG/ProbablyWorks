@@ -8,7 +8,6 @@ import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
-import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
@@ -59,23 +58,18 @@ class InboxPage extends StatelessWidget {
         ],
       ),
       maxWidth: AppLayout.pageMaxWidth,
-      body: BackendStatusBuilder(
-        builder: (context, status) {
-          if (status == AgentStatus.offline) {
-            return const BackendOfflineView();
-          }
-          return BlocBuilder<ChatListCubit, ChatListState>(
-            buildWhen: (previous, current) =>
-                previous.attention != current.attention ||
-                previous.attentionLoading != current.attentionLoading ||
-                previous.attentionError != current.attentionError ||
-                previous.attentionSupported != current.attentionSupported ||
-                previous.snoozeSupported != current.snoozeSupported ||
-                previous.chats != current.chats ||
-                previous.hosts != current.hosts,
-            builder: (context, state) => _InboxBody(state: state),
-          );
-        },
+      body: OfflineGate(
+        child: BlocBuilder<ChatListCubit, ChatListState>(
+          buildWhen: (previous, current) =>
+              previous.attention != current.attention ||
+              previous.attentionLoading != current.attentionLoading ||
+              previous.attentionError != current.attentionError ||
+              previous.attentionSupported != current.attentionSupported ||
+              previous.snoozeSupported != current.snoozeSupported ||
+              previous.chats != current.chats ||
+              previous.hosts != current.hosts,
+          builder: (context, state) => _InboxBody(state: state),
+        ),
       ),
     );
   }

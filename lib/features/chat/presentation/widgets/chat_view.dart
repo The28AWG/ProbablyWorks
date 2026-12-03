@@ -601,6 +601,7 @@ class _ChatBodyState extends State<ChatBody> {
                             ? const Center(child: CircularProgressIndicator())
                             : ChatTimeline(
                                 state: state,
+                                stream: bloc.chatStream,
                                 // Явный маршрут важнее непрочитанного: поиск
                                 // ведёт к конкретному сообщению.
                                 jumpToMessageId: widget.jumpToMessageId,
@@ -695,7 +696,11 @@ class _ChatBodyState extends State<ChatBody> {
                     ],
                   ),
                 ),
-                ChatAttentionDock(state: state, runtime: bloc.modelRuntime),
+                ChatAttentionDock(
+                  state: state,
+                  stream: bloc.chatStream,
+                  runtime: bloc.modelRuntime,
+                ),
                 if (!empty) composer,
               ],
             ),
@@ -1642,6 +1647,29 @@ class _MessageEditComposer extends StatelessWidget {
   }
 }
 
+/// Стабильный каркас окна чата: шапка, лента, док и композер стоят на одних
+/// местах во всех состояниях. Меняются только слоты, а не вся колонка.
+class _ChatScaffold extends StatelessWidget {
+  const _ChatScaffold({
+    required this.header,
+    required this.body,
+    this.composer,
+  });
+
+  final Widget header;
+  final Widget body;
+  final Widget? composer;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      header,
+      Expanded(child: body),
+      ?composer,
+    ],
+  );
+}
+
 /// Пустой экран нового чата до готовности блока: только заголовок, без спиннера и заглушек.
 class _ChatBlankBody extends StatelessWidget {
   const _ChatBlankBody({this.leading});
@@ -1649,11 +1677,12 @@ class _ChatBlankBody extends StatelessWidget {
   final Widget? leading;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      _Header(title: AppLocalizations.of(context).chatsNew, leading: leading),
-      const Spacer(),
-    ],
+  Widget build(BuildContext context) => _ChatScaffold(
+    header: _Header(
+      title: AppLocalizations.of(context).chatsNew,
+      leading: leading,
+    ),
+    body: const SizedBox.shrink(),
   );
 }
 
@@ -1667,17 +1696,13 @@ class _ChatDeletedBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return Column(
-      children: [
-        _Header(title: l10n.chatsDeleted, leading: leading),
-        Expanded(
-          child: AppEmptyState(
-            icon: Icons.delete_outline,
-            title: l10n.chatsDeleted,
-            message: l10n.chatsDeletedHint,
-          ),
-        ),
-      ],
+    return _ChatScaffold(
+      header: _Header(title: l10n.chatsDeleted, leading: leading),
+      body: AppEmptyState(
+        icon: Icons.delete_outline,
+        title: l10n.chatsDeleted,
+        message: l10n.chatsDeletedHint,
+      ),
     );
   }
 }
@@ -1690,12 +1715,10 @@ class _ChatLoadingBody extends StatelessWidget {
   final Widget? leading;
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      _Header(title: null, leading: leading),
-      Expanded(child: Center(child: CircularProgressIndicator())),
-      ComposerSkeleton(),
-    ],
+  Widget build(BuildContext context) => _ChatScaffold(
+    header: _Header(title: null, leading: leading),
+    body: const Center(child: CircularProgressIndicator()),
+    composer: const ComposerSkeleton(),
   );
 }
 

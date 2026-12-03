@@ -10,6 +10,7 @@ import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/core/settings/chat_anchor_store.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chat/presentation/bloc/chat_list_updates.dart';
+import 'package:probably_works/features/chat/presentation/bloc/chat_stream.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
@@ -357,6 +358,13 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   final Map<String, StringBuffer> _pendingLive = {};
   Timer? _liveTimer;
 
+  /// Текст ответа, рассуждение и живой вывод. Меняется часто и не входит в
+  /// `ChatState`: иначе каждый токен перестраивал бы весь экран.
+  final _stream = ValueNotifier(ChatStreamState.empty);
+
+  /// Эфемерное состояние чата для ленты и живого вывода.
+  ValueListenable<ChatStreamState> get chatStream => _stream;
+
   static const _liveThrottle = Duration(milliseconds: 100);
 
   /// Каталог моделей профиля для диалога выбора в композере.
@@ -565,6 +573,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _hostsSub?.cancel();
     // Закрытие чата сохраняет его черновик сразу, не дожидаясь задержки записи.
     await _drafts.flush();
+    _stream.dispose();
     return super.close();
   }
 
@@ -737,7 +746,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await outbox?.loaded;
     await _attach(event.chatId);
     // Смена чата: композер и шапка держат прежние значения до прихода данных нового чата.
-    if (state.chatId != event.chatId) emit(_switchState(event));
+    if (state.chatId != event.chatId) {
+      _stream.value = ChatStreamState.empty;
+      emit(_switchState(event));
+    }
     // Снимок владельца читаем сразу после смены чата: до неё ответ относился бы
     // к прежнему чату, а в конце загрузки состояние наблюдения опоздало бы.
     unawaited(_refreshHandoffState(chatId: event.chatId));
@@ -819,8 +831,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       isRunning: _session?.isRunning ?? false,
       paused: _session?.turnSnapshot.paused ?? false,
       pauseRequested: _session?.turnSnapshot.pauseRequested ?? false,
-      streamText: turn.text,
-      streamReasoning: turn.reasoning,
       queue: _visibleQueueItems(chatId: event.chatId),
       pendingActions: _outboxActions(event.chatId),
       loading: false,
@@ -829,6 +839,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     );
     // Черновик из записи чата нужен, только если в памяти его не было (без списка чатов). Иначе поле уже верное.
     final restored = _drafts.prime(event.chatId, snapshot.chat);
+    _stream.value = _stream.value.copyWith(
+      text: turn.text,
+      reasoning: turn.reasoning,
+    );
     emit(restored ? _pushDraft(loaded, _drafts.of(event.chatId)) : loaded);
     // Детали моделей чата и закреплённых сохраняются, чтобы их название показывалось без загрузки списка.
     await _hub.models.remember([
@@ -2741,6 +2755,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     final event = wrapper.event;
     switch (event) {
       case AgentTurnStarted():
+        _stream.value = _stream.value.copyWith(text: '', reasoning: '');
         emit(
           state.copyWith(
             isRunning: true,
@@ -2750,8 +2765,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             paused: false,
             pauseRequested: false,
             clearFailure: true,
-            streamText: '',
-            streamReasoning: '',
           ),
         );
       case AgentTurnFinished(:final end, :final origin):
@@ -2770,11 +2783,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         final notices = notice == null
             ? state.actionNotices
             : _withActionNotice(state.actionNotices, notice);
+        _stream.value = _stream.value.copyWith(text: '', reasoning: '');
         emit(
           state.copyWith(
             isRunning: false,
-            streamText: '',
-            streamReasoning: '',
             stepLimitReached: end == TurnEnd.stepLimit,
             budgetReached: end == TurnEnd.budget,
             stalledReached: end == TurnEnd.stalled,
@@ -2795,32 +2807,31 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         :final paused,
         :final pauseRequested,
       ):
+        _stream.value = _stream.value.copyWith(
+          text: text,
+          reasoning: reasoning,
+        );
         emit(
           state.copyWith(
             isRunning: isRunning,
             paused: paused,
             pauseRequested: pauseRequested,
-            streamText: text,
-            streamReasoning: reasoning,
           ),
         );
       case AgentTextDelta(:final text, :final reset):
-        emit(state.copyWith(streamText: reset ? '' : state.streamText + text));
+        _stream.value = _stream.value.copyWith(
+          text: reset ? '' : '${_stream.value.text}$text',
+        );
       case AgentReasoningDelta(:final text, :final reset):
-        emit(
-          state.copyWith(
-            streamReasoning: reset ? '' : state.streamReasoning + text,
-          ),
+        _stream.value = _stream.value.copyWith(
+          reasoning: reset ? '' : '${_stream.value.reasoning}$text',
         );
       case AgentMessageAdded(:final message):
         final isAssistant = message.role == MessageRole.assistant;
-        emit(
-          state.copyWith(
-            streamText: isAssistant ? '' : state.streamText,
-            streamReasoning: isAssistant ? '' : state.streamReasoning,
-            messages: withMessage(state.messages, message),
-          ),
-        );
+        if (isAssistant) {
+          _stream.value = _stream.value.copyWith(text: '', reasoning: '');
+        }
+        emit(state.copyWith(messages: withMessage(state.messages, message)));
       case AgentRunChanged(:final run):
         // `runChanged` не несёт lease: он живёт в памяти. Активный запуск
         // сохраняет уже известное управление, завершившийся — теряет его
@@ -2833,12 +2844,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         final nextRun = run.control == null && existing != null && active
             ? run.copyWith(control: existing)
             : run.copyWith(clearControl: !active);
-        emit(
-          state.copyWith(
-            runs: withRun(state.runs, nextRun),
-            live: liveWithRuns(state.live, state.runs, nextRun),
-          ),
+        _stream.value = _stream.value.copyWith(
+          live: liveWithRuns(_stream.value.live, state.runs, nextRun),
         );
+        emit(state.copyWith(runs: withRun(state.runs, nextRun)));
       case AgentRunClaimChanged(:final runId, :final claim):
         emit(
           state.copyWith(
@@ -3507,12 +3516,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   void _onLiveFlush(_LiveFlush event, Emitter<ChatState> emit) {
-    final next = Map<String, String>.of(state.live);
+    final next = Map<String, String>.of(_stream.value.live);
     for (final entry in _pendingLive.entries) {
       next[entry.key] = '${next[entry.key] ?? ''}${entry.value}';
     }
     _pendingLive.clear();
-    emit(state.copyWith(live: next));
+    _stream.value = _stream.value.copyWith(live: next);
   }
 
   Future<void> _onStepsChanged(
@@ -3616,6 +3625,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     if (anchors != null) unawaited(anchors.forget(chatId));
     await _detach();
     if (isClosed || state.chatId != chatId) return;
+    _stream.value = ChatStreamState.empty;
     emit(
       state.copyWith(
         chatDeleted: true,
@@ -3628,9 +3638,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         approvals: const [],
         questions: const [],
         editFileChanges: const [],
-        streamText: '',
-        streamReasoning: '',
-        live: const {},
         draft: '',
         attachments: const [],
         mentions: const [],
@@ -3655,7 +3662,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         if (r.isActive) r.id,
     };
     final live = {
-      for (final entry in state.live.entries)
+      for (final entry in _stream.value.live.entries)
         if (activeIds.contains(entry.key)) entry.key: entry.value,
     };
     final limit = _contextLimitOf(
@@ -3663,11 +3670,11 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       state.catalog,
       state.defaultModelId,
     );
+    _stream.value = _stream.value.copyWith(live: live);
     final next = state.copyWith(
       chat: snapshot.chat,
       messages: snapshot.messages,
       runs: snapshot.runs,
-      live: live,
       approvals: _hub.broker.pendingApprovals(chatId),
       questions: _hub.broker.pendingQuestions(chatId),
       editFileChanges: _hub.broker.pendingEditFileChanges(chatId),
