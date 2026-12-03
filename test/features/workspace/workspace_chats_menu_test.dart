@@ -8,7 +8,7 @@ import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/handoff_request_banner.dart';
-import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_bar.dart';
+import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_menu.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_summary.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -55,7 +55,7 @@ void main() {
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
           ],
-          child: const Scaffold(body: WorkspaceChatsBar()),
+          child: const Scaffold(body: WorkspaceChatsMenu()),
         ),
       ),
     );
@@ -63,30 +63,81 @@ void main() {
     await tester.pump();
 
     expect(find.byIcon(Icons.workspaces_outline), findsOneWidget);
+    expect(find.text('Fix the build'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.workspaces_outline));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Recent chats'), findsOneWidget);
+    expect(find.text('Close all'), findsOneWidget);
     final closeButtons = find.byIcon(Icons.close);
     expect(closeButtons, findsNWidgets(2));
-    expect(
-      tester
-          .widgetList<Text>(find.byType(Text))
-          .map((widget) => widget.data)
-          .toList(),
-      ['Fix the build', 'Review'],
-    );
+    expect(find.text('Fix the build'), findsOneWidget);
+    expect(find.text('Review'), findsOneWidget);
 
-    // Закрытие неактивного чата не меняет маршрут: полоса просто убирает
-    // вкладку, а активная остаётся.
+    // Закрытие неактивного чата не меняет маршрут: список просто убирает
+    // пункт, а активная кнопка остаётся, пока есть что переключать.
     await tester.tap(closeButtons.last);
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(find.byIcon(Icons.workspaces_outline), findsNothing);
     expect(find.byIcon(Icons.close), findsNothing);
-    expect(
-      tester
-          .widgetList<Text>(find.byType(Text))
-          .map((widget) => widget.data)
-          .toList(),
-      isEmpty,
+  });
+
+  testWidgets('closing an inactive chat keeps the list open', (tester) async {
+    final chats = StreamController<List<Chat>>.broadcast(sync: true);
+    addTearDown(chats.close);
+    final list = ChatListCubit(
+      _WorkspaceAgentApi(chats.stream),
+      ChatDraftStore.unbound(),
     );
+    addTearDown(list.close);
+    final workspace = WorkspaceChatsCubit();
+    addTearDown(workspace.close);
+    workspace.restore(
+      const ClientWorkspace(
+        chats: [
+          ClientWorkspaceChat(id: 'c1', title: 'Fix the build'),
+          ClientWorkspaceChat(id: 'c2', title: 'Review'),
+          ClientWorkspaceChat(id: 'c3', title: 'Notes'),
+        ],
+        activeChatId: 'c1',
+      ),
+    );
+    chats.add([
+      _chat('c1', 'Fix the build'),
+      _chat('c2', 'Review'),
+      _chat('c3', 'Notes'),
+    ]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: MultiBlocProvider(
+          providers: [
+            BlocProvider.value(value: list),
+            BlocProvider.value(value: workspace),
+          ],
+          child: const Scaffold(body: WorkspaceChatsMenu()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.workspaces_outline));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.close).at(1));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Recent chats'), findsOneWidget);
+    expect(find.text('Fix the build'), findsOneWidget);
+    expect(find.text('Review'), findsNothing);
+    expect(find.text('Notes'), findsOneWidget);
+    expect(workspace.state.openChatIds, ['c1', 'c3']);
   });
 
   testWidgets('shows transferred titles before the chat list loads', (
@@ -120,16 +171,79 @@ void main() {
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
           ],
-          child: const Scaffold(body: WorkspaceChatsBar()),
+          child: const Scaffold(body: WorkspaceChatsMenu()),
         ),
       ),
     );
     await tester.pump();
 
     // Список чатов ещё пуст, но подписи пришли вместе с рабочей областью.
+    await tester.tap(find.byIcon(Icons.workspaces_outline));
+    await tester.pumpAndSettle();
+
     expect(find.text('Fix the build'), findsOneWidget);
     expect(find.text('Review'), findsOneWidget);
     expect(find.text('New chat'), findsNothing);
+  });
+
+  testWidgets('prefers the fresh chat list title after a rename', (
+    tester,
+  ) async {
+    final chats = StreamController<List<Chat>>.broadcast(sync: true);
+    addTearDown(chats.close);
+    final list = ChatListCubit(
+      _WorkspaceAgentApi(chats.stream),
+      ChatDraftStore.unbound(),
+    );
+    addTearDown(list.close);
+    final workspace = WorkspaceChatsCubit();
+    addTearDown(workspace.close);
+    // Подписи из handoff могли устареть: полоса обязана показать название из
+    // списка чатов, иначе переименование выглядит как потерянное действие.
+    workspace.restore(
+      const ClientWorkspace(
+        chats: [
+          ClientWorkspaceChat(id: 'c1', title: 'Stale name'),
+          ClientWorkspaceChat(id: 'c2', title: 'Review'),
+        ],
+        activeChatId: 'c1',
+      ),
+    );
+    chats.add([_chat('c1', 'Old name'), _chat('c2', 'Review')]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: MultiBlocProvider(
+          providers: [
+            BlocProvider.value(value: list),
+            BlocProvider.value(value: workspace),
+          ],
+          child: const Scaffold(body: WorkspaceChatsMenu()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.workspaces_outline));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Old name'), findsOneWidget);
+    expect(find.text('Stale name'), findsNothing);
+
+    // Переименование обновляет список чатов, а не снимок рабочей области.
+    chats.add([_chat('c1', 'New name'), _chat('c2', 'Review')]);
+    // Список обновляется синхронно, полосе нужен ещё кадр на перестройку.
+    await tester.pump();
+    await tester.pump();
+    expect(list.state.chats.first.title, 'New name');
+
+    expect(find.text('New name'), findsOneWidget);
+    expect(find.text('Old name'), findsNothing);
   });
 
   testWidgets('offers to restore a whole workspace', (tester) async {

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/router/app_router.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_menu.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 
 /// Стартовый экран нового чата. Чат создаётся при первой отправке и заменяет этот экран на месте.
@@ -21,6 +22,7 @@ class NewChatPage extends StatelessWidget {
         leading: context.workspaceLayout == .compact
             ? const WorkspaceLeadingButton()
             : null,
+        recentChatsBuilder: WorkspaceChatsMenu.create,
         onCreated: (chatId) => _openCreatedChat(context, chatId),
       ),
     ),

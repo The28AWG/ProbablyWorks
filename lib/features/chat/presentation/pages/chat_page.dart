@@ -8,6 +8,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
+import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_menu.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 
 /// Открытый чат. Маршрут — вложенный в вкладку чатов, поэтому раскладка окна на него не влияет:
@@ -46,7 +47,7 @@ class _ChatPageState extends State<ChatPage> {
           onCreated: (id) =>
               unawaited(context.router.push(ChatRoute(chatId: id))),
           onChatDeleted: _handleChatDeleted,
-          // Полоса открытых чатов подписывает вкладку тем же заголовком, что и
+          // Список недавних чатов подписывает пункт тем же заголовком, что и
           // шапка. Боковых веток нет в списке чатов, поэтому заголовок приходит
           // отсюда, а не из ChatListCubit.
           onChatLoaded: (chat) => context
@@ -55,6 +56,7 @@ class _ChatPageState extends State<ChatPage> {
           leading: context.workspaceLayout == .compact
               ? const WorkspaceLeadingButton()
               : null,
+          recentChatsBuilder: WorkspaceChatsMenu.create,
         ),
       ),
     );

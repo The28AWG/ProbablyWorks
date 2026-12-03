@@ -103,7 +103,6 @@ WorkspaceShell
          │  ├─ HandoffRequestHost        [local]  запрос передачи чата
          │  ├─ DeviceRequestHost         [local]  запрос устройства
          │  ├─ FollowHost                [local]  режим слежения
-         │  ├─ WorkspaceChatsBar         [local]  полоса открытых чатов (только вкладка «Чаты»)
          │  ├─ BackendOfflineBanner      [local]  офлайн вне вкладки чатов
          │  └─ Expanded
          │     ├─ BackendOfflineView                  (чаты и сервер офлайн)
@@ -192,19 +191,6 @@ ChatListPanel [local]
       └─ SizedBox
 ```
 
-### 4.7. Полоса открытых чатов
-
-Появляется только при двух и более открытых чатах во вкладке «Чаты».
-
-```text
-WorkspaceChatsBar [local]
-└─ DecoratedBox surfaceContainerLow + нижняя граница
-   └─ Row
-      ├─ Tooltip + Icon
-      └─ Expanded → горизонтальный ListView
-         └─ _WorkspaceChatChip …  название, закрытие, активный фон
-```
-
 ## 5. Чат
 
 ### 5.1. Верхние состояния
@@ -237,6 +223,7 @@ Stack
 │  │  ├─ leading                       WorkspaceLeadingButton (compact)
 │  │  ├─ название чата                 или _TitlePlaceholder
 │  │  └─ trailing (если есть)
+│  │     ├─ WorkspaceChatsMenu         [local] → список «Недавние чаты»
 │  │     ├─ IconButton «Боковые ветки» → _SideChatsDialog
 │  │     ├─ MetaChip управления        [kit]
 │  │     └─ ClientPresenceIconButton   → ClientPresenceDialog
@@ -253,6 +240,12 @@ Stack
 │  └─ ChatComposer                      (не пустой чат)
 └─ ChatDropOverlay                      (перетаскивание файлов)
 ```
+
+`WorkspaceChatsMenu` появляется в шапке при двух и более чатах, открытых в текущей
+сессии. Кнопка показывает их число и раскрывает список «Недавние чаты»: пункт
+переключает чат, крестик убирает его из списка, «Закрыть все» очищает список и
+открывает стартовый экран. Постоянной полосы над лентой больше нет: она отнимала
+высоту и выглядела как вкладки, хотя вкладкой не была.
 
 `ChatDropOverlay` появляется только на платформах с drag-and-drop и только во время
 перетаскивания. При пустом чате композер стоит по центру, после первого сообщения — внизу;
@@ -747,9 +740,8 @@ WebConnectPage
 
 ### 15.3. Строка навигации
 
-`_SidebarRow` (панель), `_GroupTile` (настройки), `_WorkspaceChatChip` (полоса чатов) и
-`IconButton` в `WorkspaceRail` — четыре вида одного смысла «иконка + подпись + выбранное
-состояние + бейдж». Разная плотность оправдана, но выделение, бейдж и поведение наведения
+`_SidebarRow` (панель), `_GroupTile` (настройки) и `IconButton` в `WorkspaceRail` —
+три вида одного смысла «иконка + подпись + выбранное состояние + бейдж». Разная плотность оправдана, но выделение, бейдж и поведение наведения
 можно свести к одному `AppNavRow` с вариантами `expanded` / `rail` / `chip`.
 
 ### 15.4. Метаданные и статусы

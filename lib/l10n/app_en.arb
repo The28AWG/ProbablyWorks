@@ -1370,9 +1370,13 @@
   "@workspaceSummaryEmpty": {
     "description": "Workspace summary when there are neither chats nor a section to name."
   },
-  "workspaceChatsTitle": "Open chats",
+  "workspaceChatsTitle": "Recent chats",
   "@workspaceChatsTitle": {
-    "description": "Label of the strip of chats kept open in the workspace."
+    "description": "Label of the list of chats opened in the current session."
+  },
+  "workspaceChatsCloseAll": "Close all",
+  "@workspaceChatsCloseAll": {
+    "description": "Removes every chat from the recent list without deleting it from history."
   },
   "chatPresenceWorkspaceHandoffOpen": "Open workspace here",
   "@chatPresenceWorkspaceHandoffOpen": {

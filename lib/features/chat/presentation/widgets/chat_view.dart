@@ -72,6 +72,7 @@ class ChatView extends StatefulWidget {
     this.onChatDeleted,
     this.onChatLoaded,
     this.leading,
+    this.recentChatsBuilder,
     super.key,
   });
 
@@ -83,6 +84,13 @@ class ChatView extends StatefulWidget {
 
   /// Слева в шапке, в той же строке, что и название (кнопка «назад» на узком экране).
   final Widget? leading;
+
+  /// Создаёт кнопку недавних чатов справа в шапке.
+  ///
+  /// Билдер, а не готовый виджет: страница не создаёт его заранее, если шапка
+  /// так и не построится. Null — экран вне рабочей области, где переключаться
+  /// между открытыми чатами не на что.
+  final WidgetBuilder? recentChatsBuilder;
 
   /// Чат из уже загруженного списка: шапка и композер появляются в первом кадре, без скелета.
   /// Null — чат ещё не в списке (например, открыт по маршруту на узком экране): покажем скелет,
@@ -99,8 +107,8 @@ class ChatView extends StatefulWidget {
 
   /// Загруженный чат или его новый заголовок.
   ///
-  /// Владелец экрана запоминает подпись открытой вкладки: боковая ветка не
-  /// входит в основной список, и без этого полоса чатов называла бы её
+  /// Владелец экрана запоминает подпись открытого чата: боковая ветка не
+  /// входит в основной список, и без этого список недавних называл бы её
   /// «Новый чат».
   final ValueChanged<Chat>? onChatLoaded;
 
@@ -206,6 +214,7 @@ class _ChatViewState extends State<ChatView> {
     value: _chat,
     child: ChatBody(
       leading: widget.leading,
+      recentChatsBuilder: widget.recentChatsBuilder,
       drafts: _drafts,
       jumpToMessageId: widget.jumpToMessageId,
     ),
@@ -214,10 +223,19 @@ class _ChatViewState extends State<ChatView> {
 
 /// Тело чата без создания блока: блок должен быть выше по дереву (см. [ChatView]).
 class ChatBody extends StatefulWidget {
-  const ChatBody({this.leading, this.drafts, this.jumpToMessageId, super.key});
+  const ChatBody({
+    this.leading,
+    this.recentChatsBuilder,
+    this.drafts,
+    this.jumpToMessageId,
+    super.key,
+  });
 
   /// См. [ChatView.leading].
   final Widget? leading;
+
+  /// См. [ChatView.recentChatsBuilder].
+  final WidgetBuilder? recentChatsBuilder;
 
   /// См. [ChatView.jumpToMessageId].
   final String? jumpToMessageId;
@@ -463,11 +481,19 @@ class _ChatBodyState extends State<ChatBody> {
                 _Header(
                   title: chat.title.isEmpty ? l10n.chatsNew : chat.title,
                   leading: widget.leading,
-                  trailing: !showPresence && !sideChatsEnabled
+                  trailing:
+                      widget.recentChatsBuilder == null &&
+                          !showPresence &&
+                          !sideChatsEnabled
                       ? null
                       : Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (widget.recentChatsBuilder
+                                case final recentChatsBuilder?) ...[
+                              recentChatsBuilder(context),
+                              const SizedBox(width: AppSpacing.xs),
+                            ],
                             if (sideChatsEnabled) ...[
                               IconButton(
                                 tooltip: l10n.chatSideChats,

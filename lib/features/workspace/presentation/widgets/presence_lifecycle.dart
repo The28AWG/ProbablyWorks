@@ -108,7 +108,7 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
   /// Последний набор открытых чатов и раздел, отправленный в присутствии.
   ///
   /// Смена набора не меняет маршрут, поэтому без отдельной подписи закрытие
-  /// вкладки из полосы не дошло бы до других экранов до следующего heartbeat.
+  /// чата из списка недавних не дошло бы до других экранов до следующего heartbeat.
   String? _lastWorkspaceSignature;
 
   StreamSubscription<WorkspaceChatsState>? _workspaceSub;
@@ -219,7 +219,7 @@ class _PresenceLifecycleState extends State<PresenceLifecycle> {
 
   void _onChatsStackChanged() => _publishPresence();
 
-  /// Слушает ручное закрытие чатов в полосе рабочей области.
+  /// Слушает ручное закрытие чатов в списке недавних рабочей области.
   ///
   /// Такое изменение не меняет маршрут, но другой экран должен увидеть новый
   /// набор открытых чатов: иначе handoff перенёс бы закрытую вкладку.

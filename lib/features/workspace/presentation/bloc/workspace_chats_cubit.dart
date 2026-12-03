@@ -22,8 +22,11 @@ class WorkspaceChatsState extends Equatable {
 
   /// Подписи открытых чатов, если сервер успел прислать их в handoff.
   ///
-  /// Нужны до того, как целевой экран загрузит список чатов: иначе полоса
-  /// показывала бы «Новый чат» для каждого перенесённого чата.
+  /// Нужны до того, как целевой экран загрузит список чатов: иначе список
+  /// недавних показывал бы «Новый чат» для каждого перенесённого чата. Это
+  /// запасной источник: список отдаёт предпочтение свежим названиям из чатов,
+  /// чтобы переименование сразу меняло подпись. Кэш остаётся нужен боковым веткам —
+  /// их нет в списке.
   final Map<String, String> openChatTitles;
 
   /// Чат, который пользователь видит сейчас. Null — открыт стартовый экран
@@ -36,9 +39,9 @@ class WorkspaceChatsState extends Equatable {
   /// Проект, открытый в разделе проектов.
   final String? activeProjectId;
 
-  /// Есть ли что показывать полосой открытых чатов.
+  /// Есть ли что показывать в списке недавних чатов.
   ///
-  /// Один чат не нужен: он уже на экране, а полоса только отнимала бы высоту.
+  /// Один чат не нужен: он уже на экране, а кнопка только занимала бы место.
   bool get hasMultipleChats => openChatIds.length > 1;
 
   /// Снимок для handoff и присутствия. Заголовки берутся из уже известных:
@@ -141,8 +144,8 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
 
   /// Запоминает заголовок открытого чата.
   ///
-  /// Нужно боковым веткам: они не входят в основной список, поэтому полоса
-  /// открытых чатов не найдёт их подпись в `ChatListCubit`. Заголовок приходит
+  /// Нужно боковым веткам: они не входят в основной список, поэтому список
+  /// недавних не найдёт их подпись в `ChatListCubit`. Заголовок приходит
   /// от открытого экрана чата. Пустой не запоминается — до загрузки лучше
   /// показать «Новый чат», чем пустую вкладку.
   void rememberTitle(String chatId, String title) {
@@ -168,6 +171,21 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
             if (entry.key != chatId) entry.key: entry.value,
         },
         clearActiveChat: state.activeChatId == chatId,
+      ),
+    );
+  }
+
+  /// Убирает все чаты из рабочей области.
+  ///
+  /// Активный раздел и проект остаются: закрываются только чаты, а не место
+  /// работы. Маршрут на стартовый экран переводит вызывающая сторона.
+  void closeAll() {
+    if (state.openChatIds.isEmpty) return;
+    emit(
+      state.copyWith(
+        openChatIds: const [],
+        openChatTitles: const {},
+        clearActiveChat: true,
       ),
     );
   }
@@ -206,7 +224,7 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
   /// Заменяет рабочую область принятой с другого экрана.
   ///
   /// Активный чат ставится первым: если в наборе больше чатов, пользователь
-  /// сразу видит, куда его перенесли, а остальные открываются из полосы.
+  /// сразу видит, куда его перенесли, а остальные открываются из списка.
   void restore(ClientWorkspace workspace) {
     final open = <String>[];
     final titles = <String, String>{};
@@ -233,7 +251,7 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
   /// Забывает рабочую область: например, при смене профиля.
   void clear() => emit(const WorkspaceChatsState());
 
-  /// Сравнивает порядок id: полоса вкладок не должна переставляться молча.
+  /// Сравнивает порядок id: список недавних не должен переставляться молча.
   static bool _sameOrder(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
     for (var index = 0; index < a.length; index++) {

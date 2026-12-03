@@ -14,7 +14,6 @@ import 'package:probably_works/features/workspace/presentation/widgets/device_re
 import 'package:probably_works/features/workspace/presentation/widgets/follow_host.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/handoff_request_banner.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/sidebar_resize_handle.dart';
-import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_bar.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_sidebar.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
@@ -323,8 +322,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
                             const HandoffRequestHost(),
                             const DeviceRequestHost(),
                             const FollowHost(),
-                            if (activeTab == WorkspaceTab.chats)
-                              const WorkspaceChatsBar(),
                             if (offline && !chatsOffline)
                               const BackendOfflineBanner(),
                             Expanded(

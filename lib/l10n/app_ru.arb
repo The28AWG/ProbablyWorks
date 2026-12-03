@@ -1370,9 +1370,13 @@
   "@workspaceSummaryEmpty": {
     "description": "Подпись рабочей области, когда нечего назвать."
   },
-  "workspaceChatsTitle": "Открытые чаты",
+  "workspaceChatsTitle": "Недавние чаты",
   "@workspaceChatsTitle": {
-    "description": "Подпись полосы чатов, открытых в рабочей области."
+    "description": "Подпись списка чатов, открытых в текущей сессии."
+  },
+  "workspaceChatsCloseAll": "Закрыть все",
+  "@workspaceChatsCloseAll": {
+    "description": "Убрать все чаты из списка недавних, не удаляя их из истории."
   },
   "chatPresenceWorkspaceHandoffOpen": "Открыть рабочую область здесь",
   "@chatPresenceWorkspaceHandoffOpen": {

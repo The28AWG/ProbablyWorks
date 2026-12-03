@@ -110,7 +110,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
             BlocProvider(create: (_) => WorkspaceChatsCubit()),
           ],
           child: BlocListener<ChatListCubit, ChatListState>(
-            // Удалённый чат не должен оставаться фантомной вкладкой. Пустой
+            // Удалённый чат не должен оставаться фантомным пунктом списка. Пустой
             // список — ещё не загруженный: область в этот момент не чистим.
             listenWhen: (previous, current) => !_sameChatIds(
               [for (final chat in previous.chats) chat.id],

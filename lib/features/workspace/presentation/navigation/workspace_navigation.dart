@@ -151,7 +151,7 @@ bool _replaceProject(TabsRouter tabs, String projectId) {
 /// Порядок важен: сначала выбирается активный чат в стеке чатов, затем
 /// открывается активный раздел. Если сразу переключиться на проекты, замена
 /// чата в невидимом стеке всё равно сработает, а пользователь увидит проект.
-/// Открытые чаты в полосе уже лежат в `WorkspaceChatsCubit`: там их набор
+/// Открытые чаты в списке недавних уже лежат в `WorkspaceChatsCubit`: там их набор
 /// переживёт переключение разделов.
 void openWorkspace(BuildContext context, ClientWorkspace workspace) {
   final chatId = workspace.activeChatId;

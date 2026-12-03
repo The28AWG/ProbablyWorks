@@ -120,6 +120,36 @@ void main() {
     expect(cubit.state.activeChatId, isNull);
   });
 
+  test('closing all chats keeps the active section and project', () {
+    final cubit = WorkspaceChatsCubit();
+    addTearDown(cubit.close);
+    cubit
+      ..observeNavigation(
+        activeChatId: 'c1',
+        activeArea: ClientWorkspaceArea.chats,
+        activeProjectId: null,
+      )
+      ..observeNavigation(
+        activeChatId: 'c2',
+        activeArea: ClientWorkspaceArea.chats,
+        activeProjectId: null,
+      )
+      ..rememberTitle('c2', 'Review')
+      ..observeNavigation(
+        activeChatId: null,
+        activeArea: ClientWorkspaceArea.projects,
+        activeProjectId: 'p1',
+      )
+      ..closeAll();
+
+    expect(cubit.state.openChatIds, isEmpty);
+    expect(cubit.state.openChatTitles, isEmpty);
+    expect(cubit.state.activeChatId, isNull);
+    expect(cubit.state.activeArea, ClientWorkspaceArea.projects);
+    expect(cubit.state.activeProjectId, 'p1');
+    expect(cubit.state.hasMultipleChats, isFalse);
+  });
+
   test('an empty chat list does not wipe the restored workspace', () {
     final cubit = WorkspaceChatsCubit();
     addTearDown(cubit.close);
