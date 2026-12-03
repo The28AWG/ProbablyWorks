@@ -192,6 +192,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     on<_HostsChanged>(
       (event, emit) => emit(state.copyWith(hosts: event.hosts)),
     );
+    on<_SideChatsChanged>((event, emit) {
+      if (state.chatId != event.chatId) return;
+      emit(state.copyWith(sideChats: event.chats));
+    });
     // Переподключение важно и до открытия чата: снимок владельца читается по
     // событию, а пропустить его из-за порядка подписок нельзя.
     if (_hub case final ChatReconnectApi reconnect) {
@@ -850,6 +854,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       ...state.pinnedModels,
     ]);
     _chatLoaded = true;
+    // Ветки не задерживают первый кадр: кнопка появится, когда список придёт.
+    unawaited(_refreshSideChats(event.chatId));
   }
 
   /// Читает сохранённую позицию ленты, если она ещё в пределах истории.
@@ -1380,23 +1386,38 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     return hub is SideChatsApi ? hub : null;
   }
 
-  /// Уже открытые ветки текущего чата. Пустой список, если адаптер их не
-  /// поддерживает или чат ещё не записан.
+  /// Перечитывает боковые ветки открытого чата.
   ///
-  /// Ошибку чтения не подменяет пустым списком: экран должен показать сбой, а
-  /// не «веток нет». Исключение уходит вызывающему после записи в журнал.
-  Future<List<Chat>> sideChats() async {
-    final chatId = state.chatId;
+  /// Читаем после загрузки чата, а не в её ожидании: кнопка в шапке нужна
+  /// только когда ветки уже есть, а открытие чата не должно ждать ещё одного
+  /// запроса. Ошибка чтения скрывает кнопку, но не ломает сам чат: ветку можно
+  /// создать заново из ответа, а журнал сохранит причину.
+  Future<void> _refreshSideChats(String chatId) async {
     final api = _sideChatApi;
-    if (chatId == null || api == null || !api.supportsSideChats) {
-      return const [];
-    }
+    if (api == null || !api.supportsSideChats) return;
     try {
-      return await api.sideChats(chatId);
+      final chats = await api.sideChats(chatId);
+      if (isClosed || state.chatId != chatId || state.chatDeleted) return;
+      add(_SideChatsChanged(chatId, chats));
     } on Object catch (error, stack) {
       AppLog.root.warning('cannot read side chats of $chatId', error, stack);
-      rethrow;
     }
+  }
+
+  /// Убирает удалённую ветку из шапки, не дожидаясь перечитывания.
+  ///
+  /// Удаление уже прошло через хранилище: оставлять строку до следующего
+  /// открытия чата значило бы предлагать перейти в несуществующий чат.
+  void sideChatDeleted(String chatId) {
+    final currentChatId = state.chatId;
+    if (currentChatId == null) return;
+    if (!state.sideChats.any((chat) => chat.id == chatId)) return;
+    add(
+      _SideChatsChanged(currentChatId, [
+        for (final chat in state.sideChats)
+          if (chat.id != chatId) chat,
+      ]),
+    );
   }
 
   Future<void> _onSideChat(
@@ -1412,7 +1433,22 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         messageId: event.messageId,
         title: event.title,
       );
-      if (created != null) onChatCreated?.call(created.id);
+      if (created != null) {
+        // Новая ветка сразу появляется в шапке: пользователь возвращается из
+        // неё и должен видеть список без повторного открытия чата.
+        if (!isClosed && state.chatId == chatId) {
+          emit(
+            state.copyWith(
+              sideChats: [
+                created,
+                for (final chat in state.sideChats)
+                  if (chat.id != created.id) chat,
+              ],
+            ),
+          );
+        }
+        onChatCreated?.call(created.id);
+      }
     } on Object catch (error, stack) {
       // Ветка не должна ломать основной чат, но сбой нужно найти в журнале:
       // иначе «ничего не произошло» не отличить от отсутствия поддержки.

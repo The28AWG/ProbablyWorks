@@ -517,3 +517,14 @@ final class _HostsChanged extends ChatEvent {
   @override
   List<Object?> get props => [hosts];
 }
+
+/// Список боковых веток открытого чата изменился.
+final class _SideChatsChanged extends ChatEvent {
+  const _SideChatsChanged(this.chatId, this.chats);
+
+  final String chatId;
+  final List<Chat> chats;
+
+  @override
+  List<Object?> get props => [chatId, chats];
+}

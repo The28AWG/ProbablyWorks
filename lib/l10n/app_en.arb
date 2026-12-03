@@ -3195,15 +3195,7 @@
   },
   "chatSideChats": "Side chats",
   "@chatSideChats": {
-    "description": "Header button and dialog title listing side chats of the current chat."
-  },
-  "chatSideChatsEmpty": "No side chats yet. Ask separately from an answer to start one.",
-  "@chatSideChatsEmpty": {
-    "description": "Explains how to create the first side chat."
-  },
-  "chatSideChatsFailed": "Could not load side chats.",
-  "@chatSideChatsFailed": {
-    "description": "Shown in the side chats dialog when the list request failed."
+    "description": "Header button and menu title listing side chats of the current chat."
   },
   "chatSideChatDeleteFailed": "Could not delete the side chat.",
   "@chatSideChatDeleteFailed": {

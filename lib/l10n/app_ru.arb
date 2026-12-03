@@ -3195,15 +3195,7 @@
   },
   "chatSideChats": "Ветки",
   "@chatSideChats": {
-    "description": "Кнопка в шапке и заголовок списка веток текущего чата."
-  },
-  "chatSideChatsEmpty": "Веток пока нет. Начните её из ответа кнопкой «Спросить отдельно».",
-  "@chatSideChatsEmpty": {
-    "description": "Объясняет, как создать первую ветку."
-  },
-  "chatSideChatsFailed": "Не удалось загрузить ветки.",
-  "@chatSideChatsFailed": {
-    "description": "Показывается в окне веток, если список не удалось прочитать."
+    "description": "Кнопка в шапке и заголовок меню веток текущего чата."
   },
   "chatSideChatDeleteFailed": "Не удалось удалить ветку.",
   "@chatSideChatDeleteFailed": {

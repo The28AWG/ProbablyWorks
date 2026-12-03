@@ -46,12 +46,20 @@ class _WorkspaceChatsMenuState extends State<WorkspaceChatsMenu> {
           );
           final theme = Theme.of(context);
           final scheme = theme.colorScheme;
+          final media = MediaQuery.of(context);
           // MenuAnchor отступает от края оверлея на 8px с каждой стороны.
-          // На узком экране список не должен шире доступного места.
-          final menuWidth = math.min(
-            280.0,
-            MediaQuery.sizeOf(context).width - AppSpacing.sm * 2,
-          );
+          // Ширина и высота ограничены ещё и безопасной областью: длинный
+          // список прокручивается внутри меню, а не уходит под вырез или за
+          // экран.
+          final availableWidth =
+              media.size.width - media.padding.horizontal - AppSpacing.sm * 2;
+          final availableHeight =
+              media.size.height - media.padding.vertical - AppSpacing.sm * 2;
+          final menuWidth = math.min(280.0, math.max(0.0, availableWidth));
+          final menuHeight = math.min(420.0, math.max(0.0, availableHeight));
+          if (menuWidth == 0 || menuHeight == 0) {
+            return const SizedBox.shrink();
+          }
           final itemStyle = MenuItemButton.styleFrom(
             minimumSize: Size(menuWidth, 40),
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
@@ -66,7 +74,7 @@ class _WorkspaceChatsMenuState extends State<WorkspaceChatsMenu> {
                 const EdgeInsets.symmetric(vertical: AppSpacing.xs),
               ),
               minimumSize: WidgetStateProperty.all(Size(menuWidth, 0)),
-              maximumSize: WidgetStateProperty.all(Size(menuWidth, 420)),
+              maximumSize: WidgetStateProperty.all(Size(menuWidth, menuHeight)),
             ),
             menuChildren: [
               Padding(

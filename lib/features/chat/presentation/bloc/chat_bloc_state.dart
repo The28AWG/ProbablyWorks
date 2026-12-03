@@ -56,6 +56,7 @@ class ChatState extends Equatable {
     this.project,
     this.messages = const [],
     this.runs = const [],
+    this.sideChats = const [],
     this.queue = const [],
     this.pendingActions = const [],
     this.approvals = const [],
@@ -203,6 +204,13 @@ class ChatState extends Equatable {
 
   final List<ChatMessage> messages;
   final List<ToolRun> runs;
+
+  /// Открытые боковые ветки этого чата.
+  ///
+  /// Список читается при открытии чата и обновляется при создании или удалении
+  /// ветки. Кнопка в шапке показывается только по непустому списку: диалог
+  /// «веток нет» больше не нужен как отдельное состояние.
+  final List<Chat> sideChats;
 
   /// Очередь с устойчивыми id: действие относится к элементу, а не к позиции.
   final List<QueuedPrompt> queue;
@@ -417,6 +425,7 @@ class ChatState extends Equatable {
     bool clearProject = false,
     List<ChatMessage>? messages,
     List<ToolRun>? runs,
+    List<Chat>? sideChats,
     List<QueuedPrompt>? queue,
     List<PendingAction>? pendingActions,
     List<ApprovalRequest>? approvals,
@@ -483,6 +492,7 @@ class ChatState extends Equatable {
     project: clearProject ? null : (project ?? this.project),
     messages: messages ?? this.messages,
     runs: runs ?? this.runs,
+    sideChats: sideChats ?? this.sideChats,
     queue: queue ?? this.queue,
     pendingActions: pendingActions ?? this.pendingActions,
     approvals: approvals ?? this.approvals,
@@ -555,6 +565,7 @@ class ChatState extends Equatable {
     project,
     messages,
     runs,
+    sideChats,
     // Элементы очереди неизменяемы и адресуются по id, а снимок из сети
     // приходит новыми объектами. Для сравнения состояний берём id в порядке
     // отправки, иначе одинаковые очереди считались бы разными и экран

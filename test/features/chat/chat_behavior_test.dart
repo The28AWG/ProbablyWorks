@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +11,7 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_message_t
 import 'package:probably_works/features/chat/presentation/widgets/chat_step_ledger.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_timeline.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_view.dart';
+import 'package:probably_works/features/chat/presentation/widgets/side_chats_menu.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:probably_works/test_support/golden_fonts.dart';
 import 'package:probably_works/test_support/seeded_chat_bloc.dart';
@@ -1524,37 +1523,7 @@ void main() {
     expect(sideId, isNull);
   });
 
-  testWidgets('side chats dialog separates loading, error and content', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(800, 500));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final pending = Completer<List<Chat>>();
-    await tester.pumpWidget(
-      _TestApp(
-        const ChatBody(),
-        bloc: SeededChatBloc(
-          _state(count: 2),
-          hub: _SideChatsHub(pending.future),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.alt_route));
-    await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-
-    pending.completeError(StateError('offline'));
-    await tester.pumpAndSettle();
-    final l10n = AppLocalizations.of(tester.element(find.byType(ChatBody)));
-    // Сбой не должен выглядеть как «веток нет».
-    expect(find.text(l10n.chatSideChatsFailed), findsOneWidget);
-    expect(find.text(l10n.chatSideChatsEmpty), findsNothing);
-  });
-
-  testWidgets('side chats dialog shows branch titles', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(800, 500));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  test('deleting a side chat removes it from the header list', () async {
     final side = Chat(
       id: 'side1',
       hostId: 'local',
@@ -1565,19 +1534,95 @@ void main() {
       createdAt: DateTime(2026),
       updatedAt: DateTime(2026),
     );
-    await tester.pumpWidget(
-      _TestApp(
-        const ChatBody(),
-        bloc: SeededChatBloc(
-          _state(count: 2),
-          hub: _SideChatsHub(Future.value([side])),
-        ),
-      ),
+    final bloc = SeededChatBloc(ChatState(chatId: 'c', sideChats: [side]));
+    addTearDown(bloc.close);
+
+    bloc.sideChatDeleted(side.id);
+    await pumpEventQueue();
+
+    expect(bloc.state.sideChats, isEmpty);
+  });
+
+  testWidgets('side chats button appears only with branches', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final without = SeededChatBloc(
+      _state(count: 2),
+      hub: _SideChatsHub(Future.value(const [])),
     );
+    addTearDown(without.close);
+    await tester.pumpWidget(_TestApp(const ChatBody(), bloc: without));
     await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.alt_route), findsNothing);
+
+    final side = Chat(
+      id: 'side1',
+      hostId: 'local',
+      kind: ChatKind.side,
+      parentChatId: 'c',
+      originMessageId: 'a1',
+      title: 'Why this file?',
+      createdAt: DateTime(2026),
+      updatedAt: DateTime(2026),
+    );
+    final withSide = SeededChatBloc(
+      _state(count: 2).copyWith(sideChats: [side]),
+      hub: _SideChatsHub(Future.value([side])),
+    );
+    addTearDown(withSide.close);
+    await tester.pumpWidget(_TestApp(const ChatBody(), bloc: withSide));
+    await tester.pumpAndSettle();
+
+    final l10n = AppLocalizations.of(tester.element(find.byType(ChatBody)));
+    expect(find.byIcon(Icons.alt_route), findsOneWidget);
     await tester.tap(find.byIcon(Icons.alt_route));
     await tester.pumpAndSettle();
+
+    expect(find.text(l10n.chatSideChats), findsOneWidget);
     expect(find.text('Why this file?'), findsOneWidget);
+    expect(find.byIcon(Icons.delete_outline), findsOneWidget);
+  });
+
+  testWidgets('side chats menu stays within a small screen', (tester) async {
+    const height = 240.0;
+    await tester.binding.setSurfaceSize(const Size(360, height));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final branches = [
+      for (var index = 0; index < 30; index++)
+        Chat(
+          id: 'side$index',
+          hostId: 'local',
+          kind: ChatKind.side,
+          parentChatId: 'c',
+          originMessageId: 'a1',
+          title: 'Branch with a fairly long title $index',
+          createdAt: DateTime(2026),
+          updatedAt: DateTime(2026),
+        ),
+    ];
+    final bloc = SeededChatBloc(
+      _state(count: 2).copyWith(sideChats: branches),
+      hub: _SideChatsHub(Future.value(branches)),
+    );
+    addTearDown(bloc.close);
+    await tester.pumpWidget(_TestApp(const ChatBody(), bloc: bloc));
+    await tester.pumpAndSettle();
+    expect(bloc.state.sideChats, hasLength(30));
+    expect(bloc.supportsSideChats, isTrue);
+    expect(bloc.state.readOnly, isFalse);
+    expect(bloc.state.unsaved, isFalse);
+    expect(find.byType(SideChatsMenu), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.alt_route));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final firstItem = tester.getRect(find.byType(MenuItemButton).first);
+    expect(firstItem.top, greaterThanOrEqualTo(0));
+    expect(firstItem.bottom, lessThanOrEqualTo(height));
+    // Длинный список прокручивается внутри меню, а не растягивает его.
+    expect(find.byType(Scrollable), findsWidgets);
   });
 
   testWidgets('copy follows the closing answer of the last finished turn', (

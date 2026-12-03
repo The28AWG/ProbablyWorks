@@ -140,6 +140,63 @@ void main() {
     expect(workspace.state.openChatIds, ['c1', 'c3']);
   });
 
+  testWidgets('menu stays within a small screen', (tester) async {
+    const height = 240.0;
+    await tester.binding.setSurfaceSize(const Size(360, height));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final chats = StreamController<List<Chat>>.broadcast(sync: true);
+    addTearDown(chats.close);
+    final list = ChatListCubit(
+      _WorkspaceAgentApi(chats.stream),
+      ChatDraftStore.unbound(),
+    );
+    addTearDown(list.close);
+    final workspace = WorkspaceChatsCubit();
+    addTearDown(workspace.close);
+    final values = [
+      for (var index = 0; index < 12; index++)
+        _chat('c$index', 'Chat with a fairly long title $index'),
+    ];
+    workspace.restore(
+      ClientWorkspace(
+        chats: [
+          for (final chat in values)
+            ClientWorkspaceChat(id: chat.id, title: chat.title),
+        ],
+        activeChatId: values.first.id,
+      ),
+    );
+    chats.add(values);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: MultiBlocProvider(
+          providers: [
+            BlocProvider.value(value: list),
+            BlocProvider.value(value: workspace),
+          ],
+          child: const Scaffold(body: WorkspaceChatsMenu()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.workspaces_outline));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final firstItem = tester.getRect(find.byType(MenuItemButton).first);
+    expect(firstItem.top, greaterThanOrEqualTo(0));
+    expect(firstItem.bottom, lessThanOrEqualTo(height));
+    // Длинный список прокручивается внутри меню, а не растягивает его.
+    expect(find.byType(Scrollable), findsWidgets);
+  });
+
   testWidgets('shows transferred titles before the chat list loads', (
     tester,
   ) async {
