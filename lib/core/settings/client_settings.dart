@@ -41,6 +41,10 @@ abstract final class ClientSettingsKeys {
   /// включено; выключение хранится как `'false'`.
   static const attentionDigestEnabled = 'attentionDigestEnabled';
 
+  /// Показывать в шапке чата список недавних чатов. Отсутствие значения —
+  /// включено; выключение хранится как `'false'`.
+  static const showRecentChats = 'showRecentChats';
+
   /// Одноразовый перенос секретов GUI в keyring локального демона.
   static const daemonSecretsMigrated = 'daemonSecretsMigrated';
 
@@ -68,6 +72,7 @@ abstract final class ClientSettingsKeys {
     keybindings,
     modelSort,
     attentionDigestEnabled,
+    showRecentChats,
   ];
 }
 

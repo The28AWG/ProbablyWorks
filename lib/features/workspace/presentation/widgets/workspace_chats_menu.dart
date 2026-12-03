@@ -4,6 +4,7 @@ import 'package:app_ui/app_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/recent_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
@@ -29,8 +30,10 @@ class _WorkspaceChatsMenuState extends State<WorkspaceChatsMenu> {
   final _controller = MenuController();
 
   @override
-  Widget build(BuildContext context) =>
-      BlocBuilder<WorkspaceChatsCubit, WorkspaceChatsState>(
+  Widget build(BuildContext context) => BlocBuilder<RecentChatsCubit, bool>(
+    builder: (context, visible) {
+      if (!visible) return const SizedBox.shrink();
+      return BlocBuilder<WorkspaceChatsCubit, WorkspaceChatsState>(
         buildWhen: (previous, current) =>
             previous.openChatIds != current.openChatIds ||
             previous.openChatTitles != current.openChatTitles ||
@@ -106,34 +109,31 @@ class _WorkspaceChatsMenuState extends State<WorkspaceChatsMenu> {
               const Divider(height: AppSpacing.md),
               MenuItemButton(
                 style: itemStyle,
-                onPressed: _closeAll,
+                onPressed: _clearAll,
                 leadingIcon: const Icon(Icons.clear_all, size: 18),
-                child: Text(l10n.workspaceChatsCloseAll),
+                child: Text(l10n.workspaceChatsClearAll),
               ),
             ],
             builder: (context, controller, child) => IconButton(
               tooltip: l10n.workspaceChatsTitle,
-              icon: Badge.count(
-                count: state.openChatIds.length,
-                backgroundColor: scheme.primary,
-                textColor: scheme.onPrimary,
-                child: const Icon(Icons.workspaces_outline, size: 20),
-              ),
+              icon: const Icon(Icons.workspaces_outline, size: 20),
               onPressed: () =>
                   controller.isOpen ? controller.close() : controller.open(),
             ),
           );
         },
       );
+    },
+  );
 
-  /// Закрывает все чаты из списка и открывает стартовый экран.
+  /// Очищает список недавних и открывает стартовый экран.
   ///
-  /// Сами чаты остаются в истории: «закрыть» здесь значит убрать из набора
+  /// Сами чаты остаются в истории: «очистить» здесь значит убрать из набора
   /// недавних, а не удалить. Список закрывается до навигации, чтобы меню не
   /// осталось висеть поверх нового экрана.
-  void _closeAll() {
+  void _clearAll() {
     _controller.close();
-    context.read<WorkspaceChatsCubit>().closeAll();
+    context.read<WorkspaceChatsCubit>().clearAll();
     openNewChat(context);
   }
 

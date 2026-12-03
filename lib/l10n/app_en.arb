@@ -1374,8 +1374,8 @@
   "@workspaceChatsTitle": {
     "description": "Label of the list of chats opened in the current session."
   },
-  "workspaceChatsCloseAll": "Close all",
-  "@workspaceChatsCloseAll": {
+  "workspaceChatsClearAll": "Clear",
+  "@workspaceChatsClearAll": {
     "description": "Removes every chat from the recent list without deleting it from history."
   },
   "chatPresenceWorkspaceHandoffOpen": "Open workspace here",
@@ -2204,6 +2204,30 @@
   "settingsThemeDarkHint": "Always dark.",
   "@settingsThemeDarkHint": {
     "description": "Theme option hint: always dark."
+  },
+  "settingsRecentChatsTitle": "Recent chats",
+  "@settingsRecentChatsTitle": {
+    "description": "Settings section title for showing the recent chats list in the header."
+  },
+  "settingsRecentChatsHint": "The button in the chat header lists chats opened in the current session. Chats still open even when the button is hidden.",
+  "@settingsRecentChatsHint": {
+    "description": "Settings section hint for the recent chats button in the chat header."
+  },
+  "settingsRecentChatsOn": "Show",
+  "@settingsRecentChatsOn": {
+    "description": "Option: show the recent chats list."
+  },
+  "settingsRecentChatsOnHint": "The button appears when more than one chat is open.",
+  "@settingsRecentChatsOnHint": {
+    "description": "Option hint: the recent chats list is visible."
+  },
+  "settingsRecentChatsOff": "Hide",
+  "@settingsRecentChatsOff": {
+    "description": "Option: do not show the recent chats list."
+  },
+  "settingsRecentChatsOffHint": "The switcher does not appear in the header.",
+  "@settingsRecentChatsOffHint": {
+    "description": "Option hint: the recent chats list is hidden."
   },
   "settingsDigestTitle": "Digest after absence",
   "@settingsDigestTitle": {

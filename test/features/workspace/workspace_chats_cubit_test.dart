@@ -24,12 +24,58 @@ void main() {
         activeProjectId: 'p1',
       );
 
-    // Порядок появления, а не порядок переключений: полоса вкладок не должна
-    // прыгать при каждом возврате к первому чату.
+    // Свежие сверху: возврат к первому чату поднимает его в начало.
     expect(cubit.state.openChatIds, ['c1', 'c2']);
     expect(cubit.state.activeChatId, 'c1');
     expect(cubit.state.activeArea, ClientWorkspaceArea.projects);
     expect(cubit.state.activeProjectId, 'p1');
+  });
+
+  test('navigation sorts chats by the last visit', () {
+    final cubit = WorkspaceChatsCubit();
+    addTearDown(cubit.close);
+
+    cubit
+      ..observeNavigation(
+        activeChatId: 'c1',
+        activeArea: ClientWorkspaceArea.chats,
+        activeProjectId: null,
+      )
+      ..observeNavigation(
+        activeChatId: 'c2',
+        activeArea: ClientWorkspaceArea.chats,
+        activeProjectId: null,
+      );
+    expect(cubit.state.openChatIds, ['c2', 'c1']);
+
+    cubit.observeNavigation(
+      activeChatId: 'c1',
+      activeArea: ClientWorkspaceArea.chats,
+      activeProjectId: null,
+    );
+    expect(cubit.state.openChatIds, ['c1', 'c2']);
+  });
+
+  test('the thirteenth chat evicts the least recently visited', () {
+    final cubit = WorkspaceChatsCubit();
+    addTearDown(cubit.close);
+    cubit.rememberTitle('c0', 'Oldest');
+
+    for (var index = 0; index <= WorkspaceChatsCubit.maxOpenChats; index++) {
+      cubit.observeNavigation(
+        activeChatId: 'c$index',
+        activeArea: ClientWorkspaceArea.chats,
+        activeProjectId: null,
+      );
+    }
+
+    expect(
+      cubit.state.openChatIds,
+      hasLength(WorkspaceChatsCubit.maxOpenChats),
+    );
+    expect(cubit.state.openChatIds.first, 'c12');
+    expect(cubit.state.openChatIds, isNot(contains('c0')));
+    expect(cubit.state.openChatTitles, isNot(contains('c0')));
   });
 
   test('remembers a title of a chat outside the main list', () {
@@ -140,7 +186,7 @@ void main() {
         activeArea: ClientWorkspaceArea.projects,
         activeProjectId: 'p1',
       )
-      ..closeAll();
+      ..clearAll();
 
     expect(cubit.state.openChatIds, isEmpty);
     expect(cubit.state.openChatTitles, isEmpty);

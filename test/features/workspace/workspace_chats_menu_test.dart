@@ -5,7 +5,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/recent_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/handoff_request_banner.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_chats_menu.dart';
@@ -54,6 +56,9 @@ void main() {
           providers: [
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
+            BlocProvider(
+              create: (_) => RecentChatsCubit(MemoryClientSettings())..load(),
+            ),
           ],
           child: const Scaffold(body: WorkspaceChatsMenu()),
         ),
@@ -69,7 +74,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Recent chats'), findsOneWidget);
-    expect(find.text('Close all'), findsOneWidget);
+    expect(find.text('Clear'), findsOneWidget);
     final closeButtons = find.byIcon(Icons.close);
     expect(closeButtons, findsNWidgets(2));
     expect(find.text('Fix the build'), findsOneWidget);
@@ -120,6 +125,9 @@ void main() {
           providers: [
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
+            BlocProvider(
+              create: (_) => RecentChatsCubit(MemoryClientSettings())..load(),
+            ),
           ],
           child: const Scaffold(body: WorkspaceChatsMenu()),
         ),
@@ -178,6 +186,9 @@ void main() {
           providers: [
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
+            BlocProvider(
+              create: (_) => RecentChatsCubit(MemoryClientSettings())..load(),
+            ),
           ],
           child: const Scaffold(body: WorkspaceChatsMenu()),
         ),
@@ -195,6 +206,59 @@ void main() {
     expect(firstItem.bottom, lessThanOrEqualTo(height));
     // Длинный список прокручивается внутри меню, а не растягивает его.
     expect(find.byType(Scrollable), findsWidgets);
+  });
+
+  testWidgets('can be hidden by the interface setting', (tester) async {
+    final recent = RecentChatsCubit(
+      MemoryClientSettings({ClientSettingsKeys.showRecentChats: 'false'}),
+    );
+    await recent.load();
+    addTearDown(recent.close);
+    final chats = StreamController<List<Chat>>.broadcast(sync: true);
+    addTearDown(chats.close);
+    final list = ChatListCubit(
+      _WorkspaceAgentApi(chats.stream),
+      ChatDraftStore.unbound(),
+    );
+    addTearDown(list.close);
+    final workspace = WorkspaceChatsCubit();
+    addTearDown(workspace.close);
+    workspace.restore(
+      const ClientWorkspace(
+        chats: [
+          ClientWorkspaceChat(id: 'c1', title: 'Fix the build'),
+          ClientWorkspaceChat(id: 'c2', title: 'Review'),
+        ],
+        activeChatId: 'c1',
+      ),
+    );
+    chats.add([_chat('c1', 'Fix the build'), _chat('c2', 'Review')]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        localizationsDelegates: appLocalizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: MultiBlocProvider(
+          providers: [
+            BlocProvider.value(value: list),
+            BlocProvider.value(value: workspace),
+            BlocProvider.value(value: recent),
+          ],
+          child: const Scaffold(body: WorkspaceChatsMenu()),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byIcon(Icons.workspaces_outline), findsNothing);
+
+    await recent.setVisible(true);
+    await tester.pump();
+
+    expect(find.byIcon(Icons.workspaces_outline), findsOneWidget);
   });
 
   testWidgets('shows transferred titles before the chat list loads', (
@@ -227,6 +291,9 @@ void main() {
           providers: [
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
+            BlocProvider(
+              create: (_) => RecentChatsCubit(MemoryClientSettings())..load(),
+            ),
           ],
           child: const Scaffold(body: WorkspaceChatsMenu()),
         ),
@@ -278,6 +345,9 @@ void main() {
           providers: [
             BlocProvider.value(value: list),
             BlocProvider.value(value: workspace),
+            BlocProvider(
+              create: (_) => RecentChatsCubit(MemoryClientSettings())..load(),
+            ),
           ],
           child: const Scaffold(body: WorkspaceChatsMenu()),
         ),

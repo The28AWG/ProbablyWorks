@@ -282,6 +282,7 @@ void main() {
         ClientSettingsKeys.sidebarWidth: '320',
         ClientSettingsKeys.keybindings: '{"chat.new":"ctrl+n"}',
         ClientSettingsKeys.modelSort: 'price',
+        ClientSettingsKeys.showRecentChats: 'false',
         ClientSettingsKeys.agentProfiles: '[]',
       });
       await cubit.load();

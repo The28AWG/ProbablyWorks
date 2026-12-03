@@ -14,6 +14,7 @@ import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/palette/presentation/command_palette_host.dart';
 import 'package:probably_works/features/projects/presentation/bloc/projects_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/recent_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/workspace_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/widgets/presence_lifecycle.dart';
@@ -108,6 +109,9 @@ class _WorkspacePageState extends State<WorkspacePage> {
               ),
             ),
             BlocProvider(create: (_) => WorkspaceChatsCubit()),
+            BlocProvider(
+              create: (_) => RecentChatsCubit(getIt<ClientSettings>())..load(),
+            ),
           ],
           child: BlocListener<ChatListCubit, ChatListState>(
             // Удалённый чат не должен оставаться фантомным пунктом списка. Пустой

@@ -1374,8 +1374,8 @@
   "@workspaceChatsTitle": {
     "description": "Подпись списка чатов, открытых в текущей сессии."
   },
-  "workspaceChatsCloseAll": "Закрыть все",
-  "@workspaceChatsCloseAll": {
+  "workspaceChatsClearAll": "Очистить",
+  "@workspaceChatsClearAll": {
     "description": "Убрать все чаты из списка недавних, не удаляя их из истории."
   },
   "chatPresenceWorkspaceHandoffOpen": "Открыть рабочую область здесь",
@@ -2204,6 +2204,30 @@
   "settingsThemeDarkHint": "Всегда тёмное оформление.",
   "@settingsThemeDarkHint": {
     "description": "Пояснение к варианту темы: всегда тёмная."
+  },
+  "settingsRecentChatsTitle": "Недавние чаты",
+  "@settingsRecentChatsTitle": {
+    "description": "Заголовок раздела настроек: показывать ли список недавних чатов в шапке."
+  },
+  "settingsRecentChatsHint": "Кнопка в шапке чата показывает чаты, открытые в текущей сессии. Чаты продолжают открываться, даже если кнопку скрыть.",
+  "@settingsRecentChatsHint": {
+    "description": "Подсказка раздела настроек: кнопка недавних чатов в шапке."
+  },
+  "settingsRecentChatsOn": "Показывать",
+  "@settingsRecentChatsOn": {
+    "description": "Вариант: показывать список недавних чатов."
+  },
+  "settingsRecentChatsOnHint": "Кнопка появляется, когда открыто больше одного чата.",
+  "@settingsRecentChatsOnHint": {
+    "description": "Пояснение к варианту: список недавних чатов виден."
+  },
+  "settingsRecentChatsOff": "Скрывать",
+  "@settingsRecentChatsOff": {
+    "description": "Вариант: не показывать список недавних чатов."
+  },
+  "settingsRecentChatsOffHint": "Переключатель в шапке не показывается.",
+  "@settingsRecentChatsOffHint": {
+    "description": "Пояснение к варианту: список недавних чатов скрыт."
   },
   "settingsDigestTitle": "Дайджест после отсутствия",
   "@settingsDigestTitle": {

@@ -8,6 +8,7 @@ import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/settings/presentation/bloc/data_cubit.dart';
 import 'package:probably_works/features/settings/presentation/bloc/settings_cubit.dart';
+import 'package:probably_works/features/workspace/presentation/bloc/recent_chats_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/navigation/workspace_navigation.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
@@ -447,7 +448,12 @@ class _DataSettingsSectionState extends State<DataSettingsSection> {
       if (scope.client) {
         await settingsCubit.resetClientPreferences();
         await getIt<KeybindingService>().resetAll();
-        if (context.mounted) await context.read<SidebarCubit>().resetWidth();
+        if (context.mounted) {
+          final sidebar = context.read<SidebarCubit>();
+          final recentChats = context.read<RecentChatsCubit>();
+          await sidebar.resetWidth();
+          await recentChats.load();
+        }
       }
     } on Object catch (error) {
       if (context.mounted) {

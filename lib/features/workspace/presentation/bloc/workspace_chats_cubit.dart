@@ -17,7 +17,8 @@ class WorkspaceChatsState extends Equatable {
     this.activeProjectId,
   });
 
-  /// Открытые чаты в порядке появления. Активный чат входит в список.
+  /// Открытые чаты, свежие сверху. Активный чат входит в список и обычно
+  /// стоит первым.
   final List<String> openChatIds;
 
   /// Подписи открытых чатов, если сервер успел прислать их в handoff.
@@ -104,18 +105,21 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
   /// Запоминает, куда пользователь перешёл.
   ///
   /// Вызывается из presence-lifecycle на каждое изменение маршрута. Активный
-  /// чат добавляется в набор открытых, но не перемещается в конец: порядок
-  /// вкладок не должен прыгать при каждом переключении.
+  /// чат поднимается в начало: список отсортирован по последнему посещению.
+  /// При переполнении вытесняется самый давно просмотренный, то есть
+  /// последний элемент.
   void observeNavigation({
     String? activeChatId,
     required ClientWorkspaceArea activeArea,
     String? activeProjectId,
   }) {
     final open = [...state.openChatIds];
-    if (activeChatId != null && !open.contains(activeChatId)) {
-      open.add(activeChatId);
+    if (activeChatId != null) {
+      open
+        ..remove(activeChatId)
+        ..insert(0, activeChatId);
       while (open.length > maxOpenChats) {
-        open.removeAt(0);
+        open.removeLast();
       }
     }
     final sameChat = state.activeChatId == activeChatId;
@@ -175,11 +179,11 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
     );
   }
 
-  /// Убирает все чаты из рабочей области.
+  /// Очищает список недавних чатов.
   ///
-  /// Активный раздел и проект остаются: закрываются только чаты, а не место
+  /// Активный раздел и проект остаются: убираются только чаты, а не место
   /// работы. Маршрут на стартовый экран переводит вызывающая сторона.
-  void closeAll() {
+  void clearAll() {
     if (state.openChatIds.isEmpty) return;
     emit(
       state.copyWith(
@@ -251,7 +255,8 @@ class WorkspaceChatsCubit extends Cubit<WorkspaceChatsState> {
   /// Забывает рабочую область: например, при смене профиля.
   void clear() => emit(const WorkspaceChatsState());
 
-  /// Сравнивает порядок id: список недавних не должен переставляться молча.
+  /// Сравнивает порядок id: список недавних не должен переставляться без
+  /// изменения последнего посещения.
   static bool _sameOrder(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
     for (var index = 0; index < a.length; index++) {
