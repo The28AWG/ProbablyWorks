@@ -64,6 +64,13 @@ class SettingsRepository {
   /// Через сколько минут простоя среда выполнения выгружает локальную
   /// модель из памяти. `0` — никогда.
   static const keyLocalModelsAutoUnload = 'localModelsAutoUnload';
+
+  /// Выбранная модель локальной диктовки на этом хосте.
+  ///
+  /// Файлы модели лежат на хосте агента, поэтому выбор общий для всех
+  /// устройств профиля, а не хранится в настройках клиента.
+  static const keySpeechModel = 'speechModel';
+
   static const keyLastUsageContextPrefix = 'contextLength:';
   static const keyDailyBudgetPrefix = 'dailyBudget:';
   static const keyDailyUsagePrefix = 'dailyUsage:';
@@ -98,6 +105,7 @@ class SettingsRepository {
     keyLlamaCppEnabled,
     keyLlamaCppBaseUrl,
     keyLocalModelsAutoUnload,
+    keySpeechModel,
   ];
 
   /// Загружает kv-таблицу в память. Вызывается при старте, до первого чтения настроек.

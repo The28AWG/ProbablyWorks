@@ -1,0 +1,248 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/domain/speech.dart';
+import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
+import 'package:pw_agent/agent/interaction/interaction_broker.dart';
+import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_server/pw_server.dart';
+import 'package:test/test.dart';
+
+const _token = 'speech-token';
+
+void main() {
+  late _Backend backend;
+  late _Speech speech;
+  late ApiServer server;
+  late HttpClient client;
+  late String base;
+
+  setUp(() async {
+    backend = _Backend();
+    speech = _Speech();
+    server = ApiServer(
+      backend,
+      _token,
+      port: 0,
+      requireSession: false,
+      speechApi: speech,
+    );
+    final port = await server.start();
+    base = 'http://127.0.0.1:$port/api/v1';
+    client = HttpClient();
+  });
+
+  tearDown(() async {
+    client.close(force: true);
+    await server.stop();
+    await backend.dispose();
+  });
+
+  Future<Map<String, dynamic>> jsonRequest(
+    String method,
+    String path, {
+    Map<String, Object?>? body,
+  }) async {
+    final request = await client.openUrl(method, Uri.parse('$base$path'));
+    request.headers.set('Authorization', 'Bearer $_token');
+    if (body != null) {
+      request.headers.contentType = ContentType.json;
+      request.write(jsonEncode(body));
+    }
+    final response = await request.close();
+    expect(response.statusCode, lessThan(300));
+    if (response.statusCode == HttpStatus.noContent) return const {};
+    return jsonDecode(await utf8.decoder.bind(response).join())
+        as Map<String, dynamic>;
+  }
+
+  test('returns the speech catalog and changes models', () async {
+    final catalog = await jsonRequest('GET', '/speech');
+    expect(catalog['selectedId'], 'test');
+    final model = (catalog['models'] as List).single as Map;
+    expect(model['kind'], 'streaming');
+    expect(model['installed'], true);
+
+    await jsonRequest('POST', '/speech/models/test/install');
+    expect(speech.installed, contains('test'));
+
+    await jsonRequest('PUT', '/speech/model', body: {'id': 'test'});
+    expect(speech.selected, 'test');
+
+    await jsonRequest('DELETE', '/speech/models/test');
+    expect(speech.removed, contains('test'));
+  });
+
+  test('transcribes PCM16 bytes', () async {
+    final request = await client.postUrl(
+      Uri.parse('$base/speech/transcribe?model=test&sampleRate=16000'),
+    );
+    request.headers
+      ..set('Authorization', 'Bearer $_token')
+      ..contentType = ContentType.binary;
+    request.add(Uint8List.fromList([1, 2, 3, 4]));
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.ok);
+    final json = jsonDecode(await utf8.decoder.bind(response).join()) as Map;
+    expect(json['text'], 'hello');
+    expect(speech.lastPcm, [1, 2, 3, 4]);
+  });
+
+  test('maps a speech domain error to an HTTP response', () async {
+    speech.transcribeError = const SpeechException(
+      'model_missing',
+      'speech model is not installed',
+    );
+    final request = await client.postUrl(
+      Uri.parse('$base/speech/transcribe?model=test&sampleRate=16000'),
+    );
+    request.headers
+      ..set('Authorization', 'Bearer $_token')
+      ..contentType = ContentType.binary;
+    request.add(Uint8List.fromList([1, 2]));
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.notFound);
+    final json = jsonDecode(await utf8.decoder.bind(response).join()) as Map;
+    expect((json['error'] as Map)['code'], 'model_missing');
+  });
+
+  test('rejects an invalid sample rate', () async {
+    final request = await client.postUrl(
+      Uri.parse('$base/speech/transcribe?model=test&sampleRate=-1'),
+    );
+    request.headers
+      ..set('Authorization', 'Bearer $_token')
+      ..contentType = ContentType.binary;
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.badRequest);
+    final json = jsonDecode(await utf8.decoder.bind(response).join()) as Map;
+    expect((json['error'] as Map)['code'], 'bad_sample_rate');
+  });
+
+  test('streams audio over WebSocket and returns the final text', () async {
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${Uri.parse(base).port}/api/v1/speech/stream'
+      '?model=test&sampleRate=16000',
+      protocols: ['pw-speech-v1', 'bearer.$_token'],
+    );
+    addTearDown(socket.close);
+    final messages = StreamIterator<dynamic>(socket);
+    addTearDown(messages.cancel);
+
+    socket.add(Uint8List.fromList([1, 2]));
+    expect(await messages.moveNext(), isTrue);
+    final partial = messages.current;
+    expect(jsonDecode('$partial')['type'], 'partial');
+
+    socket.add(jsonEncode({'type': 'stop'}));
+    if (!await messages.moveNext()) fail('final event is missing');
+    final finalMessage = messages.current;
+    expect(jsonDecode('$finalMessage')['type'], 'final');
+    expect(jsonDecode('$finalMessage')['text'], 'hello');
+  });
+}
+
+final class _Backend implements AgentApi {
+  @override
+  Stream<AgentEvent> get events => const Stream.empty();
+
+  @override
+  Stream<ApprovalRequest> get approvals => const Stream.empty();
+
+  @override
+  Stream<UserQuestion> get questions => const Stream.empty();
+
+  @override
+  Stream<EditFileChangesRequest> get editChanges => const Stream.empty();
+
+  @override
+  Set<String> get runningChatIds => const {};
+
+  @override
+  Set<String> get waitingChatIds => const {};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('AgentApi is not used in this test');
+
+  Future<void> dispose() => Future<void>.value();
+}
+
+final class _Speech implements SpeechApi {
+  final installed = <String>[];
+  final removed = <String>[];
+  String? selected;
+  List<int>? lastPcm;
+  Object? transcribeError;
+
+  @override
+  Future<SpeechCatalog> speechCatalog() async => const SpeechCatalog(
+    selectedId: 'test',
+    models: [
+      SpeechModelInfo(
+        id: 'test',
+        title: 'Test streaming',
+        kind: SpeechModelKind.streaming,
+        languages: ['ru'],
+        sizeBytes: 42,
+        installed: true,
+      ),
+    ],
+  );
+
+  @override
+  Future<void> installSpeechModel(String id) async => installed.add(id);
+
+  @override
+  Future<void> cancelSpeechModelInstall(String id) => Future<void>.value();
+
+  @override
+  Future<void> removeSpeechModel(String id) async => removed.add(id);
+
+  @override
+  Future<void> selectSpeechModel(String id) async => selected = id;
+
+  @override
+  Future<String> transcribeSpeech({
+    required String modelId,
+    required Uint8List pcm16,
+    int sampleRate = 16000,
+  }) async {
+    if (transcribeError case final error?) throw error;
+    lastPcm = pcm16.toList();
+    return 'hello';
+  }
+
+  @override
+  Future<SpeechStreamHandle> openSpeechStream(
+    String modelId, {
+    int sampleRate = 16000,
+  }) async => _Handle();
+}
+
+final class _Handle implements SpeechStreamHandle {
+  final _events = StreamController<SpeechStreamEvent>.broadcast();
+
+  @override
+  Stream<SpeechStreamEvent> get events => _events.stream;
+
+  @override
+  void addPcm16(Uint8List bytes) {
+    _events.add(SpeechStreamEvent.partial('hel'));
+  }
+
+  @override
+  Future<String> finish() async {
+    await _events.close();
+    return 'hello';
+  }
+
+  @override
+  Future<void> cancel() async {
+    await _events.close();
+  }
+}

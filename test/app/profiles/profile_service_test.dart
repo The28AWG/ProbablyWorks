@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:probably_works/app/profiles/agent_profile.dart';
@@ -19,6 +20,8 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
@@ -66,6 +69,7 @@ void main() {
         plugins: _FakePluginApi(),
         audit: _FakeSecurityAuditApi(),
         push: push ?? _FakePushApi(),
+        speech: _FakeSpeechApi(),
         mode: mode,
       ),
     )),
@@ -132,6 +136,7 @@ void main() {
           plugins: _FakePluginApi(),
           audit: _FakeSecurityAuditApi(),
           push: _FakePushApi(),
+          speech: _FakeSpeechApi(),
           mode: LocalRuntimeMode.localDaemon,
         ),
       );
@@ -437,4 +442,35 @@ final class _MigrationHostsApi implements HostsApi {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('not used in migration test');
+}
+
+final class _FakeSpeechApi implements SpeechApi {
+  @override
+  Future<SpeechCatalog> speechCatalog() async =>
+      const SpeechCatalog(models: [], selectedId: null);
+
+  @override
+  Future<void> installSpeechModel(String id) => Future<void>.value();
+
+  @override
+  Future<void> cancelSpeechModelInstall(String id) => Future<void>.value();
+
+  @override
+  Future<void> removeSpeechModel(String id) => Future<void>.value();
+
+  @override
+  Future<void> selectSpeechModel(String id) => Future<void>.value();
+
+  @override
+  Future<String> transcribeSpeech({
+    required String modelId,
+    required Uint8List pcm16,
+    int sampleRate = 16000,
+  }) async => '';
+
+  @override
+  Future<SpeechStreamHandle> openSpeechStream(
+    String modelId, {
+    int sampleRate = 16000,
+  }) => throw UnimplementedError();
 }

@@ -5,11 +5,14 @@ import 'package:probably_works/app/guards/api_key_guard.dart';
 import 'package:probably_works/app/profiles/local_agent_apis.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/core/storage/background_local_storage.dart';
+import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
+import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/local_agent_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
+import 'package:pw_agent/agent/api/local_speech_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
@@ -55,6 +58,11 @@ Future<void> configureEmbeddedAgentDependencies() async {
             secrets: secrets,
           ),
   );
+  getIt
+    ..registerLazySingleton<MicrophoneRecorder>(PlatformMicrophoneRecorder.new)
+    ..registerLazySingleton<MicrophoneMonitor>(
+      () => MicrophoneMonitor(getIt<MicrophoneRecorder>()),
+    );
   await agent.configureAgentDependencies();
   // Guard создан раньше агентских зависимостей: подключаем каталог сейчас.
   getIt<ApiKeyGuard>().hasProvider = () =>
@@ -71,6 +79,7 @@ Future<void> configureEmbeddedAgentDependencies() async {
       plugins: getIt<PluginApi>(),
       audit: getIt<SecurityAuditApi>(),
       push: getIt<PushApi>(),
+      speech: getIt<LocalSpeechApi>(),
     ),
   );
 }

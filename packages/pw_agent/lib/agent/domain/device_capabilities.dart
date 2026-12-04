@@ -29,8 +29,9 @@ final class DeviceCapabilities {
 
   /// Возможности обычного desktop-клиента: полный diff, терминал и решения.
   ///
-  /// `readState`, `camera` и `voice` пока не реализованы в интерфейсе, поэтому
-  /// даже полный манифест их не обещает. Handoff чата поддерживается всеми
+  /// `readState` и `camera` пока не реализованы в интерфейсе, поэтому даже
+  /// полный манифест их не обещает. `voice` включается клиентом динамически,
+  /// когда есть разрешение и микрофон. Handoff чата поддерживается всеми
   /// нашими поверхностями: баннер подтверждения и переход в чат работают и на
   /// телефоне.
   static const desktop = DeviceCapabilities(
@@ -97,6 +98,9 @@ final class DeviceCapabilities {
   final bool camera;
 
   /// Устройство умеет принимать голосовой ввод.
+  ///
+  /// Клиент объявляет это только при выданном разрешении и найденном
+  /// микрофоне; значение меняется на ходу через `PUT /client/capabilities`.
   final bool voice;
 
   /// Устройство умеет показывать и выполнять действия подтверждения.
@@ -247,6 +251,34 @@ final class DeviceCapabilities {
 
   /// Строка для колонки реестра устройств.
   String encode() => jsonEncode(toJson());
+
+  /// Копия манифеста с изменёнными полями.
+  ///
+  /// Нужна динамическому манифесту: микрофон и камера меняются во время
+  /// работы, а остальные возможности устройства остаются прежними.
+  DeviceCapabilities copyWith({
+    bool? diffView,
+    bool? terminal,
+    bool? camera,
+    bool? voice,
+    bool? approvalActions,
+    bool? readState,
+    bool? handoff,
+    bool? workspace,
+    bool? follow,
+    int? maxPayload,
+  }) => DeviceCapabilities(
+    diffView: diffView ?? this.diffView,
+    terminal: terminal ?? this.terminal,
+    camera: camera ?? this.camera,
+    voice: voice ?? this.voice,
+    approvalActions: approvalActions ?? this.approvalActions,
+    readState: readState ?? this.readState,
+    handoff: handoff ?? this.handoff,
+    workspace: workspace ?? this.workspace,
+    follow: follow ?? this.follow,
+    maxPayload: maxPayload ?? this.maxPayload,
+  );
 
   @override
   bool operator ==(Object other) =>

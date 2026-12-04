@@ -241,6 +241,13 @@ POST   /api/v1/models/files/clear
 PUT    /api/v1/models/files/auto-unload       {"minutes": 30}
 PATCH  /api/v1/models/files/{id}
 DELETE /api/v1/models/files/{id}
+GET    /api/v1/speech
+POST   /api/v1/speech/models/{id}/install
+POST   /api/v1/speech/models/{id}/cancel
+DELETE /api/v1/speech/models/{id}
+PUT    /api/v1/speech/model                   {"id": "vosk-ru-streaming"}
+POST   /api/v1/speech/transcribe?model=...&sampleRate=16000  тело — PCM16LE mono
+GET    /api/v1/speech/stream?model=...&sampleRate=16000      WebSocket: PCM16 и JSON-события
 
 GET    /api/v1/data/usage
 POST   /api/v1/data/history/clear             {"olderThanDays": 30}

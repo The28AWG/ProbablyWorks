@@ -892,6 +892,36 @@ const mutatingRoutes = <MutatingRouteContract>[
     'event:localModels',
     handler: '_deleteModelFile',
   ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/speech/models/{id}/install',
+    'local:speech catalog is polled; only files on the agent change',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/speech/models/{id}/cancel',
+    'local:speech catalog is polled; only files on the agent change',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'DELETE',
+    '/api/v1/speech/models/{id}',
+    'local:speech catalog is polled; only files on the agent change',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'PUT',
+    '/api/v1/speech/model',
+    'local:speech catalog is polled; selected model is agent-local',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/speech/transcribe',
+    'local:audio is recognized for the caller and not stored',
+    handler: '_speechTranscribe',
+  ),
 
   // Данные.
   MutatingRouteContract(
@@ -1055,6 +1085,7 @@ const mutatingBranchBudget = <String, int>{
   '_routeDevicePush': 3,
   '_routeGuestHandoff': 3,
   '_routeProjects': 6,
+  '_routeSpeech': 5,
 };
 
 /// Быстрый поиск по методу и шаблону пути.

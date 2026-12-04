@@ -12,6 +12,7 @@ import 'package:probably_works/app/theme/theme_controller.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/core/platform/client_info.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
+import 'package:probably_works/features/dictation/presentation/widgets/speech_settings_section.dart';
 import 'package:probably_works/features/models/presentation/model_format.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_picker_dialog.dart';
 import 'package:probably_works/features/settings/presentation/bloc/settings_cubit.dart';
@@ -746,6 +747,7 @@ class _SettingsViewState extends State<_SettingsView> {
         ),
       ],
     ),
+    const SpeechSettingsSection(),
     const RecentChatsSettingsSection(),
     const AttentionDigestSettingsSection(),
     AppSection(

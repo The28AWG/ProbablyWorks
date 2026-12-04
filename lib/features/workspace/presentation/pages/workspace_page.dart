@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +14,10 @@ import 'package:probably_works/app/ui/undo_snack_bar_host.dart';
 import 'package:probably_works/core/outbox/chat_outbox.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
+import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
+import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
+import 'package:probably_works/features/dictation/presentation/dictation_scope.dart';
 import 'package:probably_works/features/palette/presentation/command_palette_host.dart';
 import 'package:probably_works/features/projects/presentation/bloc/projects_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/recent_chats_cubit.dart';
@@ -40,16 +46,45 @@ class WorkspacePage extends StatefulWidget {
 }
 
 class _WorkspacePageState extends State<WorkspacePage> {
+  DictationCubit? _dictation;
+
   @override
   void initState() {
     super.initState();
     _bindDrafts();
+    _bindDictation();
   }
 
   @override
   void didUpdateWidget(covariant WorkspacePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.profileId != widget.profileId) _bindDrafts();
+    if (oldWidget.profileId != widget.profileId) {
+      _bindDrafts();
+      _bindDictation();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_dictation?.close());
+    super.dispose();
+  }
+
+  /// Диктовка принадлежит профилю: у разных агентов свои модели и микрофон.
+  void _bindDictation() {
+    unawaited(_dictation?.close());
+    _dictation = null;
+    if (!getIt.isRegistered<MicrophoneRecorder>() ||
+        !getIt.isRegistered<MicrophoneMonitor>()) {
+      return;
+    }
+    final service = getIt<ProfileService>();
+    final profile = service.byId(widget.profileId) ?? AgentProfile.local();
+    _dictation = DictationCubit(
+      service.speechApiFor(profile),
+      getIt<MicrophoneRecorder>(),
+      getIt<MicrophoneMonitor>(),
+    )..load();
   }
 
   /// Черновики принадлежат профилю. Привязка не должна жить в `build`:
@@ -66,7 +101,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
     final profile = service.byId(widget.profileId) ?? AgentProfile.local();
     final agentApi = service.agentApiFor(profile);
     final chatApi = service.chatApiFor(profile);
-    return ProfileScope(
+    final scope = ProfileScope(
       profile: profile,
       agentApi: agentApi,
       chatApi: chatApi,
@@ -78,6 +113,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
       pluginApi: service.pluginApiFor(profile),
       securityAuditApi: service.securityAuditApiFor(profile),
       pushApi: service.pushApiFor(profile),
+      speechApi: service.speechApiFor(profile),
       child: BackendStatusHost(
         api: agentApi,
         child: MultiBlocProvider(
@@ -143,6 +179,9 @@ class _WorkspacePageState extends State<WorkspacePage> {
         ),
       ),
     );
+    final dictation = _dictation;
+    if (dictation == null) return scope;
+    return DictationScope(cubit: dictation, child: scope);
   }
 }
 

@@ -120,6 +120,9 @@ Future<void> main(List<String> arguments) async {
     if (_findContaining(daemon, 'flutter_pty2').isEmpty) {
       errors.add('${daemon.path}: нет нативной библиотеки flutter_pty2');
     }
+    if (_findContaining(daemon, 'sherpa-onnx-c-api').isEmpty) {
+      errors.add('${daemon.path}: нет нативной библиотеки sherpa-onnx');
+    }
   }
 
   if (errors.isNotEmpty) {

@@ -11,6 +11,7 @@ import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/local_agent_api.dart';
 import 'package:pw_agent/agent/api/local_chat_api.dart';
+import 'package:pw_agent/agent/api/local_speech_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
@@ -22,6 +23,7 @@ import 'package:pw_agent/agent/plugins/plugin_registry.dart';
 import 'package:pw_agent/agent/project/project_lifecycle.dart';
 import 'package:pw_agent/agent/recovery/startup_recovery.dart';
 import 'package:pw_agent/agent/schedule/task_scheduler.dart';
+import 'package:pw_agent/agent/speech/speech_service.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/agent_di.dart';
@@ -176,6 +178,7 @@ Future<int> runDaemon(List<String> args) async {
     pluginApi: getIt<PluginApi>(),
     securityAuditApi: getIt<SecurityAuditApi>(),
     pushApi: getIt<PushApi>(),
+    speechApi: getIt<LocalSpeechApi>(),
     accessLog: accessLog,
     web: web,
     allowedOrigins: options.allowedOrigins.toSet(),
@@ -251,6 +254,9 @@ Future<int> runDaemon(List<String> args) async {
   // Освобождаем нативные модели до закрытия БД и выхода процесса.
   if (getIt.isRegistered<LocalModelsService>()) {
     await getIt<LocalModelsService>().shutdown();
+  }
+  if (getIt.isRegistered<SpeechService>()) {
+    await getIt<SpeechService>().shutdown();
   }
   if (paths.daemonInfo.existsSync()) paths.daemonInfo.deleteSync();
   await getIt<AppDatabase>().close();

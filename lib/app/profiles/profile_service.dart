@@ -21,6 +21,8 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/notify/app_notifier.dart';
@@ -76,6 +78,10 @@ class ProfileService {
   final _remote = <String, RemoteAgentApi>{};
   final _listeners = <String, List<StreamSubscription<Object?>>>{};
   final _tokens = <String, String>{};
+
+  /// Текущий манифест устройства. Меняется при подключении и отключении
+  /// микрофона, а не только при старте приложения.
+  DeviceCapabilities? _deviceCapabilities;
 
   /// Общие запросы присутствия на профиль.
   ///
@@ -157,6 +163,30 @@ class ProfileService {
   AgentApi agentApiFor(AgentProfile profile) =>
       profile.isLocal ? _local.value.agent : _remoteFor(profile);
 
+  /// API диктовки: модели живут на хосте агента, звук присылает клиент.
+  SpeechApi speechApiFor(AgentProfile profile) =>
+      profile.isLocal ? _local.value.speech : _remoteFor(profile);
+
+  /// Обновляет манифест возможностей текущего устройства.
+  ///
+  /// Новые клиенты получат его в рукопожатии, уже подключённые — отдельным
+  /// `PUT /client/capabilities`. Локальному встроенному агенту обновление не
+  /// нужно, а демону — нужно так же, как удалённому серверу.
+  void updateDeviceCapabilities(DeviceCapabilities capabilities) {
+    if (_deviceCapabilities == capabilities) return;
+    _deviceCapabilities = capabilities;
+    for (final api in _remote.values) {
+      unawaited(api.updateCapabilities(capabilities));
+    }
+    // Локальный демон — тоже удалённый клиент, но его API лежит не в _remote.
+    if (_local.modeOrNull == LocalRuntimeMode.localDaemon) {
+      final local = _local.value.agent;
+      if (local is RemoteAgentApi) {
+        unawaited(local.updateCapabilities(capabilities));
+      }
+    }
+  }
+
   ChatApi chatApiFor(AgentProfile profile) =>
       profile.isLocal ? _local.value.chat : _remoteFor(profile);
 
@@ -184,7 +214,7 @@ class ProfileService {
       baseUri: baseUri,
       token: _tokens[profile.id] ?? '',
       clientHeaders: _clientInfo.headers,
-      capabilities: _clientInfo.capabilities,
+      capabilities: _deviceCapabilities ?? _clientInfo.capabilities,
       mode: ClientSessionMode.monitor,
       sessionStore: _clientSessionStore,
       sessionChannel: _clientSessionChannel,
@@ -500,7 +530,7 @@ class ProfileService {
       baseUri: baseUri,
       token: _tokens[profile.id] ?? '',
       clientHeaders: _clientInfo.headers,
-      capabilities: _clientInfo.capabilities,
+      capabilities: _deviceCapabilities ?? _clientInfo.capabilities,
       sessionStore: _clientSessionStore,
       sessionChannel: _clientSessionChannel,
       deviceCredentials: _credentials,

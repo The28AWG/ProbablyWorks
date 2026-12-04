@@ -5680,5 +5680,188 @@
   "undoSettingsChanged": "Agent settings changed",
   "@undoSettingsChanged": {
     "description": "Undo banner after agent settings were changed."
+  },
+  "dictationButton": "Dictate",
+  "@dictationButton": {
+    "description": "Tooltip of the microphone button in the composer."
+  },
+  "dictationStop": "Stop dictation",
+  "@dictationStop": {
+    "description": "Tooltip of the microphone button while recording."
+  },
+  "dictationStart": "Start dictation",
+  "@dictationStart": {
+    "description": "Button that closes the model dialog and starts recording."
+  },
+  "dictationTranscribing": "Transcribing…",
+  "@dictationTranscribing": {
+    "description": "Tooltip of the microphone button while speech is being recognized."
+  },
+  "dictationListening": "Listening…",
+  "@dictationListening": {
+    "description": "Status while the microphone is recording."
+  },
+  "dictationPreparing": "Preparing…",
+  "@dictationPreparing": {
+    "description": "Status while the speech stream is connecting."
+  },
+  "dictationCancel": "Cancel dictation",
+  "@dictationCancel": {
+    "description": "Button that cancels the current dictation."
+  },
+  "dictationTitle": "Voice dictation",
+  "@dictationTitle": {
+    "description": "Title of the speech recognition section in settings."
+  },
+  "dictationDescription": "Audio is streamed to the agent and recognized locally with sherpa-onnx. It is not saved and does not leave your devices.",
+  "@dictationDescription": {
+    "description": "Description of the local speech recognition section."
+  },
+  "dictationModelRuHint": "Streaming Russian model with a small download. Best for dictation in Russian.",
+  "@dictationModelRuHint": {
+    "description": "Short description of the Russian streaming model."
+  },
+  "dictationModelEnHint": "Streaming English model. Best for dictation in English.",
+  "@dictationModelEnHint": {
+    "description": "Short description of the English streaming model."
+  },
+  "dictationModelWhisperHint": "Offline multilingual model for uploaded audio. Live dictation does not use it.",
+  "@dictationModelWhisperHint": {
+    "description": "Short description of the offline Whisper model."
+  },
+  "dictationModelGenericHint": "Speech recognition model.",
+  "@dictationModelGenericHint": {
+    "description": "Fallback description for an unknown speech model."
+  },
+  "dictationModelInstalled": "Installed, {size}",
+  "@dictationModelInstalled": {
+    "description": "Status of a downloaded speech model with its size.",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationModelNotInstalled": "Not installed, {size}",
+  "@dictationModelNotInstalled": {
+    "description": "Status of a speech model that still has to be downloaded.",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationProgress": "{percent}%",
+  "@dictationProgress": {
+    "description": "Download progress of a speech model.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "dictationDownload": "Download",
+  "@dictationDownload": {
+    "description": "Button that downloads a speech model."
+  },
+  "dictationCancelDownload": "Stop",
+  "@dictationCancelDownload": {
+    "description": "Button that cancels a speech model download."
+  },
+  "dictationDeleteModel": "Delete model",
+  "@dictationDeleteModel": {
+    "description": "Tooltip of the button that deletes a speech model."
+  },
+  "dictationDeleteTitle": "Delete the {name} model?",
+  "@dictationDeleteTitle": {
+    "description": "Confirmation title before deleting a speech model.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationDeleteMessage": "Dictation will be unavailable until you download a model again.",
+  "@dictationDeleteMessage": {
+    "description": "Warning in the speech model deletion dialog."
+  },
+  "dictationMissingTitle": "Choose a dictation model",
+  "@dictationMissingTitle": {
+    "description": "Title of the dialog shown when dictation has no model yet."
+  },
+  "dictationMissingMessage": "Recognition runs on the agent and does not send audio to the cloud. The model is downloaded once.",
+  "@dictationMissingMessage": {
+    "description": "Explanation before downloading the first speech model."
+  },
+  "dictationNoStreamingModels": "This agent has no streaming speech models.",
+  "@dictationNoStreamingModels": {
+    "description": "Empty state when the agent catalog has no streaming models."
+  },
+  "dictationModelMissing": "Choose and download a dictation model first.",
+  "@dictationModelMissing": {
+    "description": "Error when dictation starts without an installed streaming model."
+  },
+  "dictationStreamingModelRequired": "Live dictation needs a streaming model. The selected model is offline.",
+  "@dictationStreamingModelRequired": {
+    "description": "Error when only an offline model is installed."
+  },
+  "dictationUnsupported": "Speech recognition is unavailable on this agent.",
+  "@dictationUnsupported": {
+    "description": "Error when the agent cannot load sherpa-onnx."
+  },
+  "dictationMicrophoneMissing": "No microphone found. Connect one and refresh.",
+  "@dictationMicrophoneMissing": {
+    "description": "Status when no audio input device is available."
+  },
+  "dictationMicrophoneLost": "The microphone was disconnected. Recording stopped.",
+  "@dictationMicrophoneLost": {
+    "description": "Error when the microphone disappears during recording."
+  },
+  "dictationPermissionDenied": "Microphone access is denied. Allow it in the system settings.",
+  "@dictationPermissionDenied": {
+    "description": "Error when the user did not grant microphone permission."
+  },
+  "dictationAllowMicrophone": "Allow",
+  "@dictationAllowMicrophone": {
+    "description": "Button that requests microphone permission."
+  },
+  "dictationRefreshMicrophone": "Refresh",
+  "@dictationRefreshMicrophone": {
+    "description": "Button that rechecks audio input devices."
+  },
+  "dictationMicrophoneReady": "Microphone: {name}",
+  "@dictationMicrophoneReady": {
+    "description": "Current microphone in the settings.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationMicrophoneUnknown": "default device",
+  "@dictationMicrophoneUnknown": {
+    "description": "Fallback microphone label."
+  },
+  "dictationModelFailed": "Cannot prepare the model: {error}",
+  "@dictationModelFailed": {
+    "description": "Error while installing or loading a speech model.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationFailed": "Dictation failed: {error}",
+  "@dictationFailed": {
+    "description": "Generic dictation error with a technical detail.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationEmptySpeech": "No speech recognized. Try again.",
+  "@dictationEmptySpeech": {
+    "description": "Result when the recording contains no recognized speech."
   }
 }

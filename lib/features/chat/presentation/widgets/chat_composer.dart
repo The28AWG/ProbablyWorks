@@ -9,6 +9,8 @@ import 'package:probably_works/features/chat/presentation/widgets/chat_motion.da
 import 'package:probably_works/features/chat/presentation/widgets/composer_input.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_autocomplete.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
+import 'package:probably_works/features/dictation/presentation/widgets/dictation_button.dart';
+import 'package:probably_works/features/dictation/presentation/widgets/dictation_status.dart';
 import 'package:probably_works/features/models/presentation/reasoning_labels.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -184,6 +186,7 @@ class ChatComposer extends StatelessWidget {
                   ),
                 ),
               ),
+              const DictationStatus(),
               AnimatedSize(
                 duration: AppDurations.fast,
                 curve: Curves.easeOutCubic,
@@ -230,6 +233,7 @@ class ChatComposer extends StatelessWidget {
                     onReasoningSelected: onReasoningSelected,
                   ),
                   const SizedBox(width: AppSpacing.xs),
+                  DictationButton(controller: controller),
                   Expanded(child: settings),
                   _ActionSlot(
                     controller: controller,

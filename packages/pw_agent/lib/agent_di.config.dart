@@ -30,6 +30,7 @@ import 'agent/api/local_plugin_api.dart' as _i929;
 import 'agent/api/local_projects_api.dart' as _i623;
 import 'agent/api/local_push_api.dart' as _i979;
 import 'agent/api/local_security_audit_api.dart' as _i967;
+import 'agent/api/local_speech_api.dart' as _i304;
 import 'agent/api/mcp_api.dart' as _i151;
 import 'agent/api/plugin_api.dart' as _i60;
 import 'agent/api/projects_api.dart' as _i346;
@@ -53,6 +54,7 @@ import 'agent/project/project_lifecycle.dart' as _i475;
 import 'agent/recovery/startup_recovery.dart' as _i262;
 import 'agent/schedule/scheduled_task_repository.dart' as _i453;
 import 'agent/schedule/task_scheduler.dart' as _i778;
+import 'agent/speech/speech_service.dart' as _i132;
 import 'agent/state/domain_change_bus.dart' as _i206;
 import 'agent/state/session_state_service.dart' as _i154;
 import 'agent/tools/self_tool_handler.dart' as _i865;
@@ -198,6 +200,15 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i906.ChatRepository>(),
         gh<_i206.DomainChangeBus>(),
       ),
+    );
+    gh.lazySingleton<_i132.SpeechService>(
+      () => _i132.SpeechService(
+        gh<_i342.AppPaths>(),
+        gh<_i384.SettingsRepository>(),
+      ),
+    );
+    gh.lazySingleton<_i304.LocalSpeechApi>(
+      () => _i304.LocalSpeechApi(gh<_i132.SpeechService>()),
     );
     gh.lazySingleton<_i262.StartupRecovery>(
       () => _i262.StartupRecovery(

@@ -26,6 +26,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
 import 'package:pw_agent/agent/api/state_events_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
@@ -43,6 +44,7 @@ import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/search.dart';
+import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
 import 'package:pw_agent/agent/exec/active_exec_registry.dart';
@@ -69,6 +71,7 @@ import 'package:pw_agent/providers/ai/model_catalog.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
 import 'package:pw_client/src/client_session.dart';
 import 'package:uuid/uuid.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// [AgentApi] поверх HTTP/SSE.
 ///
@@ -106,7 +109,8 @@ class RemoteAgentApi
         AttentionDigestApi,
         AttentionSnoozeApi,
         AttentionPauseApi,
-        UndoApi {
+        UndoApi,
+        SpeechApi {
   RemoteAgentApi({
     required this.baseUri,
     required this.token,
@@ -5095,6 +5099,109 @@ class RemoteAgentApi
         }
     }
   }
+
+  @override
+  Future<SpeechCatalog> speechCatalog() async {
+    final json = await _send('GET', '/speech');
+    final map = _asMap(json);
+    return SpeechCatalog(
+      supported: map['supported'] != false,
+      selectedId: map['selectedId'] is String
+          ? map['selectedId'] as String
+          : null,
+      error: map['error'] is String ? map['error'] as String : null,
+      models: [
+        for (final raw in map['models'] as List? ?? const [])
+          if (raw is Map) _speechModel(Map<String, dynamic>.from(raw)),
+      ],
+    );
+  }
+
+  @override
+  Future<void> installSpeechModel(String id) async {
+    await _send('POST', '/speech/models/${Uri.encodeComponent(id)}/install');
+  }
+
+  @override
+  Future<void> cancelSpeechModelInstall(String id) async {
+    await _send('POST', '/speech/models/${Uri.encodeComponent(id)}/cancel');
+  }
+
+  @override
+  Future<void> removeSpeechModel(String id) async {
+    await _send('DELETE', '/speech/models/${Uri.encodeComponent(id)}');
+  }
+
+  @override
+  Future<void> selectSpeechModel(String id) async {
+    await _send('PUT', '/speech/model', body: {'id': id});
+  }
+
+  @override
+  Future<String> transcribeSpeech({
+    required String modelId,
+    required Uint8List pcm16,
+    int sampleRate = 16000,
+  }) async {
+    await _ensureSession();
+    final request =
+        http.Request(
+            'POST',
+            _url('/speech/transcribe').replace(
+              queryParameters: {'model': modelId, 'sampleRate': '$sampleRate'},
+            ),
+          )
+          ..headers.addAll({
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/octet-stream',
+            for (final entry in clientHeaders.entries) entry.key: entry.value,
+            _clientSessionHeader: ?_sessionId,
+          })
+          ..bodyBytes = pcm16;
+    final streamed = await _client.send(request).timeout(timeout);
+    final response = await http.Response.fromStream(streamed).timeout(timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw _error(response);
+    }
+    final decoded = jsonDecode(response.body);
+    return decoded is Map ? '${decoded['text'] ?? ''}' : '';
+  }
+
+  @override
+  Future<SpeechStreamHandle> openSpeechStream(
+    String modelId, {
+    int sampleRate = 16000,
+  }) async {
+    final basePath = baseUri.path.replaceAll(RegExp(r'/+$'), '');
+    final uri = baseUri.replace(
+      scheme: baseUri.scheme == 'https' ? 'wss' : 'ws',
+      path: '$basePath/api/v1/speech/stream',
+      queryParameters: {'model': modelId, 'sampleRate': '$sampleRate'},
+    );
+    final channel = WebSocketChannel.connect(
+      uri,
+      protocols: ['pw-speech-v1', 'bearer.$token'],
+    );
+    await channel.ready.timeout(timeout);
+    return _RemoteSpeechStream(channel);
+  }
+
+  SpeechModelInfo _speechModel(Map<String, dynamic> map) => SpeechModelInfo(
+    id: '${map['id'] ?? ''}',
+    title: '${map['title'] ?? ''}',
+    kind: map['kind'] == 'offline'
+        ? SpeechModelKind.offline
+        : SpeechModelKind.streaming,
+    languages: [
+      for (final language in map['languages'] as List? ?? const [])
+        if (language is String) language,
+    ],
+    sizeBytes: _int(map, 'sizeBytes'),
+    installed: map['installed'] == true,
+    installing: map['installing'] == true,
+    receivedBytes: _int(map, 'receivedBytes'),
+    error: map['error'] is String ? map['error'] as String : null,
+  );
 }
 
 Project _project(Map<String, dynamic> json) => Project(
@@ -6426,6 +6533,109 @@ final class _RemoteSettings implements SettingsStore {
       _api._globalSettings?['defaultPolicy'] as String?,
     _ => null,
   };
+}
+
+/// WebSocket-поток диктовки для удалённого агента.
+final class _RemoteSpeechStream implements SpeechStreamHandle {
+  _RemoteSpeechStream(this._channel) {
+    _subscription = _channel.stream.listen(
+      _onMessage,
+      onError: _onError,
+      onDone: _onDone,
+    );
+  }
+
+  final WebSocketChannel _channel;
+  final _events = StreamController<SpeechStreamEvent>.broadcast();
+  late final StreamSubscription<Object?> _subscription;
+  Completer<String>? _result;
+  var _closed = false;
+
+  @override
+  Stream<SpeechStreamEvent> get events => _events.stream;
+
+  @override
+  void addPcm16(Uint8List bytes) {
+    if (!_closed) _channel.sink.add(bytes);
+  }
+
+  @override
+  Future<String> finish() async {
+    if (_closed) return '';
+    final result = _result ??= Completer<String>();
+    _channel.sink.add(jsonEncode({'type': 'stop'}));
+    return result.future.timeout(
+      const Duration(minutes: 2),
+      onTimeout: () => throw StateError('speech stream timed out'),
+    );
+  }
+
+  @override
+  Future<void> cancel() async {
+    if (_closed) return;
+    _closed = true;
+    // finish() мог уже ждать результат: без завершения будущего он провисит
+    // до двухминутного таймаута, хотя запись уже отменена.
+    final result = _result;
+    if (result != null && !result.isCompleted) {
+      result.completeError(StateError('speech stream cancelled'));
+    }
+    await _subscription.cancel();
+    await _channel.sink.close();
+    await _events.close();
+  }
+
+  void _onMessage(Object? message) {
+    if (message is! String) return;
+    final decoded = jsonDecode(message);
+    if (decoded is! Map) return;
+    switch (decoded['type']) {
+      case 'partial':
+        if (!_events.isClosed) {
+          _events.add(SpeechStreamEvent.partial('${decoded['text'] ?? ''}'));
+        }
+      case 'final':
+        final text = '${decoded['text'] ?? ''}';
+        final result = _result;
+        if (result != null && !result.isCompleted) result.complete(text);
+        _close();
+      case 'error':
+        final message = '${decoded['message'] ?? 'recognition failed'}';
+        final result = _result;
+        if (result != null && !result.isCompleted) {
+          result.completeError(
+            SpeechException('transcription_failed', message),
+          );
+        }
+        if (!_events.isClosed) {
+          _events.add(SpeechStreamEvent.error(message));
+        }
+        _close();
+    }
+  }
+
+  void _onError(Object error, StackTrace stack) {
+    final result = _result;
+    if (result != null && !result.isCompleted) result.completeError(error);
+    if (!_events.isClosed) {
+      _events.add(SpeechStreamEvent.error('$error'));
+    }
+    _close();
+  }
+
+  void _onDone() {
+    final result = _result;
+    if (result != null && !result.isCompleted) {
+      result.completeError(StateError('speech stream closed'));
+    }
+    _close();
+  }
+
+  void _close() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(_events.close());
+  }
 }
 
 final class _RemoteProjectStore implements ProjectStore {

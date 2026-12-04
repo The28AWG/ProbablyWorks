@@ -26,6 +26,7 @@ import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/run_terminal_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader_base.dart';
 import 'package:pw_agent/agent/devices/device_request_service.dart';
@@ -43,6 +44,7 @@ import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/domain/search.dart';
+import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
@@ -96,6 +98,7 @@ final class ApiServer {
     this.pluginApi,
     this.securityAuditApi,
     this.pushApi,
+    this.speechApi,
     this.accessLog,
     this.web,
     this.allowedOrigins = const {},
@@ -371,6 +374,10 @@ final class ApiServer {
   final PluginApi? pluginApi;
   final SecurityAuditApi? securityAuditApi;
   final PushApi? pushApi;
+
+  /// Локальное распознавание речи. null — сервер собран без диктовки
+  /// (узкие тесты и старые сборки): маршрут отвечает `unsupported`.
+  final SpeechApi? speechApi;
 
   /// Долгоживущий реестр устройств.
   ///
@@ -784,7 +791,9 @@ final class ApiServer {
         final streaming =
             sse ||
             (request.method == 'GET' &&
-                _isRunTerminalStreamPath(request.uri.path));
+                _isRunTerminalStreamPath(request.uri.path)) ||
+            (request.method == 'GET' &&
+                request.uri.path == '/api/v1/speech/stream');
         if (sse) {
           _writeAccess(
             request,
@@ -815,6 +824,18 @@ final class ApiServer {
       _error(
         response,
         error.status,
+        error.code,
+        error.message,
+        requestId: requestId,
+      );
+    } on SpeechException catch (error) {
+      // Ожидаемые ошибки распознавания: неверная модель, офлайн-модель в
+      // потоковом маршруте или отсутствующий рантайм — это ответ клиенту, а
+      // не internal_error.
+      errorCode = error.code;
+      _error(
+        response,
+        _speechStatus(error.code),
         error.code,
         error.message,
         requestId: requestId,
@@ -1074,7 +1095,10 @@ final class ApiServer {
       // Снятие требования одноразовым ключом работает без сессии: именно
       // когда все ключи устройств потеряны, сессию создать нечем.
       (request.method == 'POST' &&
-          request.uri.path == '/api/v1/client/trust/recover');
+          request.uri.path == '/api/v1/client/trust/recover') ||
+      // WebSocket браузера не умеет присылать X-Client-Session. Поток
+      // диктовки авторизуется Bearer-токеном через subprotocol.
+      (request.method == 'GET' && request.uri.path == '/api/v1/speech/stream');
 
   /// Разрешено ли монитору менять запрос.
   ///
@@ -1234,6 +1258,8 @@ final class ApiServer {
     }
     final rest = path.sublist(3);
     switch (path[2]) {
+      case 'speech':
+        return _routeSpeech(request, rest);
       case 'mcp':
         if (rest.isEmpty && request.method == 'GET') return _mcp(request);
         if (rest.firstOrNull == 'import' &&
@@ -1530,6 +1556,228 @@ final class ApiServer {
       'not_found',
       'unknown endpoint',
     );
+  }
+
+  /// HTTP-код для доменной ошибки распознавания.
+  ///
+  /// Клиент показывает код, поэтому `model_missing` и `unsupported` должны
+  /// отличаться от общей ошибки транскрипции.
+  static int _speechStatus(String code) => switch (code) {
+    'model_missing' => HttpStatus.notFound,
+    'streaming_model_required' => HttpStatus.badRequest,
+    'unsupported' => HttpStatus.notImplemented,
+    'transcription_failed' => HttpStatus.unprocessableEntity,
+    _ => HttpStatus.badRequest,
+  };
+
+  Future<void> _routeSpeech(HttpRequest request, List<String> rest) async {
+    final api = speechApi;
+    if (api == null) {
+      throw const AgentApiException(
+        HttpStatus.notImplemented,
+        'speech_unsupported',
+        'speech recognition is not available on this agent',
+      );
+    }
+    if (rest.isEmpty && request.method == 'GET') {
+      return _speechCatalog(request, api);
+    }
+    if (rest.length == 3 &&
+        rest.first == 'models' &&
+        rest[2] == 'install' &&
+        request.method == 'POST') {
+      await api.installSpeechModel(rest[1]);
+      return _json(request.response, HttpStatus.accepted, {
+        'started': true,
+        'id': rest[1],
+      });
+    }
+    if (rest.length == 3 &&
+        rest.first == 'models' &&
+        rest[2] == 'cancel' &&
+        request.method == 'POST') {
+      await api.cancelSpeechModelInstall(rest[1]);
+      return _json(request.response, HttpStatus.ok, {'cancelled': true});
+    }
+    if (rest.length == 2 &&
+        rest.first == 'models' &&
+        request.method == 'DELETE') {
+      await api.removeSpeechModel(rest[1]);
+      return _json(request.response, HttpStatus.ok, {'removed': true});
+    }
+    if (rest.length == 1 && rest.first == 'model' && request.method == 'PUT') {
+      final body = await _body(request);
+      final id = _string(body, 'id');
+      await api.selectSpeechModel(id);
+      return _json(request.response, HttpStatus.ok, {'selectedId': id});
+    }
+    if (rest.length == 1 &&
+        rest.first == 'transcribe' &&
+        request.method == 'POST') {
+      return _speechTranscribe(request, api);
+    }
+    if (rest.length == 1 && rest.first == 'stream' && request.method == 'GET') {
+      return _speechStream(request, api);
+    }
+    throw const AgentApiException(
+      HttpStatus.notFound,
+      'not_found',
+      'unknown speech endpoint',
+    );
+  }
+
+  Future<void> _speechCatalog(HttpRequest request, SpeechApi api) async {
+    final catalog = await api.speechCatalog();
+    _json(request.response, HttpStatus.ok, {
+      'supported': catalog.supported,
+      'selectedId': catalog.selectedId,
+      'error': catalog.error,
+      'models': [
+        for (final model in catalog.models)
+          {
+            'id': model.id,
+            'title': model.title,
+            'kind': model.kind.name,
+            'languages': model.languages,
+            'sizeBytes': model.sizeBytes,
+            'installed': model.installed,
+            'installing': model.installing,
+            'receivedBytes': model.receivedBytes,
+            'error': model.error,
+          },
+      ],
+    });
+  }
+
+  Future<void> _speechTranscribe(HttpRequest request, SpeechApi api) async {
+    final model = request.uri.queryParameters['model'];
+    if (model == null || model.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'missing_model',
+        'query parameter "model" is required',
+      );
+    }
+    final sampleRate = _speechSampleRate(request);
+    final bytes = await _readBytes(request);
+    final text = await api.transcribeSpeech(
+      modelId: model,
+      pcm16: bytes,
+      sampleRate: sampleRate,
+    );
+    _json(request.response, HttpStatus.ok, {'text': text});
+  }
+
+  /// Частота записи из запроса.
+  ///
+  /// Значение уходит в нативный декодер и в размер буфера тишины при
+  /// завершении потока, поэтому мусор и отрицательные числа отсекаются на
+  /// входе, а не падают внутри worker-изолята.
+  int _speechSampleRate(HttpRequest request) {
+    final raw = request.uri.queryParameters['sampleRate'];
+    if (raw == null || raw.isEmpty) return 16000;
+    final sampleRate = int.tryParse(raw);
+    if (sampleRate == null || sampleRate < 8000 || sampleRate > 48000) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_sample_rate',
+        'sampleRate must be between 8000 and 48000',
+      );
+    }
+    return sampleRate;
+  }
+
+  Future<void> _speechStream(HttpRequest request, SpeechApi api) async {
+    final model = request.uri.queryParameters['model'];
+    if (model == null || model.isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'missing_model',
+        'query parameter "model" is required',
+      );
+    }
+    if (!WebSocketTransformer.isUpgradeRequest(request)) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'websocket_required',
+        'speech stream requires a WebSocket upgrade',
+      );
+    }
+    final sampleRate = _speechSampleRate(request);
+    final handle = await api.openSpeechStream(model, sampleRate: sampleRate);
+    try {
+      final socket = await WebSocketTransformer.upgrade(
+        request,
+        protocolSelector: (protocols) =>
+            protocols.contains('pw-speech-v1') ? 'pw-speech-v1' : null,
+      );
+      unawaited(_pumpSpeechSocket(socket, handle));
+    } on Object {
+      // Клиент мог отключиться, пока загружалась модель: поток уже открыт,
+      // но upgrade не состоялся, и без cancel() он утечёт в worker-е.
+      await handle.cancel();
+      rethrow;
+    }
+  }
+
+  /// Перекладывает WebSocket в [SpeechStreamHandle].
+  ///
+  /// Клиент присылает бинарные кадры PCM16LE и текстовый `stop`; сервер
+  /// отвечает JSON-событиями `partial`, `final` и `error`.
+  Future<void> _pumpSpeechSocket(
+    WebSocket socket,
+    SpeechStreamHandle handle,
+  ) async {
+    final events = handle.events.listen(
+      (event) {
+        if (socket.readyState != WebSocket.open) return;
+        socket.add(
+          jsonEncode({
+            'type': switch (event.type) {
+              SpeechStreamEventType.partial => 'partial',
+              SpeechStreamEventType.finalText => 'final',
+              SpeechStreamEventType.error => 'error',
+            },
+            'text': event.text,
+            'message': event.error,
+          }),
+        );
+      },
+      onError: (Object error) {
+        if (socket.readyState == WebSocket.open) {
+          socket.add(jsonEncode({'type': 'error', 'message': '$error'}));
+        }
+      },
+    );
+    try {
+      await for (final message in socket) {
+        if (message is List<int>) {
+          handle.addPcm16(Uint8List.fromList(message));
+          continue;
+        }
+        if (message is! String) continue;
+        final decoded = jsonDecode(message);
+        if (decoded is! Map) continue;
+        switch (decoded['type']) {
+          case 'stop':
+            final text = await handle.finish();
+            if (socket.readyState == WebSocket.open) {
+              socket.add(jsonEncode({'type': 'final', 'text': text}));
+              await socket.close(WebSocketStatus.normalClosure);
+            }
+            return;
+          case 'cancel':
+            await handle.cancel();
+            await socket.close(WebSocketStatus.normalClosure);
+            return;
+        }
+      }
+    } on Object catch (error, stack) {
+      AppLog.root.warning('speech websocket failed', error, stack);
+    } finally {
+      await events.cancel();
+      await handle.cancel();
+    }
   }
 
   Future<void> _routeClient(HttpRequest request, List<String> rest) async {
@@ -8833,10 +9081,50 @@ final class ApiServer {
     return Map<String, dynamic>.from(decoded);
   }
 
+  Future<Uint8List> _readBytes(HttpRequest request) async {
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in request) {
+      bytes.add(chunk);
+      if (bytes.length > _maxBodyBytes) {
+        throw const AgentApiException(
+          HttpStatus.requestEntityTooLarge,
+          'body_too_large',
+          'request body is too large',
+        );
+      }
+    }
+    return bytes.takeBytes();
+  }
+
   bool _authorized(HttpRequest request) {
     final header = request.headers.value(HttpHeaders.authorizationHeader);
-    if (header == null || !header.startsWith('Bearer ')) return false;
-    final value = header.replaceFirst('Bearer ', '');
+    if (header != null && header.startsWith('Bearer ')) {
+      if (_tokenMatches(header.replaceFirst('Bearer ', ''))) return true;
+    }
+    // Браузер не умеет задавать Authorization для WebSocket. Токен
+    // передаётся запасным subprotocol-ом и не попадает в URL и журнал.
+    if (request.method == 'GET' &&
+        request.uri.path == '/api/v1/speech/stream') {
+      final offered = request.headers.value('sec-websocket-protocol');
+      for (final protocol in offered?.split(',') ?? const <String>[]) {
+        final value = protocol.trim();
+        const prefix = 'bearer.';
+        if (value.startsWith(prefix) &&
+            _tokenMatches(
+              String.fromCharCodes(
+                value.codeUnits,
+                prefix.length,
+                value.length,
+              ),
+            )) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _tokenMatches(String value) {
     if (value.length != _token.length) return false;
     var different = 0;
     for (var i = 0; i < value.length; i++) {

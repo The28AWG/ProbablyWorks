@@ -5663,5 +5663,188 @@
   "undoSettingsChanged": "Настройки агента изменены",
   "@undoSettingsChanged": {
     "description": "Плашка отмены после изменения настроек агента."
+  },
+  "dictationButton": "Надиктовать",
+  "@dictationButton": {
+    "description": "Подсказка кнопки микрофона в композере."
+  },
+  "dictationStop": "Остановить диктовку",
+  "@dictationStop": {
+    "description": "Подсказка кнопки микрофона во время записи."
+  },
+  "dictationStart": "Начать диктовку",
+  "@dictationStart": {
+    "description": "Кнопка, которая закрывает диалог модели и начинает запись."
+  },
+  "dictationTranscribing": "Распознаю…",
+  "@dictationTranscribing": {
+    "description": "Подсказка кнопки микрофона, пока идёт распознавание."
+  },
+  "dictationListening": "Слушаю…",
+  "@dictationListening": {
+    "description": "Состояние, пока микрофон записывает."
+  },
+  "dictationPreparing": "Готовлю…",
+  "@dictationPreparing": {
+    "description": "Состояние, пока поток распознавания подключается."
+  },
+  "dictationCancel": "Отменить диктовку",
+  "@dictationCancel": {
+    "description": "Кнопка отмены текущей диктовки."
+  },
+  "dictationTitle": "Голосовая диктовка",
+  "@dictationTitle": {
+    "description": "Заголовок раздела распознавания речи в настройках."
+  },
+  "dictationDescription": "Звук передаётся агенту и распознаётся локально через sherpa-onnx. Он не сохраняется и не покидает ваши устройства.",
+  "@dictationDescription": {
+    "description": "Описание раздела локального распознавания речи."
+  },
+  "dictationModelRuHint": "Потоковая русская модель, небольшой размер. Лучший выбор для диктовки по-русски.",
+  "@dictationModelRuHint": {
+    "description": "Краткое описание русской потоковой модели."
+  },
+  "dictationModelEnHint": "Потоковая английская модель. Лучший выбор для диктовки по-английски.",
+  "@dictationModelEnHint": {
+    "description": "Краткое описание английской потоковой модели."
+  },
+  "dictationModelWhisperHint": "Офлайн-модель для загруженного звука. В живой диктовке не используется.",
+  "@dictationModelWhisperHint": {
+    "description": "Краткое описание офлайн-модели Whisper."
+  },
+  "dictationModelGenericHint": "Модель распознавания речи.",
+  "@dictationModelGenericHint": {
+    "description": "Запасное описание неизвестной модели."
+  },
+  "dictationModelInstalled": "Установлена, {size}",
+  "@dictationModelInstalled": {
+    "description": "Состояние скачанной модели с её размером.",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationModelNotInstalled": "Не установлена, {size}",
+  "@dictationModelNotInstalled": {
+    "description": "Состояние модели, которую ещё нужно скачать.",
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationProgress": "{percent}%",
+  "@dictationProgress": {
+    "description": "Прогресс скачивания модели.",
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "dictationDownload": "Скачать",
+  "@dictationDownload": {
+    "description": "Кнопка скачивания модели."
+  },
+  "dictationCancelDownload": "Остановить",
+  "@dictationCancelDownload": {
+    "description": "Кнопка отмены скачивания модели."
+  },
+  "dictationDeleteModel": "Удалить модель",
+  "@dictationDeleteModel": {
+    "description": "Подсказка кнопки удаления модели."
+  },
+  "dictationDeleteTitle": "Удалить модель {name}?",
+  "@dictationDeleteTitle": {
+    "description": "Заголовок подтверждения перед удалением модели.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationDeleteMessage": "Диктовка не будет работать, пока вы снова не скачаете модель.",
+  "@dictationDeleteMessage": {
+    "description": "Предупреждение в диалоге удаления модели."
+  },
+  "dictationMissingTitle": "Выберите модель для диктовки",
+  "@dictationMissingTitle": {
+    "description": "Заголовок диалога, когда для диктовки ещё нет модели."
+  },
+  "dictationMissingMessage": "Распознавание идёт на агенте и не отправляет звук в облако. Модель скачивается один раз.",
+  "@dictationMissingMessage": {
+    "description": "Пояснение перед скачиванием первой модели."
+  },
+  "dictationNoStreamingModels": "На этом агенте нет потоковых моделей распознавания.",
+  "@dictationNoStreamingModels": {
+    "description": "Пустое состояние, когда в каталоге нет потоковых моделей."
+  },
+  "dictationModelMissing": "Сначала выберите и скачайте модель диктовки.",
+  "@dictationModelMissing": {
+    "description": "Ошибка, когда диктовка запускается без установленной потоковой модели."
+  },
+  "dictationStreamingModelRequired": "Для живой диктовки нужна потоковая модель. Выбрана офлайн-модель.",
+  "@dictationStreamingModelRequired": {
+    "description": "Ошибка, когда установлена только офлайн-модель."
+  },
+  "dictationUnsupported": "На этом агенте распознавание речи недоступно.",
+  "@dictationUnsupported": {
+    "description": "Ошибка, когда агент не может загрузить sherpa-onnx."
+  },
+  "dictationMicrophoneMissing": "Микрофон не найден. Подключите его и обновите список.",
+  "@dictationMicrophoneMissing": {
+    "description": "Состояние, когда нет входного аудиоустройства."
+  },
+  "dictationMicrophoneLost": "Микрофон отключили. Запись остановлена.",
+  "@dictationMicrophoneLost": {
+    "description": "Ошибка, когда микрофон исчезает во время записи."
+  },
+  "dictationPermissionDenied": "Доступ к микрофону запрещён. Разрешите его в настройках системы.",
+  "@dictationPermissionDenied": {
+    "description": "Ошибка, когда пользователь не дал доступ к микрофону."
+  },
+  "dictationAllowMicrophone": "Разрешить",
+  "@dictationAllowMicrophone": {
+    "description": "Кнопка запроса доступа к микрофону."
+  },
+  "dictationRefreshMicrophone": "Обновить",
+  "@dictationRefreshMicrophone": {
+    "description": "Кнопка повторной проверки аудиоустройств."
+  },
+  "dictationMicrophoneReady": "Микрофон: {name}",
+  "@dictationMicrophoneReady": {
+    "description": "Текущий микрофон в настройках.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationMicrophoneUnknown": "устройство по умолчанию",
+  "@dictationMicrophoneUnknown": {
+    "description": "Запасное имя микрофона."
+  },
+  "dictationModelFailed": "Не удалось подготовить модель: {error}",
+  "@dictationModelFailed": {
+    "description": "Ошибка установки или загрузки модели.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationFailed": "Не удалось распознать речь: {error}",
+  "@dictationFailed": {
+    "description": "Общая ошибка диктовки с технической подробностью.",
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationEmptySpeech": "Речь не распознана. Попробуйте ещё раз.",
+  "@dictationEmptySpeech": {
+    "description": "Результат, когда в записи не найдено речи."
   }
 }

@@ -20,6 +20,8 @@ import 'package:probably_works/core/session/client_session_store.dart';
 import 'package:probably_works/core/session/page_close_listener.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
+import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
+import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:probably_works/features/palette/domain/command_plugin_registry.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/sidebar_cubit.dart';
 import 'package:pw_agent/agent/exec/live_output_bus.dart';
@@ -53,6 +55,8 @@ Future<void> bootstrapWeb({bool hosted = false}) async {
   final theme = ThemeController();
   final keybindings = KeybindingService(settings);
   final sidebarWidth = await SidebarCubit.loadWidth(settings);
+  final microphoneRecorder = PlatformMicrophoneRecorder();
+  final microphoneMonitor = MicrophoneMonitor(microphoneRecorder);
 
   getIt
     ..registerSingleton<ClientSettings>(settings)
@@ -71,6 +75,8 @@ Future<void> bootstrapWeb({bool hosted = false}) async {
     ..registerSingleton<LocaleController>(locale)
     ..registerSingleton<ThemeController>(theme)
     ..registerSingleton<KeybindingService>(keybindings)
+    ..registerSingleton<MicrophoneRecorder>(microphoneRecorder)
+    ..registerSingleton<MicrophoneMonitor>(microphoneMonitor)
     ..registerSingleton<CommandPluginRegistry>(const CommandPluginRegistry([]))
     ..registerSingleton<PluginUiRegistry>(
       const PluginUiRegistry([WebPluginUi()]),

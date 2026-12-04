@@ -11,6 +11,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
 
 /// Профиль, привязанный к ветке маршрута `/a/<profileId>/...`.
 ///
@@ -29,6 +30,7 @@ class ProfileScope extends InheritedWidget {
     required this.pluginApi,
     required this.securityAuditApi,
     required this.pushApi,
+    required this.speechApi,
     required super.child,
     super.key,
   });
@@ -44,6 +46,7 @@ class ProfileScope extends InheritedWidget {
   final PluginApi pluginApi;
   final SecurityAuditApi securityAuditApi;
   final PushApi pushApi;
+  final SpeechApi speechApi;
 
   static ProfileScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<ProfileScope>();
@@ -66,5 +69,6 @@ class ProfileScope extends InheritedWidget {
       mcpApi != oldWidget.mcpApi ||
       pluginApi != oldWidget.pluginApi ||
       securityAuditApi != oldWidget.securityAuditApi ||
-      pushApi != oldWidget.pushApi;
+      pushApi != oldWidget.pushApi ||
+      speechApi != oldWidget.speechApi;
 }

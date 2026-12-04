@@ -17,6 +17,7 @@
 | PW-024 | P2 | todo | Временные исключения после обновления Flutter 3.50 |
 | PW-025 | P2 | todo | Убрать dependency_overrides для equatable |
 | PW-026 | P2 | частично | Динамический манифест возможностей устройства |
+| PW-027 | P2 | todo | Разделение native/web приложения по пакетам |
 
 ## P1
 
@@ -253,6 +254,14 @@ override остаётся временным обходом, а не нормо�
 интерфейсе пока нет, поэтому источники изменений подключаются вместе с этими
 поверхностями.
 
+**Сделано для микрофона.** `MicrophoneMonitor` проверяет разрешение и список
+входных устройств при старте, возврате окна и раз в четыре секунды. Изменение
+сразу уходит в `DeviceCapabilities.voice`: новые клиенты получают манифест в
+рукопожатии, уже подключённые — через `PUT /client/capabilities`. При
+отключении микрофона во время записи `AudioRouteChangeMode.stop` завершает
+поток, а интерфейс показывает ошибку. Камера и локальный PTY по-прежнему не
+подключены.
+
 **Проблема.** Возможности устройства — это не только модель и платформа. Они
 меняются во время работы:
 
@@ -355,3 +364,71 @@ upload) и C9 (mirror mode). Полная политика подтвержде�
 **Ссылки:** [MULTI_VIEW.md](MULTI_VIEW.md), разделы «Манифест возможностей
 устройства» и «Присутствие и уведомления»; [DAEMON.md](DAEMON.md), раздел о
 рукопожатии.
+
+### PW-027. Разделение native/web приложения по пакетам
+
+**Статус:** todo. Это большая архитектурная задача, а не точечная правка
+зависимостей.
+
+**Проблема.** Native- и web-entry points сейчас живут в одном Flutter-пакете с
+общим `pubspec.yaml`: `lib/main.dart`, `lib/main_web.dart` и
+`lib/main_web_hosted.dart`. Pub не поддерживает зависимости, зависящие от
+платформы или entry point, поэтому `sherpa_onnx`, нужный встроенному агенту и
+демону, попадает в граф web-клиента. Flutter регистрирует плагины по графу
+пакетов, а не по фактическим импортам: `.flutter-plugins-dependencies` содержит
+`sherpa_onnx_web`, сгенерированный `web_plugin_registrant.dart` импортирует его,
+а в `build/web/assets/packages/sherpa_onnx_web` лежит около 16 МБ, включая
+`sherpa-onnx-wasm-web.wasm`.
+
+Код при этом tree-shaking вырезает: `main.dart.js` web-сборки не содержит
+`sherpa_onnx_web`, а web-диктовка использует сервер, а не локальный рантайм.
+Но ассеты, регистрация плагина и сам факт native-only зависимости в web-графе
+остаются.
+
+**Промежуточный обход.** `tool/package/package_web.dart` и
+`package_server_web.dart` копируют готовый `build/web` целиком, поэтому
+технически могут не включать `build/web/assets/packages/sherpa_onnx_web` в архив.
+Вырезать регистрацию плагина из кода не требуется: `SherpaOnnxWeb.registerWith`
+пустой и уже удаляется tree-shaking'ом. Но `AssetManifest.bin` продолжит
+ссылаться на отсутствующие файлы, а зависимость останется в web-графе. Это
+допустимо только как временное уменьшение релизного артефакта до PW-027, а не
+как замена разделению пакетов. `tool/ci/check_bundle.dart` сейчас проверяет
+только native-бандлы; после разделения ему нужна отдельная web-проверка.
+
+**Что сделать.**
+- Вынести общий UI и платформенно-независимые фичи в отдельный Flutter-пакет
+  без native-only зависимостей, например `app_core`.
+- Сделать отдельные entry point-пакеты с собственными `pubspec.yaml`: web без
+  `sherpa_onnx` и native (desktop/mobile) с локальной диктовкой.
+- Перенести `SpeechService`, `LocalSpeechApi`, `SpeechWorker`,
+  `SpeechModelStore` и зависимость `sherpa_onnx` в native-only пакет, например
+  `pw_speech`. В `pw_agent` оставить `SpeechApi` и домен, чтобы web и удалённый
+  клиент не тянули реализацию.
+- Обновить bootstrap, DI, Fastforge-упаковку и проверки bundle под новую
+  структуру.
+- Добавить проверку, что web-артефакт не содержит native-only плагинов и
+  нативных библиотек, а native/server-сборки по-прежнему содержат
+  `sherpa_onnx`.
+
+**Критерии приёмки.**
+- Web-сборка не содержит `sherpa_onnx_web` в `.flutter-plugins-dependencies`,
+  `web_plugin_registrant.dart` и `build/web/assets`; в `main.dart.js` нет кода
+  локального распознавания.
+- Native desktop/mobile и headless-демон по-прежнему распознают речь локально
+  через `sherpa_onnx`.
+- Общий UI и бизнес-логика не дублируются между native- и web-пакетами.
+- `flutter analyze`, DCM, тесты и сборки всех целевых платформ проходят.
+- Проверка bundle падает, если native-only плагин снова попал в web, и
+  проходит для native/server.
+
+**Не входит.** Замена sherpa-onnx, изменение протокола диктовки и перенос
+распознавания в браузер.
+
+**Файлы:** `pubspec.yaml`, `packages/pw_agent/pubspec.yaml`,
+`lib/main.dart`, `lib/main_web.dart`, `lib/main_web_hosted.dart`,
+`lib/app/bootstrap/`, `lib/app/di/`, `packages/pw_agent/lib/agent/speech/`,
+`packages/pw_server/lib/src/daemon/daemon.dart`, `tool/package/`,
+`tool/ci/check_bundle.dart`.
+
+**Ссылки:** [DICTATION.md](DICTATION.md), [DAEMON.md](DAEMON.md),
+[PACKAGING.md](PACKAGING.md), [DEPENDENCIES.md](DEPENDENCIES.md).

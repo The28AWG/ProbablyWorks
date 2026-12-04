@@ -211,6 +211,7 @@ Future<bool> _bootstrapDaemon(
       plugins: remote,
       audit: remote,
       push: remote,
+      speech: remote,
     ),
   );
   final profileService = getIt<ProfileService>();

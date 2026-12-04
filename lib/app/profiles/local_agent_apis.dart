@@ -8,6 +8,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
 
 /// Режим, в котором работает локальный профиль.
 enum LocalRuntimeMode { embedded, localDaemon }
@@ -28,6 +29,7 @@ final class LocalAgentApis {
     required this.plugins,
     required this.audit,
     required this.push,
+    required this.speech,
     this.mode = LocalRuntimeMode.embedded,
   });
 
@@ -41,6 +43,7 @@ final class LocalAgentApis {
   final PluginApi plugins;
   final SecurityAuditApi audit;
   final PushApi push;
+  final SpeechApi speech;
   final LocalRuntimeMode mode;
 }
 
