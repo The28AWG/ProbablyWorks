@@ -60,6 +60,11 @@ void main() {
         as Map<String, dynamic>;
   }
 
+  Future<String> openSession() async {
+    final json = await jsonRequest('POST', '/client/handshake', body: const {});
+    return json['sessionId'] as String;
+  }
+
   test('returns the speech catalog and changes models', () async {
     final catalog = await jsonRequest('GET', '/speech');
     expect(catalog['selectedId'], 'test');
@@ -124,6 +129,7 @@ void main() {
   });
 
   test('streams audio over WebSocket and returns the final text', () async {
+    final sessionId = await openSession();
     final socket = await WebSocket.connect(
       'ws://127.0.0.1:${Uri.parse(base).port}/api/v1/speech/stream'
       '?model=test&sampleRate=16000',
@@ -133,8 +139,16 @@ void main() {
     final messages = StreamIterator<dynamic>(socket);
     addTearDown(messages.cancel);
 
-    socket.add(Uint8List.fromList([1, 2]));
+    socket.add(
+      jsonEncode({'type': 'hello', 'protocol': 1, 'sessionId': sessionId}),
+    );
     expect(await messages.moveNext(), isTrue);
+    final ready = jsonDecode('${messages.current}') as Map;
+    expect(ready['type'], 'ready');
+    expect(ready['wsSessionId'], isA<String>());
+
+    socket.add(Uint8List.fromList([1, 2]));
+    if (!await messages.moveNext()) fail('partial event is missing');
     final partial = messages.current;
     expect(jsonDecode('$partial')['type'], 'partial');
 
@@ -143,6 +157,97 @@ void main() {
     final finalMessage = messages.current;
     expect(jsonDecode('$finalMessage')['type'], 'final');
     expect(jsonDecode('$finalMessage')['text'], 'hello');
+  });
+
+  test('rejects an unknown session before opening the model', () async {
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${Uri.parse(base).port}/api/v1/speech/stream'
+      '?model=test&sampleRate=16000',
+      protocols: ['pw-speech-v1', 'bearer.$_token'],
+    );
+    addTearDown(socket.close);
+    final messages = StreamIterator<dynamic>(socket);
+    addTearDown(messages.cancel);
+
+    socket.add(
+      jsonEncode({
+        'type': 'hello',
+        'protocol': 1,
+        'sessionId': 'unknown-session',
+      }),
+    );
+    expect(await messages.moveNext(), isTrue);
+    final error = jsonDecode('${messages.current}') as Map;
+    expect(error['type'], 'error');
+    expect(error['code'], 'session_unknown');
+    expect(await messages.moveNext(), isFalse);
+    // Сессия проверяется до `openSpeechStream`: отказ не должен будить
+    // модель и worker.
+    expect(speech.opened, 0);
+  });
+
+  test('accepts a new session id without closing the stream', () async {
+    final first = await openSession();
+    final second = await openSession();
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${Uri.parse(base).port}/api/v1/speech/stream'
+      '?model=test&sampleRate=16000',
+      protocols: ['pw-speech-v1', 'bearer.$_token'],
+    );
+    addTearDown(socket.close);
+    final messages = StreamIterator<dynamic>(socket);
+    addTearDown(messages.cancel);
+
+    socket.add(
+      jsonEncode({'type': 'hello', 'protocol': 1, 'sessionId': first}),
+    );
+    expect(await messages.moveNext(), isTrue);
+    expect(jsonDecode('${messages.current}')['type'], 'ready');
+
+    socket.add(jsonEncode({'type': 'session', 'sessionId': second}));
+    if (!await messages.moveNext()) fail('session acknowledgement is missing');
+    final updated = jsonDecode('${messages.current}') as Map;
+    expect(updated['type'], 'session-ok');
+    expect(updated['sessionId'], second);
+
+    socket.add(jsonEncode({'type': 'stop'}));
+    if (!await messages.moveNext()) fail('final event is missing');
+    expect(jsonDecode('${messages.current}')['type'], 'final');
+  });
+
+  test('closes an idle speech stream', () async {
+    await server.stop();
+    server = ApiServer(
+      backend,
+      _token,
+      port: 0,
+      requireSession: false,
+      speechApi: speech,
+      speechIdleTimeout: const Duration(milliseconds: 100),
+    );
+    final port = await server.start();
+    base = 'http://127.0.0.1:$port/api/v1';
+    final sessionId = await openSession();
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:$port/api/v1/speech/stream'
+      '?model=test&sampleRate=16000',
+      protocols: ['pw-speech-v1', 'bearer.$_token'],
+    );
+    addTearDown(socket.close);
+    final messages = StreamIterator<dynamic>(socket);
+    addTearDown(messages.cancel);
+
+    socket.add(
+      jsonEncode({'type': 'hello', 'protocol': 1, 'sessionId': sessionId}),
+    );
+    expect(await messages.moveNext(), isTrue);
+    expect(jsonDecode('${messages.current}')['type'], 'ready');
+
+    if (!await messages.moveNext()) fail('idle error is missing');
+    final error = jsonDecode('${messages.current}') as Map;
+    expect(error['type'], 'error');
+    expect(error['code'], 'idle_timeout');
+    expect(await messages.moveNext(), isFalse);
   });
 }
 
@@ -178,6 +283,7 @@ final class _Speech implements SpeechApi {
   String? selected;
   List<int>? lastPcm;
   Object? transcribeError;
+  var opened = 0;
 
   @override
   Future<SpeechCatalog> speechCatalog() async => const SpeechCatalog(
@@ -221,7 +327,10 @@ final class _Speech implements SpeechApi {
   Future<SpeechStreamHandle> openSpeechStream(
     String modelId, {
     int sampleRate = 16000,
-  }) async => _Handle();
+  }) async {
+    opened++;
+    return _Handle();
+  }
 }
 
 final class _Handle implements SpeechStreamHandle {

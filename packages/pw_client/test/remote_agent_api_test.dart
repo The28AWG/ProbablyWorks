@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:plugin_api/plugin_api.dart' as plugins;
@@ -22,6 +23,7 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
+import 'package:pw_agent/agent/api/speech_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
@@ -37,6 +39,7 @@ import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
+import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
@@ -73,23 +76,21 @@ void main() {
   late _FakePlugins pluginsApi;
   late _FakeSecurityAudit securityAudit;
   late _FakePush push;
+  late _FakeSpeech speechApi;
   late _FakeProjects projectsApi;
   late _FakeDraftStore draftStore;
   late _FakeQueueSession queueSession;
   late ApiServer server;
   late RemoteAgentApi remote;
 
-  setUp(() async {
-    backend = _FakeAgent();
-    settings = _FakeSettings();
-    data = _FakeData();
-    mcp = _FakeMcp();
-    pluginsApi = _FakePlugins();
-    securityAudit = _FakeSecurityAudit();
-    push = _FakePush();
-    projectsApi = _FakeProjects();
-    draftStore = _FakeDraftStore();
-    queueSession = _FakeQueueSession();
+  /// Поднимает сервер с текущими фейками и подключает к нему клиент.
+  ///
+  /// [sessions] позволяет подменить реестр сессий, а [clientHeaders] —
+  /// менять отпечаток устройства уже после рукопожатия.
+  Future<void> startServer({
+    ClientSessionRegistry? sessions,
+    Map<String, String>? clientHeaders,
+  }) async {
     server = ApiServer(
       backend,
       _token,
@@ -101,14 +102,39 @@ void main() {
       pluginApi: pluginsApi,
       securityAuditApi: securityAudit,
       pushApi: push,
+      speechApi: speechApi,
       domainChanges: backend.changes,
       chat: _FakeDraftChatApi(store: draftStore, queueSession: queueSession),
+      clientSessions: sessions,
     );
     final port = await server.start();
     remote = RemoteAgentApi(
       baseUri: Uri.parse('http://127.0.0.1:$port'),
       token: _token,
+      clientHeaders: clientHeaders ?? const {},
     );
+  }
+
+  /// Перезапускает сервер и клиент, сохраняя фейки текущего теста.
+  Future<void> restartServer({ClientSessionRegistry? sessions}) async {
+    await remote.dispose();
+    await server.stop();
+    await startServer(sessions: sessions, clientHeaders: <String, String>{});
+  }
+
+  setUp(() async {
+    backend = _FakeAgent();
+    settings = _FakeSettings();
+    data = _FakeData();
+    mcp = _FakeMcp();
+    pluginsApi = _FakePlugins();
+    securityAudit = _FakeSecurityAudit();
+    push = _FakePush();
+    speechApi = _FakeSpeech();
+    projectsApi = _FakeProjects();
+    draftStore = _FakeDraftStore();
+    queueSession = _FakeQueueSession();
+    await startServer();
   });
 
   tearDown(() async {
@@ -130,6 +156,61 @@ void main() {
 
     await remote.resetSettings();
     expect(data.resets, 1);
+  });
+
+  test('opens a speech stream with an application handshake', () async {
+    final stream = await remote.openSpeechStream('test');
+    expect(speechApi.opened, isTrue);
+
+    final partial = stream.events.firstWhere(
+      (event) => event.type == SpeechStreamEventType.partial,
+    );
+    stream.addPcm16(Uint8List.fromList([1, 2]));
+    expect((await partial).text, 'hel');
+
+    expect(await stream.finish(), 'hello');
+  });
+
+  test('renews an expired session before opening a speech stream', () async {
+    var now = DateTime.utc(2026, 12, 4, 12);
+    final sessions = ClientSessionRegistry(
+      ttl: const Duration(seconds: 60),
+      now: () => now,
+    );
+    await restartServer(sessions: sessions);
+
+    await remote.speechCatalog();
+    now = now.add(const Duration(minutes: 2));
+
+    final stream = await remote.openSpeechStream('test');
+    // Первая попытка отвергнута до открытия модели, вторая прошла после
+    // нового рукопожатия.
+    expect(speechApi.opens, 1);
+    expect(await stream.finish(), 'hello');
+  });
+
+  test('sends a new session id when the client re-handshakes', () async {
+    var now = DateTime.utc(2026, 12, 4, 12);
+    final sessions = ClientSessionRegistry(
+      ttl: const Duration(seconds: 60),
+      now: () => now,
+    );
+    await restartServer(sessions: sessions);
+
+    await remote.speechCatalog();
+    final stream = await remote.openSpeechStream('test');
+    final streamError = stream.events.firstWhere(
+      (event) => event.type == SpeechStreamEventType.error,
+    );
+
+    // Новое рукопожатие от другого устройства: если клиент пришлёт
+    // `session`, сервер заметит несовпадение и закроет поток.
+    remote.clientHeaders['x-client-id'] = 'other-device';
+    now = now.add(const Duration(minutes: 2));
+    await remote.usage();
+
+    final event = await streamError.timeout(const Duration(seconds: 3));
+    expect(event.error, contains('another device'));
   });
 
   test('reads chats, hosts and journal', () async {
@@ -5198,6 +5279,78 @@ final class _FakeProjects implements ProjectsApi {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('ProjectsApi is not used in this test');
+}
+
+final class _FakeSpeech implements SpeechApi {
+  var opened = false;
+  var opens = 0;
+
+  @override
+  Future<SpeechCatalog> speechCatalog() async => const SpeechCatalog(
+    selectedId: 'test',
+    models: [
+      SpeechModelInfo(
+        id: 'test',
+        title: 'Test streaming',
+        kind: SpeechModelKind.streaming,
+        languages: ['ru'],
+        sizeBytes: 42,
+        installed: true,
+      ),
+    ],
+  );
+
+  @override
+  Future<void> installSpeechModel(String id) => Future<void>.value();
+  @override
+  Future<void> cancelSpeechModelInstall(String id) => Future<void>.value();
+  @override
+  Future<void> removeSpeechModel(String id) => Future<void>.value();
+  @override
+  Future<void> selectSpeechModel(String id) => Future<void>.value();
+
+  @override
+  Future<String> transcribeSpeech({
+    required String modelId,
+    required Uint8List pcm16,
+    int sampleRate = 16000,
+  }) async => 'hello';
+
+  @override
+  Future<SpeechStreamHandle> openSpeechStream(
+    String modelId, {
+    int sampleRate = 16000,
+  }) async {
+    opened = true;
+    opens++;
+    return _FakeSpeechHandle();
+  }
+}
+
+final class _FakeSpeechHandle implements SpeechStreamHandle {
+  final _events = StreamController<SpeechStreamEvent>.broadcast();
+  var _closed = false;
+
+  @override
+  Stream<SpeechStreamEvent> get events => _events.stream;
+
+  @override
+  void addPcm16(Uint8List bytes) {
+    if (!_closed) _events.add(SpeechStreamEvent.partial('hel'));
+  }
+
+  @override
+  Future<String> finish() async {
+    _closed = true;
+    if (!_events.isClosed) await _events.close();
+    return 'hello';
+  }
+
+  @override
+  Future<void> cancel() async {
+    _closed = true;
+    if (!_events.isClosed) await _events.close();
+  }
 }
 
 AgentOverview _overviewSnapshot({required int revision}) => AgentOverview(

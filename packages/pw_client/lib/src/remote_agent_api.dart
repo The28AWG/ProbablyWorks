@@ -484,6 +484,7 @@ class RemoteAgentApi
   late Duration _reconnectDelay;
 
   final _statusChanges = StreamController<AgentStatus>.broadcast();
+  final _sessionIdChanges = StreamController<String>.broadcast();
   var _status = AgentStatus.connecting;
   final _running = <String>{};
   final _waiting = <String>{};
@@ -2458,6 +2459,7 @@ class RemoteAgentApi
       }
     }
     await _statusChanges.close();
+    await _sessionIdChanges.close();
     await _events.close();
     await _approvals.close();
     await _questions.close();
@@ -3979,7 +3981,10 @@ class RemoteAgentApi
     _sessionId = sessionId;
     // Новая сессия не наследует журнал старой: номера событий привязаны к
     // представлению, а сервер уже не помнит, что именно оно успело увидеть.
-    if (previousSessionId != sessionId) _lastEventSeq = null;
+    if (previousSessionId != sessionId) {
+      _lastEventSeq = null;
+      if (!_disposed) _sessionIdChanges.add(sessionId);
+    }
     _sessionStore.write(sessionKey, sessionId);
     final resumeSecret = map['resumeSecret'];
     if (resumeSecret is String && resumeSecret.isNotEmpty) {
@@ -5172,6 +5177,53 @@ class RemoteAgentApi
     String modelId, {
     int sampleRate = 16000,
   }) async {
+    await _ensureSession();
+    final firstSession = _sessionId;
+    if (firstSession == null || firstSession.isEmpty) {
+      throw const AgentApiException(
+        503,
+        'session_unavailable',
+        'client session is not available',
+      );
+    }
+    try {
+      return await _connectSpeechStream(modelId, sampleRate: sampleRate);
+    } on SpeechException catch (error) {
+      // Сервер проверяет сессию до открытия модели, поэтому
+      // `session_expired` и `session_unknown` означают устаревший локальный
+      // id. Это случается после долгой фоновой вкладки или перезапуска
+      // агента: остальные запросы лечатся в `_send`, и поток обязан так же
+      // один раз пройти рукопожатие заново, иначе диктовка падает до
+      // следующего heartbeat.
+      if (error.code != 'session_expired' && error.code != 'session_unknown') {
+        rethrow;
+      }
+      // Параллельный запрос мог уже получить новую сессию: чужой свежий id
+      // не сбрасываем.
+      if (_sessionId == firstSession) _sessionId = null;
+      await _ensureSession();
+      final next = _sessionId;
+      if (next == null || next.isEmpty) rethrow;
+      return _connectSpeechStream(modelId, sampleRate: sampleRate);
+    }
+  }
+
+  /// Открывает WebSocket и ждёт прикладной `ready` от сервера.
+  ///
+  /// Одна попытка и один сокет: повтор после отказа по сессии делает
+  /// [openSpeechStream], чтобы не держать два соединения на один вызов.
+  Future<SpeechStreamHandle> _connectSpeechStream(
+    String modelId, {
+    required int sampleRate,
+  }) async {
+    final sessionId = _sessionId;
+    if (sessionId == null || sessionId.isEmpty) {
+      throw const AgentApiException(
+        503,
+        'session_unavailable',
+        'client session is not available',
+      );
+    }
     final basePath = baseUri.path.replaceAll(RegExp(r'/+$'), '');
     final uri = baseUri.replace(
       scheme: baseUri.scheme == 'https' ? 'wss' : 'ws',
@@ -5183,7 +5235,29 @@ class RemoteAgentApi
       protocols: ['pw-speech-v1', 'bearer.$token'],
     );
     await channel.ready.timeout(timeout);
-    return _RemoteSpeechStream(channel);
+    // Пока шло соединение, могло пройти рукопожатие: используем самый
+    // свежий id, а не прочитанный до `ready`.
+    final currentSessionId = _sessionId;
+    if (currentSessionId == null || currentSessionId.isEmpty) {
+      await channel.sink.close();
+      throw const AgentApiException(
+        503,
+        'session_unavailable',
+        'client session is not available',
+      );
+    }
+    final stream = _RemoteSpeechStream(
+      channel,
+      sessionId: currentSessionId,
+      sessionChanges: _sessionIdChanges.stream,
+    );
+    try {
+      await stream.ready.timeout(timeout);
+    } on Object {
+      await stream.cancel();
+      rethrow;
+    }
+    return stream;
   }
 
   SpeechModelInfo _speechModel(Map<String, dynamic> map) => SpeechModelInfo(
@@ -6537,26 +6611,40 @@ final class _RemoteSettings implements SettingsStore {
 
 /// WebSocket-поток диктовки для удалённого агента.
 final class _RemoteSpeechStream implements SpeechStreamHandle {
-  _RemoteSpeechStream(this._channel) {
+  _RemoteSpeechStream(
+    this._channel, {
+    required String sessionId,
+    Stream<String>? sessionChanges,
+  }) {
     _subscription = _channel.stream.listen(
       _onMessage,
       onError: _onError,
       onDone: _onDone,
     );
+    _sessionSub = sessionChanges?.listen(_onSessionChanged);
+    _channel.sink.add(
+      jsonEncode({'type': 'hello', 'protocol': 1, 'sessionId': sessionId}),
+    );
   }
 
   final WebSocketChannel _channel;
   final _events = StreamController<SpeechStreamEvent>.broadcast();
+  final _ready = Completer<void>();
   late final StreamSubscription<Object?> _subscription;
+  StreamSubscription<String>? _sessionSub;
   Completer<String>? _result;
+  String? _wsSessionId;
   var _closed = false;
+
+  /// Завершается после `ready` от сервера или ошибкой при отказе.
+  Future<void> get ready => _ready.future;
 
   @override
   Stream<SpeechStreamEvent> get events => _events.stream;
 
   @override
   void addPcm16(Uint8List bytes) {
-    if (!_closed) _channel.sink.add(bytes);
+    if (!_closed && _ready.isCompleted) _channel.sink.add(bytes);
   }
 
   @override
@@ -6574,22 +6662,46 @@ final class _RemoteSpeechStream implements SpeechStreamHandle {
   Future<void> cancel() async {
     if (_closed) return;
     _closed = true;
+    if (!_ready.isCompleted) {
+      _ready.completeError(StateError('speech stream cancelled'));
+    }
     // finish() мог уже ждать результат: без завершения будущего он провисит
     // до двухминутного таймаута, хотя запись уже отменена.
     final result = _result;
     if (result != null && !result.isCompleted) {
       result.completeError(StateError('speech stream cancelled'));
     }
+    await _sessionSub?.cancel();
+    _sessionSub = null;
     await _subscription.cancel();
     await _channel.sink.close();
     await _events.close();
   }
 
+  /// Сообщает серверу новый id сессии, не разрывая текущий поток.
+  void _onSessionChanged(String sessionId) {
+    if (_closed || sessionId.isEmpty) return;
+    _channel.sink.add(jsonEncode({'type': 'session', 'sessionId': sessionId}));
+  }
+
   void _onMessage(Object? message) {
     if (message is! String) return;
-    final decoded = jsonDecode(message);
-    if (decoded is! Map) return;
+    final Map<String, dynamic> decoded;
+    try {
+      final raw = jsonDecode(message);
+      if (raw is! Map) return;
+      decoded = Map<String, dynamic>.from(raw);
+    } on FormatException {
+      return;
+    }
     switch (decoded['type']) {
+      case 'ready':
+        final wsSessionId = decoded['wsSessionId'];
+        if (wsSessionId is String) _wsSessionId = wsSessionId;
+        if (!_ready.isCompleted) _ready.complete();
+      case 'session-ok':
+        final wsSessionId = decoded['wsSessionId'];
+        if (wsSessionId is String) _wsSessionId = wsSessionId;
       case 'partial':
         if (!_events.isClosed) {
           _events.add(SpeechStreamEvent.partial('${decoded['text'] ?? ''}'));
@@ -6600,12 +6712,13 @@ final class _RemoteSpeechStream implements SpeechStreamHandle {
         if (result != null && !result.isCompleted) result.complete(text);
         _close();
       case 'error':
+        final code = '${decoded['code'] ?? 'recognition_failed'}';
         final message = '${decoded['message'] ?? 'recognition failed'}';
+        final error = SpeechException(code, message);
+        if (!_ready.isCompleted) _ready.completeError(error);
         final result = _result;
         if (result != null && !result.isCompleted) {
-          result.completeError(
-            SpeechException('transcription_failed', message),
-          );
+          result.completeError(error);
         }
         if (!_events.isClosed) {
           _events.add(SpeechStreamEvent.error(message));
@@ -6615,6 +6728,7 @@ final class _RemoteSpeechStream implements SpeechStreamHandle {
   }
 
   void _onError(Object error, StackTrace stack) {
+    if (!_ready.isCompleted) _ready.completeError(error);
     final result = _result;
     if (result != null && !result.isCompleted) result.completeError(error);
     if (!_events.isClosed) {
@@ -6624,9 +6738,22 @@ final class _RemoteSpeechStream implements SpeechStreamHandle {
   }
 
   void _onDone() {
+    if (_closed) return;
+    final code = _channel.closeCode;
+    final reason = _channel.closeReason;
+    final message = reason == null || reason.isEmpty
+        ? 'speech stream closed'
+        : reason;
+    final streamId = _wsSessionId;
+    final error = SpeechException(
+      'stream_closed',
+      [if (code == null) message else '$message ($code)', ?streamId].join(', '),
+    );
+    if (!_ready.isCompleted) _ready.completeError(error);
     final result = _result;
-    if (result != null && !result.isCompleted) {
-      result.completeError(StateError('speech stream closed'));
+    if (result != null && !result.isCompleted) result.completeError(error);
+    if (!_events.isClosed) {
+      _events.add(SpeechStreamEvent.error(error.message));
     }
     _close();
   }
@@ -6634,6 +6761,8 @@ final class _RemoteSpeechStream implements SpeechStreamHandle {
   void _close() {
     if (_closed) return;
     _closed = true;
+    unawaited(_sessionSub?.cancel());
+    _sessionSub = null;
     unawaited(_events.close());
   }
 }

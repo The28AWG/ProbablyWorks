@@ -105,6 +105,8 @@ final class ApiServer {
     this.requireSession = true,
     this.maxConcurrentRequests = 32,
     this.requestTimeout = const Duration(minutes: 5),
+    this.speechHelloTimeout = const Duration(seconds: 5),
+    this.speechIdleTimeout = const Duration(seconds: 20),
     ApiRateLimiter? rateLimiter,
     ClientSessionRegistry? clientSessions,
     ClientHandoffRegistry? handoffs,
@@ -467,6 +469,18 @@ final class ApiServer {
   /// место сделало запрос. Тестовые фикстуры старых маршрутов могут явно
   /// отключить требование, но клиент всё равно шлёт сессию.
   final bool requireSession;
+
+  /// Сколько ждать первого текстового фрейма `hello` в потоке диктовки.
+  ///
+  /// WebSocket уже авторизован токеном, но сессию клиент присылает отдельным
+  /// фреймом: без него сервер не открывает модель и не держит worker.
+  final Duration speechHelloTimeout;
+
+  /// Сколько ждать хоть одного фрейма после `ready`.
+  ///
+  /// Пока идёт запись, PCM-чанки приходят постоянно. Если клиент завис или
+  /// ушёл, поток закрывается и освобождает модель, а не висит до перезапуска.
+  final Duration speechIdleTimeout;
 
   /// Идентификатор этого запуска сервера. Новый процесс — новый id.
   ///
@@ -1097,7 +1111,8 @@ final class ApiServer {
       (request.method == 'POST' &&
           request.uri.path == '/api/v1/client/trust/recover') ||
       // WebSocket браузера не умеет присылать X-Client-Session. Поток
-      // диктовки авторизуется Bearer-токеном через subprotocol.
+      // диктовки авторизуется Bearer-токеном через subprotocol, а сессию
+      // проверяет прикладной hello-фрейм до открытия модели.
       (request.method == 'GET' && request.uri.path == '/api/v1/speech/stream');
 
   /// Разрешено ли монитору менять запрос.
@@ -1558,6 +1573,16 @@ final class ApiServer {
     );
   }
 
+  /// Версия прикладного протокола потока диктовки.
+  static const _speechProtocol = 1;
+
+  /// Закрытие сокета с ошибкой в запросе или неподходящей сессией.
+  static const _speechCloseBadRequest = 4400;
+  static const _speechCloseSession = 4401;
+
+  /// Поток замолчал: клиент не прислал ни одного фрейма за отведённое время.
+  static const _speechCloseIdle = 4408;
+
   /// HTTP-код для доменной ошибки распознавания.
   ///
   /// Клиент показывает код, поэтому `model_missing` и `unsupported` должны
@@ -1704,62 +1729,192 @@ final class ApiServer {
       );
     }
     final sampleRate = _speechSampleRate(request);
-    final handle = await api.openSpeechStream(model, sampleRate: sampleRate);
+    final socket = await WebSocketTransformer.upgrade(
+      request,
+      protocolSelector: (protocols) =>
+          protocols.contains('pw-speech-v1') ? 'pw-speech-v1' : null,
+    );
+    unawaited(_pumpSpeechSocket(socket, api, model, sampleRate));
+  }
+
+  /// Читает текстовый JSON-фрейм потока диктовки.
+  Map<String, dynamic>? _decodeSpeechFrame(Object? message) {
+    if (message is! String) return null;
     try {
-      final socket = await WebSocketTransformer.upgrade(
-        request,
-        protocolSelector: (protocols) =>
-            protocols.contains('pw-speech-v1') ? 'pw-speech-v1' : null,
-      );
-      unawaited(_pumpSpeechSocket(socket, handle));
-    } on Object {
-      // Клиент мог отключиться, пока загружалась модель: поток уже открыт,
-      // но upgrade не состоялся, и без cancel() он утечёт в worker-е.
-      await handle.cancel();
-      rethrow;
+      final decoded = jsonDecode(message);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } on FormatException {
+      return null;
     }
   }
 
-  /// Перекладывает WebSocket в [SpeechStreamHandle].
+  /// Ведёт прикладной протокол поверх WebSocket.
   ///
-  /// Клиент присылает бинарные кадры PCM16LE и текстовый `stop`; сервер
-  /// отвечает JSON-событиями `partial`, `final` и `error`.
+  /// Первый текстовый фрейм — `hello` с id клиентской сессии. Только после
+  /// проверки сессии открывается модель и отправляется `ready`. Клиент может
+  /// прислать `session` с новым id после повторного рукопожатия, не разрывая
+  /// поток. Бинарные кадры — PCM16LE, `stop` завершает распознавание, а
+  /// `cancel` закрывает без результата. Если после `ready` нет ни одного
+  /// фрейма дольше [speechIdleTimeout], сокет закрывается с `idle_timeout`.
   Future<void> _pumpSpeechSocket(
     WebSocket socket,
-    SpeechStreamHandle handle,
+    SpeechApi api,
+    String model,
+    int sampleRate,
   ) async {
-    final events = handle.events.listen(
-      (event) {
-        if (socket.readyState != WebSocket.open) return;
-        socket.add(
-          jsonEncode({
-            'type': switch (event.type) {
-              SpeechStreamEventType.partial => 'partial',
-              SpeechStreamEventType.finalText => 'final',
-              SpeechStreamEventType.error => 'error',
-            },
-            'text': event.text,
-            'message': event.error,
-          }),
-        );
-      },
-      onError: (Object error) {
-        if (socket.readyState == WebSocket.open) {
-          socket.add(jsonEncode({'type': 'error', 'message': '$error'}));
-        }
-      },
-    );
+    SpeechStreamHandle? handle;
+    StreamSubscription<SpeechStreamEvent>? events;
+    String? deviceKey;
+    String? wsSessionId;
+    Timer? hello;
+    Timer? idle;
+
+    void send(Map<String, Object?> message) {
+      if (socket.readyState == WebSocket.open) socket.add(jsonEncode(message));
+    }
+
+    void sendError(String code, String message) {
+      send({'type': 'error', 'code': code, 'message': message});
+    }
+
+    Future<void> closeWith(int code, String reason) async {
+      if (socket.readyState == WebSocket.open) {
+        await socket.close(code, reason);
+      }
+    }
+
+    void resetIdle() {
+      idle?.cancel();
+      idle = Timer(speechIdleTimeout, () {
+        sendError('idle_timeout', 'no frames received');
+        unawaited(closeWith(_speechCloseIdle, 'idle_timeout'));
+      });
+    }
+
+    hello = Timer(speechHelloTimeout, () {
+      sendError('hello_timeout', 'hello frame is required');
+      unawaited(closeWith(_speechCloseBadRequest, 'hello_timeout'));
+    });
+
     try {
       await for (final message in socket) {
+        if (handle == null) {
+          hello?.cancel();
+          hello = null;
+          final decoded = _decodeSpeechFrame(message);
+          final sessionId = decoded?['sessionId'];
+          final protocol = decoded?['protocol'];
+          if (decoded == null ||
+              decoded['type'] != 'hello' ||
+              (protocol != null &&
+                  (protocol is! num || protocol.toInt() != _speechProtocol)) ||
+              sessionId is! String ||
+              sessionId.isEmpty) {
+            sendError('bad_hello', 'first frame must be hello');
+            await closeWith(_speechCloseBadRequest, 'bad_hello');
+            return;
+          }
+          final lookup = _clientSessions.touch(sessionId);
+          final session = lookup.session;
+          if (session == null) {
+            final code = lookup.problem == ClientSessionProblem.expired
+                ? 'session_expired'
+                : 'session_unknown';
+            sendError(code, 'client session is not active');
+            await closeWith(_speechCloseSession, code);
+            return;
+          }
+          deviceKey = ClientSessionRegistry.deviceKeyOf(session);
+          try {
+            handle = await api.openSpeechStream(model, sampleRate: sampleRate);
+          } on SpeechException catch (error) {
+            sendError(error.code, error.message);
+            await closeWith(WebSocketStatus.internalServerError, error.code);
+            return;
+          } on Object catch (error, stack) {
+            AppLog.root.warning('cannot open speech stream', error, stack);
+            sendError('recognition_failed', '$error');
+            await closeWith(
+              WebSocketStatus.internalServerError,
+              'recognition_failed',
+            );
+            return;
+          }
+          if (socket.readyState != WebSocket.open) return;
+          final stream = handle;
+          events = stream.events.listen(
+            (event) {
+              if (socket.readyState != WebSocket.open) return;
+              socket.add(
+                jsonEncode({
+                  'type': switch (event.type) {
+                    SpeechStreamEventType.partial => 'partial',
+                    SpeechStreamEventType.finalText => 'final',
+                    SpeechStreamEventType.error => 'error',
+                  },
+                  'text': event.text,
+                  'message': event.error,
+                }),
+              );
+            },
+            onError: (Object error) {
+              sendError('recognition_failed', '$error');
+            },
+          );
+          wsSessionId = 'ws-${_newRequestId()}';
+          send({
+            'type': 'ready',
+            'protocol': _speechProtocol,
+            'wsSessionId': wsSessionId,
+            'idleTimeoutMs': speechIdleTimeout.inMilliseconds,
+          });
+          resetIdle();
+          continue;
+        }
+
+        resetIdle();
         if (message is List<int>) {
           handle.addPcm16(Uint8List.fromList(message));
           continue;
         }
         if (message is! String) continue;
-        final decoded = jsonDecode(message);
-        if (decoded is! Map) continue;
+        final decoded = _decodeSpeechFrame(message);
+        if (decoded == null) continue;
         switch (decoded['type']) {
+          case 'session':
+            final nextSessionId = decoded['sessionId'];
+            if (nextSessionId is! String || nextSessionId.isEmpty) {
+              sendError('bad_session', 'sessionId is required');
+              await closeWith(_speechCloseBadRequest, 'bad_session');
+              return;
+            }
+            final lookup = _clientSessions.touch(nextSessionId);
+            final session = lookup.session;
+            if (session == null) {
+              final code = lookup.problem == ClientSessionProblem.expired
+                  ? 'session_expired'
+                  : 'session_unknown';
+              sendError(code, 'client session is not active');
+              await closeWith(_speechCloseSession, code);
+              return;
+            }
+            final nextDeviceKey = ClientSessionRegistry.deviceKeyOf(session);
+            if (deviceKey != null && nextDeviceKey != deviceKey) {
+              sendError(
+                'session_mismatch',
+                'session belongs to another device',
+              );
+              await closeWith(_speechCloseSession, 'session_mismatch');
+              return;
+            }
+            deviceKey = nextDeviceKey;
+            send({
+              'type': 'session-ok',
+              'sessionId': session.id,
+              'wsSessionId': wsSessionId,
+            });
           case 'stop':
+            idle?.cancel();
             final text = await handle.finish();
             if (socket.readyState == WebSocket.open) {
               socket.add(jsonEncode({'type': 'final', 'text': text}));
@@ -1767,16 +1922,19 @@ final class ApiServer {
             }
             return;
           case 'cancel':
+            idle?.cancel();
             await handle.cancel();
-            await socket.close(WebSocketStatus.normalClosure);
+            await closeWith(WebSocketStatus.normalClosure, 'cancelled');
             return;
         }
       }
     } on Object catch (error, stack) {
       AppLog.root.warning('speech websocket failed', error, stack);
     } finally {
-      await events.cancel();
-      await handle.cancel();
+      hello?.cancel();
+      idle?.cancel();
+      await events?.cancel();
+      await handle?.cancel();
     }
   }
 
