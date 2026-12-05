@@ -5109,22 +5109,49 @@ class RemoteAgentApi
   Future<SpeechCatalog> speechCatalog() async {
     final json = await _send('GET', '/speech');
     final map = _asMap(json);
+    final models = [
+      for (final raw in map['models'] as List? ?? const [])
+        if (raw is Map) _speechModel(Map<String, dynamic>.from(raw)),
+    ];
+    final supportsManifests = map['supportsModelManifests'];
     return SpeechCatalog(
       supported: map['supported'] != false,
+      // Первый формат с манифестами не имел отдельного флага. Пустой ответ
+      // без флага ничего не обещает: не предлагаем неизвестный серверу API.
+      supportsModelManifests: supportsManifests is bool
+          ? supportsManifests
+          : models.any((model) => model.hasManifest),
       selectedId: map['selectedId'] is String
           ? map['selectedId'] as String
           : null,
       error: map['error'] is String ? map['error'] as String : null,
-      models: [
-        for (final raw in map['models'] as List? ?? const [])
-          if (raw is Map) _speechModel(Map<String, dynamic>.from(raw)),
-      ],
+      models: models,
     );
+  }
+
+  @override
+  Future<SpeechRepository> inspectSpeechRepository(String repo) async {
+    final json = await _send(
+      'POST',
+      '/speech/hugging-face',
+      body: {'repo': repo},
+    );
+    return SpeechRepository.fromJson(_asMap(json));
+  }
+
+  @override
+  Future<void> saveSpeechModel(SpeechModelManifest manifest) async {
+    await _send('POST', '/speech/models', body: manifest.toJson());
   }
 
   @override
   Future<void> installSpeechModel(String id) async {
     await _send('POST', '/speech/models/${Uri.encodeComponent(id)}/install');
+  }
+
+  @override
+  Future<void> validateSpeechModel(String id) async {
+    await _send('POST', '/speech/models/${Uri.encodeComponent(id)}/validate');
   }
 
   @override
@@ -5260,22 +5287,46 @@ class RemoteAgentApi
     return stream;
   }
 
-  SpeechModelInfo _speechModel(Map<String, dynamic> map) => SpeechModelInfo(
-    id: '${map['id'] ?? ''}',
-    title: '${map['title'] ?? ''}',
-    kind: map['kind'] == 'offline'
-        ? SpeechModelKind.offline
-        : SpeechModelKind.streaming,
-    languages: [
-      for (final language in map['languages'] as List? ?? const [])
-        if (language is String) language,
-    ],
-    sizeBytes: _int(map, 'sizeBytes'),
-    installed: map['installed'] == true,
-    installing: map['installing'] == true,
-    receivedBytes: _int(map, 'receivedBytes'),
-    error: map['error'] is String ? map['error'] as String : null,
-  );
+  SpeechModelInfo _speechModel(Map<String, dynamic> map) {
+    final manifestJson = map['manifest'];
+    final manifest = manifestJson is Map
+        ? SpeechModelManifest.fromJson(Map<String, dynamic>.from(manifestJson))
+        : SpeechModelManifest(
+            id: '${map['id'] ?? ''}',
+            title: '${map['title'] ?? ''}',
+            family: map['kind'] == 'offline'
+                ? SpeechModelFamily.offlineWhisper
+                : SpeechModelFamily.onlineTransducer,
+            modelType: '${map['modelType'] ?? ''}',
+            languages: [
+              for (final language in map['languages'] as List? ?? const [])
+                if (language is String) language,
+            ],
+            sourceRepo: '',
+            revision: '',
+            assets: const [],
+          );
+    return SpeechModelInfo(
+      manifest: manifest,
+      legacySizeBytes: manifestJson is Map ? null : _int(map, 'sizeBytes'),
+      status:
+          SpeechModelStatus.values.asNameMap()['${map['status']}'] ??
+          (map['installed'] == true
+              ? SpeechModelStatus.ready
+              : map['installing'] == true
+              ? SpeechModelStatus.downloading
+              : SpeechModelStatus.missing),
+      receivedBytes: _int(map, 'receivedBytes'),
+      filesComplete: map['filesComplete'] == true || map['installed'] == true,
+      error: map['error'] is String ? map['error'] as String : null,
+      validationError: map['validationError'] is String
+          ? map['validationError'] as String
+          : null,
+      validationLog: map['validationLog'] is String
+          ? map['validationLog'] as String
+          : null,
+    );
+  }
 }
 
 Project _project(Map<String, dynamic> json) => Project(

@@ -12,7 +12,8 @@ import 'dart:typed_data';
 
 import 'package:pw_agent/agent/api/speech_api.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
-import 'package:pw_agent/agent/speech/speech_model_catalog.dart';
+import 'package:pw_agent/agent/speech/speech_recognizer_cache.dart';
+import 'package:pw_agent/agent/speech/speech_runtime.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
@@ -83,7 +84,7 @@ final class WorkerSpeechStream implements SpeechStreamHandle {
 }
 
 /// Клиент worker-изолята.
-final class SpeechWorker {
+final class SpeechWorker implements SpeechRuntime {
   SpeechWorker._(
     this._isolate,
     this._port,
@@ -91,7 +92,10 @@ final class SpeechWorker {
     this._sendPort,
     this._pending,
     this._streams,
+    this._exited,
   );
+
+  static const _requestTimeout = Duration(minutes: 2);
 
   final Isolate _isolate;
   final ReceivePort _port;
@@ -99,6 +103,7 @@ final class SpeechWorker {
   final SendPort _sendPort;
   final Map<int, Completer<Map<Object?, Object?>>> _pending;
   final Map<int, WorkerSpeechStream> _streams;
+  final Completer<void> _exited;
 
   var _nextId = 0;
   var _closed = false;
@@ -111,6 +116,7 @@ final class SpeechWorker {
     final port = ReceivePort();
     final ready = Completer<Map<Object?, Object?>>();
     final errors = ReceivePort();
+    final exited = Completer<void>();
     final pending = <int, Completer<Map<Object?, Object?>>>{};
     final streams = <int, WorkerSpeechStream>{};
 
@@ -140,6 +146,7 @@ final class SpeechWorker {
       }
     });
     errors.listen((message) {
+      if (!exited.isCompleted) exited.complete();
       final error = StateError('Speech worker exited: $message');
       if (!ready.isCompleted) ready.completeError(error);
       for (final completer in pending.values) {
@@ -153,6 +160,7 @@ final class SpeechWorker {
       <Object?>[port.sendPort, nativePath],
       debugName: 'pw-speech',
       onError: errors.sendPort,
+      onExit: errors.sendPort,
       errorsAreFatal: true,
     );
     try {
@@ -165,7 +173,15 @@ final class SpeechWorker {
       if (sendPort is! SendPort) {
         throw StateError('Speech worker did not report its port');
       }
-      return SpeechWorker._(isolate, port, errors, sendPort, pending, streams);
+      return SpeechWorker._(
+        isolate,
+        port,
+        errors,
+        sendPort,
+        pending,
+        streams,
+        exited,
+      );
     } on Object {
       isolate.kill(priority: Isolate.immediate);
       port.close();
@@ -175,17 +191,15 @@ final class SpeechWorker {
   }
 
   /// Расшифровывает готовый звук офлайн-моделью.
-  Future<String> transcribeOffline({
-    required SpeechModelDescriptor model,
-    required Map<SpeechAssetRole, String> paths,
+  @override
+  Future<String> transcribeOffline(
+    SpeechRuntimeModel model, {
     required Uint8List pcm16,
     required int sampleRate,
   }) async {
     final response = await _request({
       'command': 'transcribe.offline',
-      'modelId': model.id,
-      'modelType': model.modelType,
-      'paths': paths.map((key, value) => MapEntry(key.name, value)),
+      ..._modelMessage(model),
       'pcm': TransferableTypedData.fromList([pcm16]),
       'sampleRate': sampleRate,
     });
@@ -193,39 +207,58 @@ final class SpeechWorker {
   }
 
   /// Открывает поток для потоковой модели.
-  Future<WorkerSpeechStream> openStream({
-    required SpeechModelDescriptor model,
-    required Map<SpeechAssetRole, String> paths,
+  @override
+  Future<WorkerSpeechStream> openStream(
+    SpeechRuntimeModel model, {
     required int sampleRate,
   }) async {
     final id = _nextId++;
     final stream = WorkerSpeechStream._(this, id);
-    _streams[id] = stream;
     try {
       await _request({
         'id': id,
         'command': 'stream.open',
-        'modelId': model.id,
-        'modelType': model.modelType,
-        'paths': paths.map((key, value) => MapEntry(key.name, value)),
+        ..._modelMessage(model),
         'sampleRate': sampleRate,
       });
       return stream;
     } on Object {
-      _streams.remove(id);
+      // Даже при таймауте команда открытия могла уже попасть в очередь.
+      await stream.cancel();
       rethrow;
     }
   }
 
+  /// Проверяет, что конфигурация создаётся и декодирует сигнал.
+  ///
+  /// Это не проверка качества и не распознавание языка: короткий
+  /// синтетический сигнал лишь прогоняет граф и joiner/decoder. Пустой текст
+  /// считается успехом.
+  @override
+  Future<String> validate(SpeechRuntimeModel model) async {
+    final response = await _request({
+      'command': 'validate',
+      ..._modelMessage(model),
+    });
+    return response['log'] as String? ?? '';
+  }
+
+  @override
+  void retire(String id) => _send({'command': 'model.retire', 'modelId': id});
+
+  @override
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
     try {
+      if (_exited.isCompleted) return;
       final id = _nextId++;
       final completer = Completer<Map<Object?, Object?>>();
       _pending[id] = completer;
       _sendPort.send({'id': id, 'command': 'dispose'});
-      await completer.future.timeout(const Duration(seconds: 2));
+      // dispose в общей очереди: даём уже запущенному нативному декодеру
+      // тот же срок, что и обычному запросу, чтобы он освободил свои ресурсы.
+      await completer.future.timeout(_requestTimeout);
     } on Object {
       // Изолят мог уже завершиться.
     } finally {
@@ -238,17 +271,22 @@ final class SpeechWorker {
       _isolate.kill(priority: Isolate.immediate);
       _port.close();
       _errors.close();
+      for (final stream in _streams.values.toList()) {
+        unawaited(stream.cancel());
+      }
     }
   }
 
   Future<Map<Object?, Object?>> _request(Map<String, Object?> message) async {
-    if (_closed) throw StateError('Speech worker is closed');
+    if (_closed || _exited.isCompleted) {
+      throw StateError('Speech worker is closed');
+    }
     final id = message['id'] as int? ?? _nextId++;
     final completer = Completer<Map<Object?, Object?>>();
     _pending[id] = completer;
     _sendPort.send({...message, 'id': id});
     final response = await completer.future.timeout(
-      const Duration(minutes: 2),
+      _requestTimeout,
       onTimeout: () {
         _pending.remove(id);
         throw StateError('Speech worker request timed out');
@@ -261,10 +299,17 @@ final class SpeechWorker {
   }
 
   void _send(Map<String, Object?> message) {
-    if (_closed) return;
+    if (_closed || _exited.isCompleted) return;
     _sendPort.send(message);
   }
 }
+
+Map<String, Object?> _modelMessage(SpeechRuntimeModel model) => {
+  'installation': model.installation,
+  'modelType': model.manifest.modelType,
+  'family': model.manifest.family.name,
+  'paths': model.paths.map((key, value) => MapEntry(key.name, value)),
+};
 
 /// Точка входа worker-изолята.
 void _entry(List<Object?> args) {
@@ -286,8 +331,12 @@ void _entry(List<Object?> args) {
     'error': initError,
   });
 
-  final online = <String, sherpa.OnlineRecognizer>{};
-  final offline = <String, sherpa.OfflineRecognizer>{};
+  final online = SpeechRecognizerCache<sherpa.OnlineRecognizer>(
+    (recognizer) => recognizer.free(),
+  );
+  final offline = SpeechRecognizerCache<sherpa.OfflineRecognizer>(
+    (recognizer) => recognizer.free(),
+  );
   final sessions = <int, _OnlineSession>{};
 
   receive.listen((message) {
@@ -301,26 +350,41 @@ void _entry(List<Object?> args) {
         case 'transcribe.offline':
           final text = _transcribeOffline(
             offline,
-            message['modelId'] as String,
+            message['installation'] as SpeechInstallation,
             _paths(message),
             _pcm(message['pcm']),
             (message['sampleRate'] as num?)?.toInt() ?? 16000,
             message['modelType'] as String? ?? '',
+            _family(message),
           );
           main.send(<Object?, Object?>{'id': id, 'text': text});
-        case 'stream.open':
-          final sampleRate = (message['sampleRate'] as num?)?.toInt() ?? 16000;
-          final recognizer = _onlineRecognizer(
-            online,
-            message['modelId'] as String,
+        case 'validate':
+          final log = _validate(
             _paths(message),
             message['modelType'] as String? ?? '',
+            _family(message),
           );
-          sessions[id as int] = _OnlineSession(
-            recognizer: recognizer,
-            stream: recognizer.createStream(),
-            sampleRate: sampleRate,
+          main.send(<Object?, Object?>{'id': id, 'log': log});
+        case 'stream.open':
+          final sampleRate = (message['sampleRate'] as num?)?.toInt() ?? 16000;
+          final lease = online.acquire(
+            message['installation'] as SpeechInstallation,
+            () => _onlineRecognizer(
+              _paths(message),
+              message['modelType'] as String? ?? '',
+              _family(message),
+            ),
           );
+          try {
+            sessions[id as int] = _OnlineSession(
+              lease: lease,
+              stream: lease.recognizer.createStream(),
+              sampleRate: sampleRate,
+            );
+          } on Object {
+            lease.release();
+            rethrow;
+          }
           main.send(<Object?, Object?>{'id': id});
         case 'stream.audio':
           final session = sessions[message['streamId'] as int];
@@ -336,22 +400,27 @@ void _entry(List<Object?> args) {
         case 'stream.finish':
           final streamId = message['streamId'] as int;
           final session = sessions.remove(streamId);
-          final text = session?.finish() ?? '';
-          session?.free();
-          main.send(<Object?, Object?>{'id': id, 'text': text});
+          try {
+            main.send(<Object?, Object?>{
+              'id': id,
+              'text': session?.finish() ?? '',
+            });
+          } finally {
+            session?.free();
+          }
         case 'stream.close':
           final session = sessions.remove(message['streamId'] as int);
           session?.free();
+        case 'model.retire':
+          final modelId = message['modelId'] as String;
+          online.retire(modelId);
+          offline.retire(modelId);
         case 'dispose':
           for (final session in sessions.values) {
             session.free();
           }
-          for (final recognizer in online.values) {
-            recognizer.free();
-          }
-          for (final recognizer in offline.values) {
-            recognizer.free();
-          }
+          online.clear();
+          offline.clear();
           main.send(<Object?, Object?>{'id': id});
           receive.close();
       }
@@ -369,6 +438,10 @@ void _entry(List<Object?> args) {
     }
   });
 }
+
+SpeechModelFamily _family(Map message) =>
+    SpeechModelFamily.values.asNameMap()['${message['family']}'] ??
+    SpeechModelFamily.onlineTransducer;
 
 Map<SpeechAssetRole, String> _paths(Map message) {
   final raw = message['paths'];
@@ -396,68 +469,120 @@ Float32List _floatSamples(Uint8List pcm16) {
 }
 
 sherpa.OnlineRecognizer _onlineRecognizer(
-  Map<String, sherpa.OnlineRecognizer> cache,
-  String modelId,
+  Map<SpeechAssetRole, String> paths,
+  String modelType,
+  SpeechModelFamily family,
+) => sherpa.OnlineRecognizer(
+  sherpa.OnlineRecognizerConfig(
+    model: _onlineModelConfig(family, paths, modelType),
+    enableEndpoint: true,
+    rule1MinTrailingSilence: 2.4,
+    rule2MinTrailingSilence: 1.2,
+    rule3MinUtteranceLength: 30,
+  ),
+);
+
+sherpa.OnlineModelConfig _onlineCtcConfig(
+  String model,
+  String tokens,
+  String modelType,
+  int numThreads,
+) {
+  final type = modelType.toLowerCase();
+  if (type.contains('nemo')) {
+    return sherpa.OnlineModelConfig(
+      nemoCtc: sherpa.OnlineNemoCtcModelConfig(model: model),
+      tokens: tokens,
+      numThreads: numThreads,
+      provider: 'cpu',
+      debug: false,
+      modelType: modelType,
+    );
+  }
+  return sherpa.OnlineModelConfig(
+    zipformer2Ctc: sherpa.OnlineZipformer2CtcModelConfig(model: model),
+    tokens: tokens,
+    numThreads: numThreads,
+    provider: 'cpu',
+    debug: false,
+    modelType: modelType,
+  );
+}
+
+sherpa.OnlineModelConfig _onlineModelConfig(
+  SpeechModelFamily family,
   Map<SpeechAssetRole, String> paths,
   String modelType,
 ) {
-  final existing = cache[modelId];
-  if (existing != null) return existing;
-  final recognizer = sherpa.OnlineRecognizer(
-    sherpa.OnlineRecognizerConfig(
-      model: sherpa.OnlineModelConfig(
-        transducer: sherpa.OnlineTransducerModelConfig(
-          encoder: paths[SpeechAssetRole.encoder] ?? '',
-          decoder: paths[SpeechAssetRole.decoder] ?? '',
-          joiner: paths[SpeechAssetRole.joiner] ?? '',
-        ),
-        tokens: paths[SpeechAssetRole.tokens] ?? '',
-        numThreads: Platform.numberOfProcessors.clamp(1, 4),
-        provider: 'cpu',
-        debug: false,
-        modelType: modelType,
+  final numThreads = Platform.numberOfProcessors.clamp(1, 4);
+  final tokens = paths[SpeechAssetRole.tokens] ?? '';
+  return switch (family) {
+    SpeechModelFamily.onlineTransducer => sherpa.OnlineModelConfig(
+      transducer: sherpa.OnlineTransducerModelConfig(
+        encoder: paths[SpeechAssetRole.encoder] ?? '',
+        decoder: paths[SpeechAssetRole.decoder] ?? '',
+        joiner: paths[SpeechAssetRole.joiner] ?? '',
       ),
-      enableEndpoint: true,
-      rule1MinTrailingSilence: 2.4,
-      rule2MinTrailingSilence: 1.2,
-      rule3MinUtteranceLength: 30,
+      tokens: tokens,
+      numThreads: numThreads,
+      provider: 'cpu',
+      debug: false,
+      modelType: modelType,
     ),
-  );
-  cache[modelId] = recognizer;
-  return recognizer;
+    SpeechModelFamily.onlineCtc => _onlineCtcConfig(
+      paths[SpeechAssetRole.model] ?? '',
+      tokens,
+      modelType,
+      numThreads,
+    ),
+    SpeechModelFamily.onlineParaformer => sherpa.OnlineModelConfig(
+      paraformer: sherpa.OnlineParaformerModelConfig(
+        encoder: paths[SpeechAssetRole.encoder] ?? '',
+        decoder: paths[SpeechAssetRole.decoder] ?? '',
+      ),
+      tokens: tokens,
+      numThreads: numThreads,
+      provider: 'cpu',
+      debug: false,
+      modelType: modelType,
+    ),
+    _ => throw StateError('family ${family.name} is not a streaming model'),
+  };
 }
 
 String _transcribeOffline(
-  Map<String, sherpa.OfflineRecognizer> cache,
-  String modelId,
+  SpeechRecognizerCache<sherpa.OfflineRecognizer> cache,
+  SpeechInstallation installation,
   Map<SpeechAssetRole, String> paths,
   Uint8List pcm16,
   int sampleRate,
   String modelType,
+  SpeechModelFamily family,
 ) {
-  final recognizer = cache[modelId] ??= sherpa.OfflineRecognizer(
-    sherpa.OfflineRecognizerConfig(
-      feat: const sherpa.FeatureConfig(sampleRate: 16000, featureDim: 80),
-      model: sherpa.OfflineModelConfig(
-        whisper: sherpa.OfflineWhisperModelConfig(
-          encoder: paths[SpeechAssetRole.encoder] ?? '',
-          decoder: paths[SpeechAssetRole.decoder] ?? '',
-          language: '',
-          task: 'transcribe',
-        ),
-        tokens: paths[SpeechAssetRole.tokens] ?? '',
-        numThreads: Platform.numberOfProcessors.clamp(1, 4),
-        debug: false,
-        modelType: modelType,
+  final lease = cache.acquire(
+    installation,
+    () => sherpa.OfflineRecognizer(
+      sherpa.OfflineRecognizerConfig(
+        feat: const sherpa.FeatureConfig(sampleRate: 16000, featureDim: 80),
+        model: _offlineModelConfig(family, paths, modelType),
       ),
     ),
   );
+  try {
+    return _decodeOffline(lease.recognizer, _floatSamples(pcm16), sampleRate);
+  } finally {
+    lease.release();
+  }
+}
+
+String _decodeOffline(
+  sherpa.OfflineRecognizer recognizer,
+  Float32List samples,
+  int sampleRate,
+) {
   final stream = recognizer.createStream();
   try {
-    stream.acceptWaveform(
-      samples: _floatSamples(pcm16),
-      sampleRate: sampleRate,
-    );
+    stream.acceptWaveform(samples: samples, sampleRate: sampleRate);
     recognizer.decode(stream);
     return recognizer.getResult(stream).text.trim();
   } finally {
@@ -465,14 +590,176 @@ String _transcribeOffline(
   }
 }
 
+sherpa.OfflineModelConfig _offlineModelConfig(
+  SpeechModelFamily family,
+  Map<SpeechAssetRole, String> paths,
+  String modelType,
+) {
+  final tokens = paths[SpeechAssetRole.tokens] ?? '';
+  final threads = Platform.numberOfProcessors.clamp(1, 4);
+  final common = (tokens: tokens, threads: threads, modelType: modelType);
+  return switch (family) {
+    SpeechModelFamily.offlineWhisper => sherpa.OfflineModelConfig(
+      whisper: sherpa.OfflineWhisperModelConfig(
+        encoder: paths[SpeechAssetRole.encoder] ?? '',
+        decoder: paths[SpeechAssetRole.decoder] ?? '',
+        language: '',
+        task: 'transcribe',
+      ),
+      tokens: common.tokens,
+      numThreads: common.threads,
+      debug: false,
+      modelType: common.modelType,
+    ),
+    SpeechModelFamily.offlineTransducer => sherpa.OfflineModelConfig(
+      transducer: sherpa.OfflineTransducerModelConfig(
+        encoder: paths[SpeechAssetRole.encoder] ?? '',
+        decoder: paths[SpeechAssetRole.decoder] ?? '',
+        joiner: paths[SpeechAssetRole.joiner] ?? '',
+      ),
+      tokens: common.tokens,
+      numThreads: common.threads,
+      debug: false,
+      modelType: common.modelType,
+    ),
+    SpeechModelFamily.offlineParaformer => sherpa.OfflineModelConfig(
+      paraformer: sherpa.OfflineParaformerModelConfig(
+        model: paths[SpeechAssetRole.model] ?? '',
+      ),
+      tokens: common.tokens,
+      numThreads: common.threads,
+      debug: false,
+      modelType: common.modelType,
+    ),
+    SpeechModelFamily.offlineSenseVoice => sherpa.OfflineModelConfig(
+      senseVoice: sherpa.OfflineSenseVoiceModelConfig(
+        model: paths[SpeechAssetRole.model] ?? '',
+        language: '',
+      ),
+      tokens: common.tokens,
+      numThreads: common.threads,
+      debug: false,
+      modelType: modelType.isEmpty ? 'sense_voice' : common.modelType,
+    ),
+    SpeechModelFamily.offlineCtc => _offlineCtcConfig(
+      paths[SpeechAssetRole.model] ?? '',
+      common.tokens,
+      common.modelType,
+      common.threads,
+    ),
+    _ => throw StateError('family ${family.name} is not an offline model'),
+  };
+}
+
+sherpa.OfflineModelConfig _offlineCtcConfig(
+  String model,
+  String tokens,
+  String modelType,
+  int numThreads,
+) {
+  final type = modelType.toLowerCase();
+  // Заполняем ровно одну ветку: несколько непустых model-конфигов в одном
+  // OfflineModelConfig выбираются не по `modelType`, а по порядку проверки.
+  final nemo = type.contains('nemo');
+  final wenet = type.contains('wenet');
+  final fire = type.contains('fire');
+  final omnilingual = type.contains('omnilingual');
+  final medasr = type.contains('medasr');
+  final zipformer = !nemo && !wenet && !fire && !omnilingual && !medasr;
+  return sherpa.OfflineModelConfig(
+    nemoCtc: nemo
+        ? sherpa.OfflineNemoEncDecCtcModelConfig(model: model)
+        : const sherpa.OfflineNemoEncDecCtcModelConfig(),
+    zipformerCtc: zipformer
+        ? sherpa.OfflineZipformerCtcModelConfig(model: model)
+        : const sherpa.OfflineZipformerCtcModelConfig(),
+    wenetCtc: wenet
+        ? sherpa.OfflineWenetCtcModelConfig(model: model)
+        : const sherpa.OfflineWenetCtcModelConfig(),
+    fireRedAsrCtc: fire
+        ? sherpa.OfflineFireRedAsrCtcModelConfig(model: model)
+        : const sherpa.OfflineFireRedAsrCtcModelConfig(),
+    omnilingual: omnilingual
+        ? sherpa.OfflineOmnilingualAsrCtcModelConfig(model: model)
+        : const sherpa.OfflineOmnilingualAsrCtcModelConfig(),
+    medasr: medasr
+        ? sherpa.OfflineMedAsrCtcModelConfig(model: model)
+        : const sherpa.OfflineMedAsrCtcModelConfig(),
+    tokens: tokens,
+    numThreads: numThreads,
+    debug: false,
+    modelType: modelType,
+  );
+}
+
+String _validate(
+  Map<SpeechAssetRole, String> paths,
+  String modelType,
+  SpeechModelFamily family,
+) {
+  final samples = _validationSamples();
+  if (family.isStreaming) {
+    final recognizer = sherpa.OnlineRecognizer(
+      sherpa.OnlineRecognizerConfig(
+        model: _onlineModelConfig(family, paths, modelType),
+      ),
+    );
+    sherpa.OnlineStream? stream;
+    try {
+      stream = recognizer.createStream();
+      const chunk = 3200;
+      for (var offset = 0; offset < samples.length; offset += chunk) {
+        final end = (offset + chunk).clamp(0, samples.length);
+        stream.acceptWaveform(
+          samples: Float32List.sublistView(samples, offset, end),
+          sampleRate: 16000,
+        );
+        while (recognizer.isReady(stream)) {
+          recognizer.decode(stream);
+        }
+      }
+      stream.inputFinished();
+      while (recognizer.isReady(stream)) {
+        recognizer.decode(stream);
+      }
+    } finally {
+      stream?.free();
+      recognizer.free();
+    }
+    return 'streaming decoder ran on synthetic audio';
+  }
+  final recognizer = sherpa.OfflineRecognizer(
+    sherpa.OfflineRecognizerConfig(
+      feat: const sherpa.FeatureConfig(sampleRate: 16000, featureDim: 80),
+      model: _offlineModelConfig(family, paths, modelType),
+    ),
+  );
+  try {
+    _decodeOffline(recognizer, samples, 16000);
+  } finally {
+    recognizer.free();
+  }
+  return 'offline decoder ran on synthetic audio';
+}
+
+/// Детерминированный тихий сигнал: проверяет граф, но не требует речи.
+Float32List _validationSamples() {
+  final samples = Float32List(16000);
+  for (var i = 0; i < samples.length; i++) {
+    samples[i] = ((i * 37 % 101) - 50) / 50 * 0.001;
+  }
+  return samples;
+}
+
 final class _OnlineSession {
   _OnlineSession({
-    required this.recognizer,
+    required this.lease,
     required this.stream,
     required this.sampleRate,
   });
 
-  final sherpa.OnlineRecognizer recognizer;
+  final SpeechRecognizerLease<sherpa.OnlineRecognizer> lease;
+  sherpa.OnlineRecognizer get recognizer => lease.recognizer;
   final sherpa.OnlineStream stream;
   final int sampleRate;
   String _committed = '';
@@ -511,7 +798,13 @@ final class _OnlineSession {
     return _join([_committed, recognizer.getResult(stream).text.trim()]);
   }
 
-  void free() => stream.free();
+  void free() {
+    try {
+      stream.free();
+    } finally {
+      lease.release();
+    }
+  }
 
   static String _join(List<String> parts) => parts
       .map((part) => part.trim())

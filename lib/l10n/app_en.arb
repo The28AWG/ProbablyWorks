@@ -5682,16 +5682,16 @@
     "description": "Undo banner after agent settings were changed."
   },
   "dictationButton": "Dictate",
+  "dictationStart": "Start dictation",
+  "@dictationStart": {
+    "description": "Start recording with the ready streaming model."
+  },
   "@dictationButton": {
     "description": "Tooltip of the microphone button in the composer."
   },
   "dictationStop": "Stop dictation",
   "@dictationStop": {
     "description": "Tooltip of the microphone button while recording."
-  },
-  "dictationStart": "Start dictation",
-  "@dictationStart": {
-    "description": "Button that closes the model dialog and starts recording."
   },
   "dictationTranscribing": "Transcribing…",
   "@dictationTranscribing": {
@@ -5732,24 +5732,6 @@
   "dictationModelGenericHint": "Speech recognition model.",
   "@dictationModelGenericHint": {
     "description": "Fallback description for an unknown speech model."
-  },
-  "dictationModelInstalled": "Installed, {size}",
-  "@dictationModelInstalled": {
-    "description": "Status of a downloaded speech model with its size.",
-    "placeholders": {
-      "size": {
-        "type": "String"
-      }
-    }
-  },
-  "dictationModelNotInstalled": "Not installed, {size}",
-  "@dictationModelNotInstalled": {
-    "description": "Status of a speech model that still has to be downloaded.",
-    "placeholders": {
-      "size": {
-        "type": "String"
-      }
-    }
   },
   "dictationProgress": "{percent}%",
   "@dictationProgress": {
@@ -5842,6 +5824,11 @@
   "@dictationMicrophoneUnknown": {
     "description": "Fallback microphone label."
   },
+  "dictationCatalogFailed": "Cannot refresh speech models: {error}",
+  "@dictationCatalogFailed": {
+    "description": "Speech model catalog could not be refreshed.",
+    "placeholders": { "error": { "type": "String" } }
+  },
   "dictationModelFailed": "Cannot prepare the model: {error}",
   "@dictationModelFailed": {
     "description": "Error while installing or loading a speech model.",
@@ -5863,5 +5850,79 @@
   "dictationEmptySpeech": "No speech recognized. Try again.",
   "@dictationEmptySpeech": {
     "description": "Result when the recording contains no recognized speech."
-  }
+  },
+  "dictationValidate": "Validate",
+  "@dictationValidate": {"description": "Button that checks a downloaded speech model."},
+  "dictationEditModel": "Edit model",
+  "@dictationEditModel": {"description": "Tooltip of the model manifest editor button."},
+  "dictationEditModelTitle": "Edit speech model",
+  "@dictationEditModelTitle": {"description": "Title of the manifest editor for an installed model."},
+  "dictationModelTitle": "Model name",
+  "@dictationModelTitle": {"description": "Name field in the Hugging Face model editor."},
+  "dictationModelType": "Model type",
+  "@dictationModelType": {"description": "sherpa-onnx modelType field in the model editor."},
+  "dictationModelFamily": "Family",
+  "@dictationModelFamily": {"description": "Family of a speech model in the model editor."},
+  "dictationLanguages": "Languages",
+  "@dictationLanguages": {"description": "Comma-separated languages of a speech model."},
+  "dictationLanguageAuto": "auto",
+  "@dictationLanguageAuto": {"description": "Language label when the model detects it itself."},
+  "dictationRepository": "Hugging Face repository",
+  "@dictationRepository": {"description": "Repository id input in the Hugging Face model editor."},
+  "dictationRepositoryEmpty": "Enter a repository like owner/repo.",
+  "@dictationRepositoryEmpty": {"description": "Validation error for an empty Hugging Face repository."},
+  "dictationLoadFiles": "Show files",
+  "@dictationLoadFiles": {"description": "Button that lists files of a Hugging Face repository."},
+  "dictationRoleIgnore": "Do not use",
+  "@dictationRoleIgnore": {"description": "Role dropdown value that ignores a repository file."},
+  "dictationReadyToDownload": "All required files are selected.",
+  "@dictationReadyToDownload": {"description": "Checklist success message before downloading a model."},
+  "dictationMissingRoles": "Missing: {roles}",
+  "@dictationMissingRoles": {
+    "description": "Checklist of missing file roles.",
+    "placeholders": {"roles": {"type": "String"}}
+  },
+  "dictationSaveAndDownload": "Save and download",
+  "@dictationSaveAndDownload": {"description": "Button that saves the manifest and starts downloading files."},
+  "dictationAddFromHuggingFace": "Add from Hugging Face",
+  "@dictationAddFromHuggingFace": {"description": "Button that opens the Hugging Face model editor."},
+  "dictationNoModelsTitle": "No speech models",
+  "@dictationNoModelsTitle": {"description": "Empty state title for the speech model list."},
+  "dictationNoModelsMessage": "Add a streaming model to use voice dictation.",
+  "@dictationNoModelsMessage": {"description": "Empty state message for the speech model list."},
+  "dictationUseModel": "Use",
+  "@dictationUseModel": {"description": "Button that selects a ready speech model."},
+  "dictationModelMissingStatus": "Not downloaded",
+  "@dictationModelMissingStatus": {"description": "Status of a speech model without files."},
+  "dictationModelDownloading": "Downloading",
+  "@dictationModelDownloading": {"description": "Status of a speech model being downloaded."},
+  "dictationModelDownloaded": "Downloaded, not validated",
+  "@dictationModelDownloaded": {"description": "Status of a speech model waiting for validation."},
+  "dictationModelValidating": "Checking the model",
+  "@dictationModelValidating": {"description": "Status while a speech model is being validated."},
+  "dictationModelReady": "Ready",
+  "@dictationModelReady": {"description": "Status of a validated speech model."},
+  "dictationModelError": "Error",
+  "@dictationModelError": {"description": "Status of a speech model with a download or validation error."},
+  "dictationValidationFailed": "Model check failed: {error}",
+  "@dictationValidationFailed": {
+    "description": "Validation error of a speech model.",
+    "placeholders": {"error": {"type": "String"}}
+  },
+  "speechFamilyOnlineTransducer": "Streaming transducer",
+  "@speechFamilyOnlineTransducer": {"description": "Family label for streaming transducer models."},
+  "speechFamilyOnlineCtc": "Streaming CTC",
+  "@speechFamilyOnlineCtc": {"description": "Family label for streaming CTC models."},
+  "speechFamilyOnlineParaformer": "Streaming Paraformer",
+  "@speechFamilyOnlineParaformer": {"description": "Family label for streaming Paraformer models."},
+  "speechFamilyWhisper": "Whisper (offline)",
+  "@speechFamilyWhisper": {"description": "Family label for Whisper models."},
+  "speechFamilyOfflineTransducer": "Offline transducer",
+  "@speechFamilyOfflineTransducer": {"description": "Family label for offline transducer models."},
+  "speechFamilyOfflineParaformer": "Offline Paraformer",
+  "@speechFamilyOfflineParaformer": {"description": "Family label for offline Paraformer models."},
+  "speechFamilySenseVoice": "SenseVoice (offline)",
+  "@speechFamilySenseVoice": {"description": "Family label for SenseVoice models."},
+  "speechFamilyOfflineCtc": "Offline CTC",
+  "@speechFamilyOfflineCtc": {"description": "Family label for offline CTC models."}
 }

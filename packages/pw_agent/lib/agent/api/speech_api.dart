@@ -36,8 +36,24 @@ abstract interface class SpeechApi {
   /// Каталог моделей, прогресс установки и выбранная модель.
   Future<SpeechCatalog> speechCatalog();
 
-  /// Начинает скачивание модели. Прогресс виден в следующем [speechCatalog].
+  /// Список файлов репозитория Hugging Face.
+  Future<SpeechRepository> inspectSpeechRepository(String repo);
+
+  /// Сохраняет манифест новой или изменяемой модели.
+  ///
+  /// После сохранения модель ещё не готова: файлы скачиваются отдельно и
+  /// проходят проверку. Прогресс и статусы видны в [speechCatalog].
+  Future<void> saveSpeechModel(SpeechModelManifest manifest);
+
+  /// Начинает скачивание файлов модели.
   Future<void> installSpeechModel(String id);
+
+  /// Запускает фоновую проверку конфигурации модели на синтетическом сигнале.
+  ///
+  /// Завершение вызова означает приём задания. Результат (`ready` или
+  /// `error`) приходит через [speechCatalog]. Это не проверка языка и качества:
+  /// пустой текст считается успехом.
+  Future<void> validateSpeechModel(String id);
 
   /// Останавливает скачивание, если оно идёт.
   Future<void> cancelSpeechModelInstall(String id);

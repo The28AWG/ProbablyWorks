@@ -38,6 +38,8 @@ class DictationState extends Equatable {
     this.completedText,
     this.problem,
     this.errorDetail,
+    this.catalogError,
+    this.modelActionError,
   });
 
   final SpeechCatalog? catalog;
@@ -52,6 +54,12 @@ class DictationState extends Equatable {
 
   final DictationProblem? problem;
   final String? errorDetail;
+
+  /// Последняя ошибка чтения каталога. Не останавливает микрофон.
+  final String? catalogError;
+
+  /// Ошибка команды над моделями; успешный опрос каталога её не скрывает.
+  final String? modelActionError;
 
   bool get recording => phase == DictationPhase.recording;
   bool get busy => phase != DictationPhase.idle;
@@ -80,9 +88,13 @@ class DictationState extends Equatable {
     String? completedText,
     DictationProblem? problem,
     String? errorDetail,
+    String? catalogError,
+    String? modelActionError,
     bool clearCompletedText = false,
     bool clearProblem = false,
     bool clearErrorDetail = false,
+    bool clearCatalogError = false,
+    bool clearModelActionError = false,
   }) => DictationState(
     catalog: catalog ?? this.catalog,
     microphone: microphone ?? this.microphone,
@@ -92,7 +104,15 @@ class DictationState extends Equatable {
         ? null
         : (completedText ?? this.completedText),
     problem: clearProblem ? null : (problem ?? this.problem),
-    errorDetail: clearErrorDetail ? null : (errorDetail ?? this.errorDetail),
+    errorDetail: clearProblem || clearErrorDetail
+        ? null
+        : errorDetail ?? (problem == null ? this.errorDetail : null),
+    catalogError: clearCatalogError
+        ? null
+        : (catalogError ?? this.catalogError),
+    modelActionError: clearModelActionError
+        ? null
+        : (modelActionError ?? this.modelActionError),
   );
 
   @override
@@ -104,6 +124,8 @@ class DictationState extends Equatable {
     completedText,
     problem,
     errorDetail,
+    catalogError,
+    modelActionError,
   ];
 }
 
@@ -133,6 +155,13 @@ class DictationCubit extends Cubit<DictationState> {
   SpeechStreamHandle? _stream;
   Timer? _timer;
   Timer? _poll;
+  Future<void>? _catalogRead;
+  var _catalogInvalidated = false;
+  var _retryDelay = _initialRetry;
+  var _closing = false;
+  static const _pollInterval = Duration(milliseconds: 800);
+  static const _initialRetry = Duration(seconds: 2);
+  static const _maxRetry = Duration(seconds: 32);
 
   /// Номер текущей операции записи.
   ///
@@ -140,6 +169,9 @@ class DictationCubit extends Cubit<DictationState> {
   /// отмены асинхронная работа не трогала ресурсы и состояние следующей
   /// диктовки.
   var _generation = 0;
+
+  /// Защита от повторного входа, пока проверяется каталог до фазы connecting.
+  var _starting = false;
 
   /// Читает каталог моделей и состояние микрофона.
   Future<void> load() async {
@@ -149,34 +181,90 @@ class DictationCubit extends Cubit<DictationState> {
 
   /// Перечитывает каталог моделей.
   ///
-  /// Ошибка чтения каталога не должна обрывать уже идущую запись: каталог
-  /// нужен только для выбора модели, а звук уже уходит агенту.
-  Future<void> refreshCatalog() async {
-    try {
-      final catalog = await _speech.speechCatalog();
-      if (isClosed) return;
-      emit(state.copyWith(catalog: catalog, clearProblem: true));
-      _syncPolling(catalog);
-      if (!catalog.supported && !_recordingOrFinishing) {
-        _fail(DictationProblem.unsupported, catalog.error);
-      }
-    } on Object catch (error, stack) {
-      AppLog.root.warning('cannot read speech catalog', error, stack);
-      if (isClosed || _recordingOrFinishing) return;
-      _fail(DictationProblem.unsupported, '$error');
-    }
+  /// Ручное обновление и таймер делят один запрос. Если за это время агент
+  /// принял команду, старый снимок пропускается, а все клиенты дожидаются
+  /// чтения после команды (включая start, если каталога ещё нет).
+  Future<void> refreshCatalog() {
+    if (_closing) return Future<void>.value();
+    return _catalogRead ??= Future<void>.microtask(_readCatalog);
   }
 
-  bool get _recordingOrFinishing =>
-      state.phase == DictationPhase.recording ||
-      state.phase == DictationPhase.finishing;
+  Future<void> _readCatalog() async {
+    _poll?.cancel();
+    do {
+      if (_closing) break;
+      _catalogInvalidated = false;
+      try {
+        final catalog = await _speech.speechCatalog();
+        if (_closing) break;
+        if (_catalogInvalidated) continue;
+        emit(state.copyWith(catalog: catalog, clearCatalogError: true));
+        _retryDelay = _initialRetry;
+        if (catalog.models.any(
+          (model) => model.installing || model.validating,
+        )) {
+          _schedulePoll(_pollInterval);
+        }
+      } on Object catch (error, stack) {
+        if (_closing) break;
+        if (_catalogInvalidated) continue;
+        AppLog.root.warning('cannot read speech catalog', error, stack);
+        emit(state.copyWith(catalogError: _errorMessage(error)));
+        // Первая сверка после запуска фоновой операции тоже может не пройти:
+        // в старом каталоге ещё нет ни downloading, ни validating.
+        _schedulePoll(_retryDelay);
+        if (_retryDelay < _maxRetry) _retryDelay *= 2;
+      }
+    } while (_catalogInvalidated);
+    _catalogRead = null;
+  }
+
+  void _schedulePoll(Duration delay) {
+    _poll = Timer(delay, () => unawaited(refreshCatalog()));
+  }
 
   /// Начинает запись и отправляет звук агенту.
   Future<void> start() async {
-    if (state.phase != DictationPhase.idle) return;
-    // Фаза ставится до первого await: иначе второе нажатие успевает войти
-    // в start(), пока ждём разрешение, устройства или каталог.
+    if (state.phase != DictationPhase.idle || _starting) return;
+    _starting = true;
+    try {
+      await _start();
+    } finally {
+      _starting = false;
+    }
+  }
+
+  Future<void> _start() async {
     final generation = ++_generation;
+
+    // Сначала проверяем модель: без неё не показываем экран диктовки и не
+    // спрашиваем микрофон, а сразу отдаём проблему — интерфейс откроет выбор.
+    var catalog = state.catalog;
+    if (catalog == null) {
+      await refreshCatalog();
+      if (generation != _generation) return;
+      catalog = state.catalog;
+    }
+    if (catalog == null) {
+      _fail(DictationProblem.failed, state.catalogError);
+      return;
+    }
+    if (!catalog.supported) {
+      _fail(DictationProblem.unsupported, catalog.error);
+      return;
+    }
+    if (state.streamingModel == null) {
+      final hasOffline = catalog.models.any((item) => item.installed);
+      _fail(
+        hasOffline
+            ? DictationProblem.streamingModelRequired
+            : DictationProblem.modelMissing,
+      );
+      return;
+    }
+
+    // После проверки модели фаза ставится до первого await: иначе второе
+    // нажатие успевает войти в start(), пока ждём разрешение или сеть.
     emit(
       state.copyWith(
         phase: DictationPhase.connecting,
@@ -209,18 +297,7 @@ class DictationCubit extends Cubit<DictationState> {
       );
       return;
     }
-    var catalog = state.catalog;
-    if (catalog == null) {
-      await refreshCatalog();
-      if (generation != _generation) return;
-      catalog = state.catalog;
-      // refreshCatalog уже показал ошибку и вернул Cubit в idle.
-      if (state.phase != DictationPhase.connecting) return;
-    }
-    if (catalog == null || !catalog.supported) {
-      _fail(DictationProblem.unsupported, catalog?.error);
-      return;
-    }
+    // Пока спрашивали разрешение, каталог мог обновиться.
     final model = state.streamingModel;
     if (model == null) {
       final hasOffline =
@@ -339,29 +416,33 @@ class DictationCubit extends Cubit<DictationState> {
   /// Скрывает сообщение об ошибке.
   void dismissProblem() => emit(state.copyWith(clearProblem: true));
 
-  /// Скачивает модель. Прогресс приходит опросом каталога.
-  Future<void> installModel(String id) => _run(() async {
-    await _speech.installSpeechModel(id);
-    await refreshCatalog();
-  });
+  /// Запрашивает репозиторий Hugging Face для редактора манифеста.
+  Future<SpeechRepository> inspectRepository(String repo) =>
+      _speech.inspectSpeechRepository(repo);
+
+  /// Сохраняет новый или изменённый манифест. Ошибка возвращается редактору.
+  Future<void> saveModel(SpeechModelManifest manifest) =>
+      _run(() => _speech.saveSpeechModel(manifest), rethrowFailure: true);
+
+  /// Запускает скачивание; возвращает причину отказа для открытого редактора.
+  Future<String?> installModel(String id) =>
+      _run(() => _speech.installSpeechModel(id));
+
+  /// Запускает фоновую проверку. Результат и журнал приходят с каталогом.
+  Future<void> validateModel(String id) =>
+      _run(() => _speech.validateSpeechModel(id));
 
   /// Останавливает скачивание модели.
-  Future<void> cancelInstall(String id) => _run(() async {
-    await _speech.cancelSpeechModelInstall(id);
-    await refreshCatalog();
-  });
+  Future<void> cancelInstall(String id) =>
+      _run(() => _speech.cancelSpeechModelInstall(id));
 
   /// Удаляет модель.
-  Future<void> removeModel(String id) => _run(() async {
-    await _speech.removeSpeechModel(id);
-    await refreshCatalog();
-  });
+  Future<void> removeModel(String id) =>
+      _run(() => _speech.removeSpeechModel(id));
 
   /// Выбирает модель по умолчанию.
-  Future<void> selectModel(String id) => _run(() async {
-    await _speech.selectSpeechModel(id);
-    await refreshCatalog();
-  });
+  Future<void> selectModel(String id) =>
+      _run(() => _speech.selectSpeechModel(id));
 
   /// Повторно проверяет микрофон.
   Future<void> refreshMicrophone() => _monitor.refresh();
@@ -371,14 +452,33 @@ class DictationCubit extends Cubit<DictationState> {
     await _monitor.requestPermission();
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<String?> _run(
+    Future<void> Function() action, {
+    bool rethrowFailure = false,
+  }) async {
+    if (!_closing) emit(state.copyWith(clearModelActionError: true));
     try {
       await action();
     } on Object catch (error, stack) {
       AppLog.root.warning('speech catalog action failed', error, stack);
-      _fail(DictationProblem.failed, '$error');
+      final message = _errorMessage(error);
+      if (!_closing) emit(state.copyWith(modelActionError: message));
+      if (rethrowFailure) rethrow;
+      return message;
+    } finally {
+      // Даже при потере ответа сервер мог принять команду.
+      await _refreshAfterAction();
     }
+    return null;
   }
+
+  Future<void> _refreshAfterAction() {
+    _catalogInvalidated = true;
+    return refreshCatalog();
+  }
+
+  static String _errorMessage(Object error) =>
+      error is SpeechException ? error.message : '$error';
 
   void _onMicrophone(MicrophoneState next) {
     final wasAvailable = state.microphone.available;
@@ -466,19 +566,6 @@ class DictationCubit extends Cubit<DictationState> {
     }
   }
 
-  void _syncPolling(SpeechCatalog catalog) {
-    final installing = catalog.models.any((model) => model.installing);
-    if (!installing) {
-      _poll?.cancel();
-      _poll = null;
-      return;
-    }
-    _poll ??= Timer.periodic(
-      const Duration(milliseconds: 800),
-      (_) => unawaited(refreshCatalog()),
-    );
-  }
-
   void _fail(DictationProblem problem, [String? detail]) {
     if (isClosed) return;
     emit(
@@ -493,6 +580,7 @@ class DictationCubit extends Cubit<DictationState> {
 
   @override
   Future<void> close() async {
+    _closing = true;
     _generation++;
     _timer?.cancel();
     _poll?.cancel();

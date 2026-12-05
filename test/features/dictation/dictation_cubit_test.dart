@@ -1,33 +1,84 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:app_ui/app_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
 import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
+import 'package:probably_works/features/dictation/presentation/dictation_scope.dart';
+import 'package:probably_works/features/dictation/presentation/widgets/dictation_button.dart';
 import 'package:probably_works/features/dictation/presentation/widgets/dictation_model_dialog.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/speech_api.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:record/record.dart';
 
-const _streaming = SpeechModelInfo(
+const _manifest = SpeechModelManifest(
   id: 'streaming',
   title: 'Streaming',
-  kind: SpeechModelKind.streaming,
+  family: SpeechModelFamily.onlineTransducer,
+  modelType: 'zipformer2',
   languages: ['ru'],
-  sizeBytes: 100,
-  installed: true,
+  sourceRepo: 'owner/repo',
+  revision: 'main',
+  assets: [
+    SpeechAsset(
+      role: SpeechAssetRole.encoder,
+      path: 'encoder.int8.onnx',
+      sizeBytes: 100,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.decoder,
+      path: 'decoder.onnx',
+      sizeBytes: 100,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.joiner,
+      path: 'joiner.int8.onnx',
+      sizeBytes: 100,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.tokens,
+      path: 'tokens.txt',
+      sizeBytes: 100,
+    ),
+  ],
 );
 
-const _streamingPending = SpeechModelInfo(
-  id: 'streaming',
-  title: 'Streaming',
-  kind: SpeechModelKind.streaming,
+const _offlineManifest = SpeechModelManifest(
+  id: 'offline',
+  title: 'Offline',
+  family: SpeechModelFamily.offlineWhisper,
+  modelType: 'whisper',
   languages: ['ru'],
-  sizeBytes: 100,
+  sourceRepo: 'owner/repo',
+  revision: 'main',
+  assets: [
+    SpeechAsset(
+      role: SpeechAssetRole.encoder,
+      path: 'tiny-encoder.onnx',
+      sizeBytes: 100,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.decoder,
+      path: 'tiny-decoder.onnx',
+      sizeBytes: 100,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.tokens,
+      path: 'tiny-tokens.txt',
+      sizeBytes: 100,
+    ),
+  ],
+);
+
+const _streaming = SpeechModelInfo(
+  manifest: _manifest,
+  status: SpeechModelStatus.ready,
+  filesComplete: true,
 );
 
 void main() {
@@ -75,20 +126,37 @@ void main() {
       selectedId: 'offline',
       models: [
         SpeechModelInfo(
-          id: 'offline',
-          title: 'Offline',
-          kind: SpeechModelKind.offline,
-          languages: ['ru'],
-          sizeBytes: 100,
-          installed: true,
+          manifest: _offlineManifest,
+          status: SpeechModelStatus.ready,
+          filesComplete: true,
         ),
       ],
     );
     await cubit.refreshCatalog();
+    final phases = <DictationPhase>[];
+    final phasesSub = cubit.stream.listen((state) => phases.add(state.phase));
+    addTearDown(phasesSub.cancel);
 
     await cubit.start();
 
+    // Без потоковой модели сразу показываем проблему, не включая экран
+    // диктовки: иначе интерфейс мигает перед открытием выбора модели.
+    expect(phases, isNot(contains(DictationPhase.connecting)));
     expect(cubit.state.problem, DictationProblem.streamingModelRequired);
+    expect(recorder.started, isFalse);
+  });
+
+  test('reports a missing model without entering connecting', () async {
+    speech.catalog = const SpeechCatalog();
+    await cubit.refreshCatalog();
+    final phases = <DictationPhase>[];
+    final phasesSub = cubit.stream.listen((state) => phases.add(state.phase));
+    addTearDown(phasesSub.cancel);
+
+    await cubit.start();
+
+    expect(phases, isNot(contains(DictationPhase.connecting)));
+    expect(cubit.state.problem, DictationProblem.modelMissing);
     expect(recorder.started, isFalse);
   });
 
@@ -158,26 +226,107 @@ void main() {
     expect(speech.streamsOpened, 1);
   });
 
-  testWidgets('installed model waits for the start button', (tester) async {
-    speech.catalog = const SpeechCatalog(
-      selectedId: 'streaming',
-      models: [_streamingPending],
+  test(
+    'model and catalog failures do not interrupt a live microphone',
+    () async {
+      await cubit.start();
+      speech.lastStream!.emitPartial('первые слова');
+      await Future<void>.delayed(Duration.zero);
+      speech
+        ..actionError = const SpeechException(
+          'validation_failed',
+          'invalid weights',
+        )
+        ..catalogError = const SpeechException('network', 'agent offline');
+
+      await cubit.validateModel('other');
+
+      expect(cubit.state.catalogError, 'agent offline');
+      expect(cubit.state.problem, isNull);
+      expect(cubit.state.phase, DictationPhase.recording);
+      expect(cubit.state.partialText, 'первые слова');
+      expect(recorder.cancelled, isFalse);
+      speech.catalogError = null;
+      await cubit.refreshCatalog();
+      expect(cubit.state.catalogError, isNull);
+      expect(cubit.state.modelActionError, 'invalid weights');
+
+      speech.lastStream!.finishCompleter.complete('весь текст');
+      await cubit.finish();
+      expect(cubit.takeCompletedText(), 'весь текст');
+    },
+  );
+
+  test(
+    'a background catalog failure cannot cancel a connecting stream',
+    () async {
+      final gate = speech.openGate = Completer<void>();
+      final starting = cubit.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(recorder.started, isTrue);
+      speech
+        ..actionError = const SpeechException('install_failed', 'write failed')
+        ..catalogError = const SpeechException('network', 'read failed');
+      expect(await cubit.installModel('other'), 'write failed');
+      expect(cubit.state.phase, DictationPhase.connecting);
+      gate.complete();
+      await starting;
+      expect(cubit.state.phase, DictationPhase.recording);
+      expect(cubit.state.problem, isNull);
+      expect(cubit.state.catalogError, 'read failed');
+    },
+  );
+
+  test(
+    'a failed initial catalog lookup reports the actual cause on start',
+    () async {
+      speech.catalogError = const SpeechException('network', 'agent offline');
+      await cubit.start();
+      expect(cubit.state.phase, DictationPhase.idle);
+      expect(cubit.state.problem, DictationProblem.failed);
+      expect(cubit.state.errorDetail, 'agent offline');
+      expect(recorder.started, isFalse);
+    },
+  );
+
+  test(
+    'a rejected manifest does not discard a transcript being finalized',
+    () async {
+      await cubit.start();
+      final finishing = cubit.finish();
+      const failure = SpeechException('save_failed', 'disk full');
+      speech.actionError = failure;
+      await expectLater(
+        cubit.saveModel(_offlineManifest),
+        throwsA(same(failure)),
+      );
+      expect(cubit.state.modelActionError, 'disk full');
+      expect(cubit.state.phase, DictationPhase.finishing);
+      speech.lastStream!.finishCompleter.complete('готово');
+      await finishing;
+      expect(cubit.takeCompletedText(), 'готово');
+    },
+  );
+
+  testWidgets('a validated model starts only on an explicit press', (
+    tester,
+  ) async {
+    speech.catalog = SpeechCatalog(
+      models: [_streaming.copyWith(status: .downloaded)],
     );
     await cubit.load();
-
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.light,
         locale: const Locale('en'),
-        localizationsDelegates: appLocalizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: appLocalizationsDelegates,
         home: Builder(
           builder: (context) => Scaffold(
-            body: Center(
-              child: FilledButton(
-                onPressed: () =>
-                    unawaited(showDictationModelDialog(context, cubit)),
-                child: const Text('open'),
-              ),
+            body: TextButton(
+              onPressed: () =>
+                  unawaited(showDictationModelDialog(context, cubit)),
+              child: const Text('open'),
             ),
           ),
         ),
@@ -185,29 +334,111 @@ void main() {
     );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
-    expect(find.byType(AlertDialog), findsOneWidget);
-    expect(find.text('Start dictation'), findsNothing);
-    expect(recorder.started, isFalse);
-
-    speech.catalog = const SpeechCatalog(
-      selectedId: 'streaming',
-      models: [_streaming],
+    // Полоса прокрутки обрезается по скруглению диалога, как в редакторе HF.
+    expect(
+      tester.widget<Dialog>(find.byType(Dialog)).clipBehavior,
+      Clip.antiAlias,
     );
+    expect(find.text('Start dictation'), findsNothing);
+    speech.catalog = const SpeechCatalog(models: [_streaming]);
     await cubit.refreshCatalog();
     await tester.pumpAndSettle();
-
-    expect(find.text('Start dictation'), findsOneWidget);
-    expect(cubit.state.phase, DictationPhase.idle);
-
+    expect(recorder.started, isFalse);
     await tester.tap(find.text('Start dictation'));
     await tester.pumpAndSettle();
-
-    expect(find.byType(AlertDialog), findsNothing);
-    expect(recorder.started, isTrue);
-    expect(cubit.state.phase, DictationPhase.recording);
+    expect(find.byType(Dialog), findsNothing);
+    expect(cubit.state.recording, isTrue);
     unawaited(cubit.cancel());
     await tester.pumpAndSettle();
   });
+
+  testWidgets(
+    'the microphone button reports a start failure, not a background read failure',
+    (tester) async {
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          locale: const Locale('en'),
+          supportedLocales: AppLocalizations.supportedLocales,
+          localizationsDelegates: appLocalizationsDelegates,
+          home: Scaffold(
+            body: DictationScope(
+              cubit: cubit,
+              child: DictationButton(controller: controller),
+            ),
+          ),
+        ),
+      );
+      speech.catalogError = const SpeechException('network', 'agent offline');
+      await cubit.refreshCatalog();
+      await tester.pump();
+      expect(find.byType(SnackBar), findsNothing);
+      await tester.tap(find.byTooltip('Dictate'));
+      await tester.pumpAndSettle();
+      expect(find.text('Dictation failed: agent offline'), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      speech.catalogError = null;
+      await cubit.refreshCatalog();
+    },
+  );
+
+  testWidgets(
+    'validation is polled through a failed first refresh until ready',
+    (tester) async {
+      speech.catalogError = const SpeechException('network', 'agent offline');
+      await cubit.validateModel('streaming');
+      expect(cubit.state.catalogError, 'agent offline');
+      speech
+        ..catalogError = null
+        ..catalog = SpeechCatalog(
+          models: [_streaming.copyWith(status: .validating)],
+        );
+      await tester.pump(const Duration(seconds: 2));
+      expect(cubit.state.catalog?.models.single.validating, isTrue);
+      expect(cubit.state.catalogError, isNull);
+
+      final gate = speech.catalogGate = Completer<SpeechCatalog>();
+      await tester.pump(const Duration(seconds: 1));
+      final reads = speech.catalogReads;
+      await tester.pump(const Duration(seconds: 3));
+      expect(speech.catalogReads, reads);
+      gate.complete(const SpeechCatalog(models: [_streaming]));
+      await tester.pump();
+      expect(cubit.state.hasStreamingModel, isTrue);
+      await tester.pump(const Duration(seconds: 3));
+      expect(speech.catalogReads, reads);
+    },
+  );
+
+  test(
+    'a snapshot taken before a successful mutation is never published',
+    () async {
+      final seen = <DictationState>[];
+      final subscription = cubit.stream.listen(seen.add);
+      addTearDown(subscription.cancel);
+      final gate = speech.catalogGate = Completer<SpeechCatalog>();
+      final reading = cubit.refreshCatalog();
+      await Future<void>.delayed(Duration.zero);
+      final validating = cubit.validateModel('streaming');
+      await Future<void>.delayed(Duration.zero);
+      speech
+        ..catalogGate = null
+        ..catalog = SpeechCatalog(
+          models: [_streaming.copyWith(status: .validating)],
+        );
+      gate.complete(const SpeechCatalog());
+      await Future.wait([reading, validating]);
+      await Future<void>.delayed(Duration.zero);
+      expect(speech.catalogReads, 2);
+      expect(cubit.state.catalog?.models.single.validating, isTrue);
+      expect(
+        seen.any((state) => state.catalog?.models.isEmpty ?? false),
+        isFalse,
+      );
+    },
+  );
 }
 
 class _FakeSpeechApi implements SpeechApi {
@@ -217,13 +448,39 @@ class _FakeSpeechApi implements SpeechApi {
   );
   _FakeStream? lastStream;
   Object? openError;
+  Object? actionError;
+  Object? catalogError;
+  Completer<void>? openGate;
+  Completer<SpeechCatalog>? catalogGate;
+  var catalogReads = 0;
   var streamsOpened = 0;
 
   @override
-  Future<SpeechCatalog> speechCatalog() async => catalog;
+  Future<SpeechCatalog> speechCatalog() async {
+    catalogReads++;
+    if (catalogError case final error?) throw error;
+    if (catalogGate case final gate?) return await gate.future;
+    return catalog;
+  }
 
   @override
-  Future<void> installSpeechModel(String id) => Future<void>.value();
+  Future<SpeechRepository> inspectSpeechRepository(String repo) async =>
+      SpeechRepository(repoId: repo, revision: 'main', files: const []);
+
+  @override
+  Future<void> saveSpeechModel(SpeechModelManifest manifest) async {
+    if (actionError case final error?) throw error;
+  }
+
+  @override
+  Future<void> validateSpeechModel(String id) async {
+    if (actionError case final error?) throw error;
+  }
+
+  @override
+  Future<void> installSpeechModel(String id) async {
+    if (actionError case final error?) throw error;
+  }
 
   @override
   Future<void> cancelSpeechModelInstall(String id) => Future<void>.value();
@@ -247,6 +504,7 @@ class _FakeSpeechApi implements SpeechApi {
     int sampleRate = 16000,
   }) async {
     if (openError case final error?) throw error;
+    await openGate?.future;
     streamsOpened++;
     final stream = _FakeStream();
     lastStream = stream;

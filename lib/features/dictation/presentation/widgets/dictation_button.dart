@@ -30,6 +30,10 @@ class DictationButton extends StatelessWidget {
       child: BlocProvider.value(
         value: cubit,
         child: BlocConsumer<DictationCubit, DictationState>(
+          listenWhen: (previous, next) =>
+              previous.completedText != next.completedText ||
+              previous.problem != next.problem ||
+              previous.errorDetail != next.errorDetail,
           listener: (context, state) => _onState(context, cubit, state),
           builder: (context, state) => _buildButton(context, cubit, state),
         ),
@@ -112,7 +116,10 @@ class DictationButton extends StatelessWidget {
     DictationProblem.modelMissing => l10n.dictationModelMissing,
     DictationProblem.streamingModelRequired =>
       l10n.dictationStreamingModelRequired,
-    DictationProblem.unsupported => l10n.dictationUnsupported,
+    DictationProblem.unsupported =>
+      detail == null
+          ? l10n.dictationUnsupported
+          : '${l10n.dictationUnsupported} $detail',
     DictationProblem.emptySpeech => l10n.dictationEmptySpeech,
     DictationProblem.failed => l10n.dictationFailed(detail ?? ''),
   };

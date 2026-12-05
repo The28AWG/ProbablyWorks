@@ -152,6 +152,9 @@ Future<int> runDaemon(List<String> args) async {
   // создаёт только клиент. Поэтому берём конкретный тип, чтобы не зависеть
   // от клиентской регистрации.
   await getIt<LocalAgentApi>().resumeAfterRestart();
+  // В headless-режиме клиент может больше не подключиться: задания должны
+  // продолжиться при запуске демона, без первого GET /speech.
+  await getIt<SpeechService>().start();
   await getIt<ModelCatalogService>().start();
 
   final tokens = ApiTokenStore(secrets);

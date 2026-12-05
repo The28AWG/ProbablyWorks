@@ -30,6 +30,7 @@ import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/project/project_lifecycle.dart';
 import 'package:pw_agent/agent/recovery/startup_recovery.dart';
 import 'package:pw_agent/agent/schedule/task_scheduler.dart';
+import 'package:pw_agent/agent/speech/speech_service.dart';
 import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/core/config/app_paths.dart';
 import 'package:pw_agent/core/config/local_daemon_info.dart';
@@ -162,6 +163,8 @@ Future<bool> _bootstrapEmbedded(
   // Карточки здесь не показываются. Их регистрирует открытие чата.
   // Вызовы без карточки, чьи зависимости уже закрыты, продолжаются сразу.
   await getIt<AgentApi>().resumeAfterRestart();
+  // Загрузки принадлежат встроенному агенту, а не экрану диктовки.
+  await getIt<SpeechService>().start();
   // Планировщик отложенных задач: таймер в приложении и фоновая задача на телефоне.
   await ScheduledTaskRunner(getIt<TaskScheduler>()).start();
   // Хосты тоже читаются здесь, чтобы список хостов был в первом кадре, а не появлялся после чтения БД.

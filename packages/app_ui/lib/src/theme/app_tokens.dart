@@ -81,6 +81,10 @@ abstract final class AppLayout {
   /// Ширина диалогов с формами.
   static const double dialogWidth = 480;
 
+  /// Максимальная высота диалога с формой и списком: на большом экране он не
+  /// должен занимать весь монитор.
+  static const double dialogMaxHeight = 600;
+
   /// Ширина диалога выбора модели: строки с бейджами (id, контекст, цена)
   /// не помещаются в [dialogWidth].
   static const double modelPickerWidth = 620;

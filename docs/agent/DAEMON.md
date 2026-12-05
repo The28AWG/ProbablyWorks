@@ -242,6 +242,9 @@ PUT    /api/v1/models/files/auto-unload       {"minutes": 30}
 PATCH  /api/v1/models/files/{id}
 DELETE /api/v1/models/files/{id}
 GET    /api/v1/speech
+POST   /api/v1/speech/hugging-face            {"repo": "owner/repo"}
+POST   /api/v1/speech/models                  манифест модели из Hugging Face
+POST   /api/v1/speech/models/{id}/validate    202: проверка запущена; результат в GET /api/v1/speech
 POST   /api/v1/speech/models/{id}/install
 POST   /api/v1/speech/models/{id}/cancel
 DELETE /api/v1/speech/models/{id}

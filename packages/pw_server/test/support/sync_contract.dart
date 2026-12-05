@@ -894,6 +894,24 @@ const mutatingRoutes = <MutatingRouteContract>[
   ),
   MutatingRouteContract(
     'POST',
+    '/api/v1/speech/hugging-face',
+    'local:reads a remote repository; no agent state changes',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/speech/models',
+    'local:saved manifest is polled by the speech catalog',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/speech/models/{id}/validate',
+    'local:validation state is polled by the speech catalog',
+    handler: '_routeSpeech',
+  ),
+  MutatingRouteContract(
+    'POST',
     '/api/v1/speech/models/{id}/install',
     'local:speech catalog is polled; only files on the agent change',
     handler: '_routeSpeech',
@@ -1085,7 +1103,7 @@ const mutatingBranchBudget = <String, int>{
   '_routeDevicePush': 3,
   '_routeGuestHandoff': 3,
   '_routeProjects': 6,
-  '_routeSpeech': 5,
+  '_routeSpeech': 8,
 };
 
 /// Быстрый поиск по методу и шаблону пути.

@@ -66,6 +66,38 @@ import 'package:pw_client/pw_client.dart';
 import 'package:pw_server/pw_server.dart';
 import 'package:test/test.dart';
 
+const _speechManifest = SpeechModelManifest(
+  id: 'test',
+  title: 'Test streaming',
+  family: SpeechModelFamily.onlineTransducer,
+  modelType: 'zipformer2',
+  languages: ['ru'],
+  sourceRepo: 'owner/repo',
+  revision: 'main',
+  assets: [
+    SpeechAsset(
+      role: SpeechAssetRole.encoder,
+      path: 'encoder.onnx',
+      sizeBytes: 42,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.decoder,
+      path: 'decoder.onnx',
+      sizeBytes: 42,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.joiner,
+      path: 'joiner.onnx',
+      sizeBytes: 42,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.tokens,
+      path: 'tokens.txt',
+      sizeBytes: 42,
+    ),
+  ],
+);
+
 const _token = 'client-token';
 
 void main() {
@@ -157,6 +189,19 @@ void main() {
     await remote.resetSettings();
     expect(data.resets, 1);
   });
+
+  test(
+    'reads manifest support from a current daemon even without presets',
+    () async {
+      final catalog = await remote.speechCatalog();
+      expect(catalog.supportsModelManifests, isTrue);
+      expect(catalog.selected!.manifest, _speechManifest);
+      speechApi.catalog = const SpeechCatalog();
+      final empty = await remote.speechCatalog();
+      expect(empty.models, isEmpty);
+      expect(empty.supportsModelManifests, isTrue);
+    },
+  );
 
   test('opens a speech stream with an application handshake', () async {
     final stream = await remote.openSpeechStream('test');
@@ -5285,20 +5330,30 @@ final class _FakeSpeech implements SpeechApi {
   var opened = false;
   var opens = 0;
 
-  @override
-  Future<SpeechCatalog> speechCatalog() async => const SpeechCatalog(
+  var catalog = const SpeechCatalog(
     selectedId: 'test',
     models: [
       SpeechModelInfo(
-        id: 'test',
-        title: 'Test streaming',
-        kind: SpeechModelKind.streaming,
-        languages: ['ru'],
-        sizeBytes: 42,
-        installed: true,
+        manifest: _speechManifest,
+        status: SpeechModelStatus.ready,
+        filesComplete: true,
       ),
     ],
   );
+
+  @override
+  Future<SpeechCatalog> speechCatalog() async => catalog;
+
+  @override
+  Future<SpeechRepository> inspectSpeechRepository(String repo) async =>
+      SpeechRepository(repoId: repo, revision: 'main', files: const []);
+
+  @override
+  Future<void> saveSpeechModel(SpeechModelManifest manifest) =>
+      Future<void>.value();
+
+  @override
+  Future<void> validateSpeechModel(String id) => Future<void>.value();
 
   @override
   Future<void> installSpeechModel(String id) => Future<void>.value();

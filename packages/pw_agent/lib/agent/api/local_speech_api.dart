@@ -19,11 +19,22 @@ final class LocalSpeechApi implements SpeechApi {
   Future<SpeechCatalog> speechCatalog() => _service.catalog();
 
   @override
-  Future<void> installSpeechModel(String id) => _service.startInstall(id);
+  Future<SpeechRepository> inspectSpeechRepository(String repo) =>
+      _service.inspectRepository(repo);
+
+  @override
+  Future<void> saveSpeechModel(SpeechModelManifest manifest) =>
+      _service.saveManifest(manifest);
+
+  @override
+  Future<void> installSpeechModel(String id) => _service.startDownload(id);
+
+  @override
+  Future<void> validateSpeechModel(String id) => _service.validate(id);
 
   @override
   Future<void> cancelSpeechModelInstall(String id) =>
-      _service.cancelInstall(id);
+      _service.cancelDownload(id);
 
   @override
   Future<void> removeSpeechModel(String id) => _service.remove(id);

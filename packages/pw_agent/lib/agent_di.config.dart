@@ -205,6 +205,7 @@ extension GetItInjectableX on _i174.GetIt {
       () => _i132.SpeechService(
         gh<_i342.AppPaths>(),
         gh<_i384.SettingsRepository>(),
+        gh<_i249.SecretStore>(),
       ),
     );
     gh.lazySingleton<_i304.LocalSpeechApi>(

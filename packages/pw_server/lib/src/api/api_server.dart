@@ -1588,11 +1588,22 @@ final class ApiServer {
   /// Клиент показывает код, поэтому `model_missing` и `unsupported` должны
   /// отличаться от общей ошибки транскрипции.
   static int _speechStatus(String code) => switch (code) {
-    'model_missing' => HttpStatus.notFound,
-    'streaming_model_required' => HttpStatus.badRequest,
-    'unsupported' => HttpStatus.notImplemented,
+    'unknown_model' ||
+    'model_missing' ||
+    'huggingface_not_found' => HttpStatus.notFound,
+    'model_not_ready' => HttpStatus.conflict,
+    'incomplete_manifest' ||
+    'invalid_model_id' ||
+    'streaming_model_required' ||
+    'huggingface_bad_repo' ||
+    'huggingface_bad_response' => HttpStatus.badRequest,
+    'validation_failed' ||
     'transcription_failed' => HttpStatus.unprocessableEntity,
-    _ => HttpStatus.badRequest,
+    'huggingface_auth' => HttpStatus.badGateway,
+    'huggingface_unavailable' ||
+    'huggingface_failed' => HttpStatus.serviceUnavailable,
+    'unsupported' => HttpStatus.notImplemented,
+    _ => HttpStatus.internalServerError,
   };
 
   Future<void> _routeSpeech(HttpRequest request, List<String> rest) async {
@@ -1606,6 +1617,49 @@ final class ApiServer {
     }
     if (rest.isEmpty && request.method == 'GET') {
       return _speechCatalog(request, api);
+    }
+    if (rest.length == 1 &&
+        rest.first == 'hugging-face' &&
+        request.method == 'POST') {
+      final body = await _body(request);
+      final repo = _string(body, 'repo');
+      final repository = await api.inspectSpeechRepository(repo);
+      return _json(request.response, HttpStatus.ok, repository.toJson());
+    }
+    if (rest.length == 1 &&
+        rest.first == 'models' &&
+        request.method == 'POST') {
+      final body = await _body(request);
+      final raw = body['manifest'] is Map ? body['manifest'] : body;
+      if (raw is! Map) {
+        throw const AgentApiException(
+          HttpStatus.badRequest,
+          'bad_manifest',
+          'speech model manifest is required',
+        );
+      }
+      final manifest = SpeechModelManifest.forInstallation(
+        Map<String, dynamic>.from(raw),
+      );
+      if (manifest.id.isEmpty || !manifest.isComplete) {
+        throw const AgentApiException(
+          HttpStatus.badRequest,
+          'bad_manifest',
+          'model id and all required files are required',
+        );
+      }
+      await api.saveSpeechModel(manifest);
+      return _json(request.response, HttpStatus.created, {'id': manifest.id});
+    }
+    if (rest.length == 3 &&
+        rest.first == 'models' &&
+        rest[2] == 'validate' &&
+        request.method == 'POST') {
+      await api.validateSpeechModel(rest[1]);
+      return _json(request.response, HttpStatus.accepted, {
+        'started': true,
+        'id': rest[1],
+      });
     }
     if (rest.length == 3 &&
         rest.first == 'models' &&
@@ -1655,6 +1709,7 @@ final class ApiServer {
     final catalog = await api.speechCatalog();
     _json(request.response, HttpStatus.ok, {
       'supported': catalog.supported,
+      'supportsModelManifests': catalog.supportsModelManifests,
       'selectedId': catalog.selectedId,
       'error': catalog.error,
       'models': [
@@ -1663,12 +1718,20 @@ final class ApiServer {
             'id': model.id,
             'title': model.title,
             'kind': model.kind.name,
+            'family': model.manifest.family.name,
+            'modelType': model.manifest.modelType,
             'languages': model.languages,
             'sizeBytes': model.sizeBytes,
+            'status': model.status.name,
             'installed': model.installed,
             'installing': model.installing,
+            'validating': model.validating,
+            'filesComplete': model.filesComplete,
             'receivedBytes': model.receivedBytes,
             'error': model.error,
+            'validationError': model.validationError,
+            'validationLog': model.validationLog,
+            'manifest': model.manifest.toJson(),
           },
       ],
     });

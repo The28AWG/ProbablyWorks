@@ -1,187 +1,107 @@
-/// Модели sherpa-onnx, которые агент умеет скачивать.
+/// Встроенные модели sherpa-onnx.
 ///
-/// Ссылки закреплены на commit Hugging Face: файлы не поменяются под
-/// пользователем, а ожидаемые размеры совпадают с проверкой после загрузки.
-/// Потоковые модели выбраны компактными: русская Vosk и английский Zipformer.
+/// Это рекомендуемые presets, а не единственный способ добавить модель.
+/// Каждый preset — обычный манифест, который можно скачать, проверить и при
+/// желании заменить своим. Ссылки закреплены на commit Hugging Face: файлы не
+/// поменяются под пользователем.
 library;
 
 import 'package:pw_agent/agent/domain/speech.dart';
 
-/// Роль файла в конфигурации sherpa-onnx.
-enum SpeechAssetRole { encoder, decoder, joiner, tokens }
+const _ruRepo =
+    'csukuangfj/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16';
+const _ruRevision = '31fa603e4f31279c6e1f7600fed13dc4312663ab';
+const _enRepo = 'csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26';
+const _enRevision = '672fbf1b30579d6585301139bb363f42a0ad4a24';
+const _whisperRepo = 'csukuangfj/sherpa-onnx-whisper-tiny';
+const _whisperRevision = '65176e2deb88badc814a94058666cadccc29b61c';
 
-/// Один файл модели.
-final class SpeechAsset {
-  const SpeechAsset({
-    required this.role,
-    required this.name,
-    required this.url,
-    required this.sizeBytes,
-  });
-
-  final SpeechAssetRole role;
-  final String name;
-  final String url;
-  final int sizeBytes;
-}
-
-/// Описание модели для загрузчика и распознавателя.
-final class SpeechModelDescriptor {
-  const SpeechModelDescriptor({
-    required this.id,
-    required this.title,
-    required this.kind,
-    required this.languages,
-    required this.modelType,
-    required this.files,
-  });
-
-  final String id;
-  final String title;
-  final SpeechModelKind kind;
-  final List<String> languages;
-
-  /// Тип для `OnlineModelConfig.modelType` или `OfflineModelConfig.modelType`.
-  final String modelType;
-
-  final List<SpeechAsset> files;
-
-  int get totalBytes => files.fold(0, (sum, file) => sum + file.sizeBytes);
-
-  /// Файл по роли. Бросает [StateError], если роль не объявлена.
-  SpeechAsset asset(SpeechAssetRole role) =>
-      files.firstWhere((file) => file.role == role);
-
-  SpeechModelInfo info({
-    required bool installed,
-    required bool installing,
-    required int receivedBytes,
-    String? error,
-  }) => SpeechModelInfo(
-    id: id,
-    title: title,
-    kind: kind,
-    languages: languages,
-    sizeBytes: totalBytes,
-    installed: installed,
-    installing: installing,
-    receivedBytes: receivedBytes,
-    error: error,
-  );
-}
-
-const _ruStreamingCommit = '31fa603e4f31279c6e1f7600fed13dc4312663ab';
-const _ruStreamingRoot =
-    'https://huggingface.co/csukuangfj/'
-    'sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16/'
-    'resolve/$_ruStreamingCommit';
-const _enStreamingCommit = '672fbf1b30579d6585301139bb363f42a0ad4a24';
-const _enStreamingRoot =
-    'https://huggingface.co/csukuangfj/'
-    'sherpa-onnx-streaming-zipformer-en-2023-06-26/'
-    'resolve/$_enStreamingCommit';
-const _whisperTinyRoot =
-    'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/'
-    'resolve/65176e2deb88badc814a94058666cadccc29b61c';
-
-/// Модели в порядке показа. Первая потоковая русская — разумный выбор по
-/// умолчанию для русскоязычного интерфейса; английскую можно скачать отдельно.
-const speechModelCatalog = <SpeechModelDescriptor>[
-  SpeechModelDescriptor(
+/// Модели в порядке показа. Первая потоковая русская — выбор по умолчанию.
+const speechModelCatalog = <SpeechModelManifest>[
+  SpeechModelManifest(
     id: 'vosk-ru-streaming',
     title: 'Vosk Small Russian (streaming)',
-    kind: SpeechModelKind.streaming,
-    languages: ['ru'],
+    family: SpeechModelFamily.onlineTransducer,
     modelType: 'zipformer2',
-    files: [
+    languages: ['ru'],
+    sourceRepo: _ruRepo,
+    revision: _ruRevision,
+    assets: [
       SpeechAsset(
         role: SpeechAssetRole.encoder,
-        name: 'encoder.int8.onnx',
-        url: '$_ruStreamingRoot/encoder.int8.onnx',
+        path: 'encoder.int8.onnx',
         sizeBytes: 26214060,
       ),
       SpeechAsset(
         role: SpeechAssetRole.decoder,
-        name: 'decoder.onnx',
-        url: '$_ruStreamingRoot/decoder.onnx',
+        path: 'decoder.onnx',
         sizeBytes: 2093080,
       ),
       SpeechAsset(
         role: SpeechAssetRole.joiner,
-        name: 'joiner.int8.onnx',
-        url: '$_ruStreamingRoot/joiner.int8.onnx',
+        path: 'joiner.int8.onnx',
         sizeBytes: 259417,
       ),
       SpeechAsset(
         role: SpeechAssetRole.tokens,
-        name: 'tokens.txt',
-        url: '$_ruStreamingRoot/tokens.txt',
+        path: 'tokens.txt',
         sizeBytes: 6388,
       ),
     ],
   ),
-  SpeechModelDescriptor(
+  SpeechModelManifest(
     id: 'zipformer-en-streaming',
     title: 'Zipformer English (streaming)',
-    kind: SpeechModelKind.streaming,
-    languages: ['en'],
+    family: SpeechModelFamily.onlineTransducer,
     modelType: 'zipformer2',
-    files: [
+    languages: ['en'],
+    sourceRepo: _enRepo,
+    revision: _enRevision,
+    assets: [
       SpeechAsset(
         role: SpeechAssetRole.encoder,
-        name: 'encoder.int8.onnx',
-        url:
-            '$_enStreamingRoot/'
-            'encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+        path: 'encoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
         sizeBytes: 71082637,
       ),
       SpeechAsset(
         role: SpeechAssetRole.decoder,
-        name: 'decoder.int8.onnx',
-        url:
-            '$_enStreamingRoot/'
-            'decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+        path: 'decoder-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
         sizeBytes: 1307236,
       ),
       SpeechAsset(
         role: SpeechAssetRole.joiner,
-        name: 'joiner.int8.onnx',
-        url:
-            '$_enStreamingRoot/'
-            'joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
+        path: 'joiner-epoch-99-avg-1-chunk-16-left-64.int8.onnx',
         sizeBytes: 259335,
       ),
       SpeechAsset(
         role: SpeechAssetRole.tokens,
-        name: 'tokens.txt',
-        url: '$_enStreamingRoot/tokens.txt',
+        path: 'tokens.txt',
         sizeBytes: 5048,
       ),
     ],
   ),
-  SpeechModelDescriptor(
+  SpeechModelManifest(
     id: 'whisper-tiny',
     title: 'Whisper Tiny (multilingual, offline)',
-    kind: SpeechModelKind.offline,
-    languages: ['ru', 'en'],
+    family: SpeechModelFamily.offlineWhisper,
     modelType: 'whisper',
-    files: [
+    languages: ['ru', 'en'],
+    sourceRepo: _whisperRepo,
+    revision: _whisperRevision,
+    assets: [
       SpeechAsset(
         role: SpeechAssetRole.encoder,
-        name: 'tiny-encoder.int8.onnx',
-        url: '$_whisperTinyRoot/tiny-encoder.int8.onnx',
+        path: 'tiny-encoder.int8.onnx',
         sizeBytes: 12937772,
       ),
       SpeechAsset(
         role: SpeechAssetRole.decoder,
-        name: 'tiny-decoder.int8.onnx',
-        url: '$_whisperTinyRoot/tiny-decoder.int8.onnx',
+        path: 'tiny-decoder.int8.onnx',
         sizeBytes: 89855401,
       ),
       SpeechAsset(
         role: SpeechAssetRole.tokens,
-        name: 'tiny-tokens.txt',
-        url: '$_whisperTinyRoot/tiny-tokens.txt',
+        path: 'tiny-tokens.txt',
         sizeBytes: 816730,
       ),
     ],
@@ -191,10 +111,31 @@ const speechModelCatalog = <SpeechModelDescriptor>[
 /// Модель по умолчанию.
 const defaultSpeechModelId = 'vosk-ru-streaming';
 
-/// Находит описание по id; неизвестный id заменяется моделью по умолчанию.
-SpeechModelDescriptor speechModelById(String? id) {
+/// Старые установки сохраняли веса английского пресета под короткими именами.
+/// Соответствие применимо только к тем же файлам того же закреплённого commit.
+String? legacySpeechAssetName(SpeechModelManifest manifest, SpeechAsset asset) {
+  if (manifest.id != 'zipformer-en-streaming' ||
+      manifest.sourceRepo != _enRepo ||
+      manifest.revision != _enRevision) {
+    return null;
+  }
+  final preset = speechModelById(manifest.id);
+  if (preset.assetFor(asset.role) != asset) return null;
+  return switch (asset.role) {
+    SpeechAssetRole.encoder ||
+    SpeechAssetRole.decoder ||
+    SpeechAssetRole.joiner => '${asset.role.name}.int8.onnx',
+    _ => null,
+  };
+}
+
+/// Находит встроенный preset по id; неизвестный id заменяется первым.
+SpeechModelManifest speechModelById(String? id) {
   for (final model in speechModelCatalog) {
     if (model.id == id) return model;
   }
   return speechModelCatalog.first;
 }
+
+/// Семейства, которые умеет собирать worker.
+const supportedSpeechFamilies = SpeechModelFamily.values;

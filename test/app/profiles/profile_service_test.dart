@@ -450,6 +450,17 @@ final class _FakeSpeechApi implements SpeechApi {
       const SpeechCatalog(models: [], selectedId: null);
 
   @override
+  Future<SpeechRepository> inspectSpeechRepository(String repo) async =>
+      SpeechRepository(repoId: repo, revision: 'main', files: const []);
+
+  @override
+  Future<void> saveSpeechModel(SpeechModelManifest manifest) =>
+      Future<void>.value();
+
+  @override
+  Future<void> validateSpeechModel(String id) => Future<void>.value();
+
+  @override
   Future<void> installSpeechModel(String id) => Future<void>.value();
 
   @override

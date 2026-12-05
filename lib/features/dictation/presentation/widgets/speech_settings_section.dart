@@ -9,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_model_labels.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_scope.dart';
+import 'package:probably_works/features/dictation/presentation/widgets/dictation_catalog_error.dart';
 import 'package:probably_works/features/dictation/presentation/widgets/dictation_model_status.dart';
+import 'package:probably_works/features/dictation/presentation/widgets/hugging_face_model_dialog.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
 
@@ -39,53 +41,160 @@ class SpeechSettingsSection extends StatelessWidget {
   ) {
     final l10n = AppLocalizations.of(context);
     final catalog = state.catalog;
-    final models = [
-      if (catalog != null)
-        for (final model in catalog.models)
-          if (model.kind == SpeechModelKind.streaming) model,
-    ];
-    final selected = _selected(models, catalog?.selectedId);
     return AppSection(
       title: l10n.dictationTitle,
       description: l10n.dictationDescription,
       children: [
         _MicrophoneStatus(state: state, cubit: cubit),
-        if (catalog == null)
-          const Padding(
-            padding: EdgeInsets.all(AppSpacing.lg),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (!catalog.supported)
+        if (state.catalogError case final error?)
+          DictationCatalogError(message: error, retry: cubit.refreshCatalog),
+        if (state.modelActionError case final error?)
+          DictationCatalogError(message: error),
+        if (catalog?.supportsModelManifests ?? false)
+          OutlinedButton.icon(
+            onPressed: () =>
+                unawaited(showHuggingFaceModelDialog(context, cubit)),
+            icon: const Icon(Icons.add, size: 18),
+            label: Text(
+              l10n.dictationAddFromHuggingFace,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        if (catalog == null) ...[
+          if (state.catalogError == null)
+            const Padding(
+              padding: EdgeInsets.all(AppSpacing.lg),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+        ] else if (!catalog.supported)
           AppBanner(
             margin: EdgeInsets.zero,
             tone: AppTone.danger,
             icon: Icons.error_outline,
             message: l10n.dictationUnsupported,
           )
-        else ...[
-          AppChoiceGroup<String>(
-            options: [
-              for (final model in models)
-                AppChoiceOption(
-                  value: model.id,
-                  title: dictationModelOptionTitle(model),
-                  subtitle: dictationModelHint(l10n, model),
+        else if (catalog.models.isEmpty)
+          AppEmptyState(
+            icon: Icons.record_voice_over_outlined,
+            title: l10n.dictationNoModelsTitle,
+            message: catalog.supportsModelManifests
+                ? l10n.dictationNoModelsMessage
+                : null,
+          )
+        else
+          for (final model in catalog.models) ...[
+            _SpeechModelCard(
+              model: model,
+              selected: model.id == catalog.selectedId,
+              supportsModelManifests: catalog.supportsModelManifests,
+              cubit: cubit,
+            ),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+      ],
+    );
+  }
+}
+
+class _SpeechModelCard extends StatelessWidget {
+  const _SpeechModelCard({
+    required this.model,
+    required this.selected,
+    required this.supportsModelManifests,
+    required this.cubit,
+  });
+
+  final SpeechModelInfo model;
+  final bool selected;
+  final bool supportsModelManifests;
+  final DictationCubit cubit;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final languages = model.languages.isEmpty
+        ? l10n.dictationLanguageAuto
+        : model.languages.join(', ');
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: AppRadius.mdAll,
+        border: Border.all(
+          color: selected ? scheme.primary : Colors.transparent,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        model.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      Text(
+                        model.hasManifest
+                            ? '${speechFamilyLabel(l10n, model.manifest.family)} · $languages'
+                            : languages,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-            ],
-            selected: selected?.id ?? catalog.selectedId ?? '',
-            onChanged: cubit.selectModel,
-          ),
-          if (selected != null)
+                if (selected)
+                  Padding(
+                    padding: const EdgeInsets.only(left: AppSpacing.sm),
+                    child: Icon(
+                      Icons.check_circle,
+                      color: scheme.primary,
+                      size: 20,
+                    ),
+                  )
+                else if (model.installed &&
+                    model.kind == SpeechModelKind.streaming)
+                  TextButton(
+                    onPressed: () => unawaited(cubit.selectModel(model.id)),
+                    child: Text(l10n.dictationUseModel),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
             DictationModelStatus(
-              model: selected,
+              model: model,
+              supportsModelManifests: supportsModelManifests,
               actions: DictationModelActions(
-                onInstall: () => unawaited(cubit.installModel(selected.id)),
-                onCancel: () => unawaited(cubit.cancelInstall(selected.id)),
-                onDelete: () => unawaited(_delete(context, cubit, selected)),
+                onDownload: () => unawaited(cubit.installModel(model.id)),
+                onCancelDownload: () =>
+                    unawaited(cubit.cancelInstall(model.id)),
+                onValidate: () => unawaited(cubit.validateModel(model.id)),
+                onDelete: () => unawaited(_delete(context, cubit, model)),
+                onEdit: () => unawaited(
+                  showHuggingFaceModelDialog(
+                    context,
+                    cubit,
+                    manifest: model.manifest,
+                  ),
+                ),
               ),
             ),
-        ],
-      ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -104,16 +213,6 @@ class SpeechSettingsSection extends StatelessWidget {
       destructive: true,
     );
     if (confirmed) await cubit.removeModel(model.id);
-  }
-
-  static SpeechModelInfo? _selected(
-    List<SpeechModelInfo> models,
-    String? selectedId,
-  ) {
-    for (final model in models) {
-      if (model.id == selectedId) return model;
-    }
-    return models.isEmpty ? null : models.first;
   }
 }
 

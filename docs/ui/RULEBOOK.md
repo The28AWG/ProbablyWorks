@@ -31,7 +31,7 @@
 | `AppRadius` | `sm 8`, `md 12`, `lg 16`, `xl 28` | Поля ввода и мелкие элементы (`sm`, `md`), карточки (`lg`), композер и пузыри (`xl`) |
 | `AppDurations` | `fast 150 мс`, `normal 250 мс`, `pulse 1200 мс` | Hover и фокус (`fast`), раскрытие шагов (`normal`), пульсация статуса (`pulse`) |
 | `AppBreakpoints` | `wide 1100`, `medium 800`, `tiny 360` | Переключение раскладки (см. раздел 4); `tiny` — плотность чата (раздел 14) |
-| `AppLayout` | `chatMaxWidth 760`, `formMaxWidth 560`, `pageMaxWidth 720`, `tableMaxWidth 1100`, `sidebarWidth 280`, `railWidth 56`, `dialogWidth 480`, `modelPickerWidth 620`, `emptyStateWidth 320`, `attachmentChipMaxWidth 180`, `chipNarrowMaxWidth 120`, `selectWidth 200` | Ограничение ширины колонок, диалогов, чипов и компактных селектов. `tableMaxWidth` — пульт агента и другие таблицы: шире страницы, но не на весь монитор |
+| `AppLayout` | `chatMaxWidth 760`, `formMaxWidth 560`, `pageMaxWidth 720`, `tableMaxWidth 1100`, `sidebarWidth 280`, `railWidth 56`, `dialogWidth 480`, `dialogMaxHeight 600`, `modelPickerWidth 620`, `emptyStateWidth 320`, `attachmentChipMaxWidth 180`, `chipNarrowMaxWidth 120`, `selectWidth 200` | Ограничение ширины колонок, диалогов, высоты диалогов, чипов и компактных селектов. `tableMaxWidth` — пульт агента и другие таблицы: шире страницы, но не на весь монитор |
 
 Значения `AppSpacing` кратны 4. Новые отступы подбираются из этого ряда.
 

@@ -5665,16 +5665,16 @@
     "description": "Плашка отмены после изменения настроек агента."
   },
   "dictationButton": "Надиктовать",
+  "dictationStart": "Начать диктовку",
+  "@dictationStart": {
+    "description": "Начать запись с готовой потоковой моделью."
+  },
   "@dictationButton": {
     "description": "Подсказка кнопки микрофона в композере."
   },
   "dictationStop": "Остановить диктовку",
   "@dictationStop": {
     "description": "Подсказка кнопки микрофона во время записи."
-  },
-  "dictationStart": "Начать диктовку",
-  "@dictationStart": {
-    "description": "Кнопка, которая закрывает диалог модели и начинает запись."
   },
   "dictationTranscribing": "Распознаю…",
   "@dictationTranscribing": {
@@ -5715,24 +5715,6 @@
   "dictationModelGenericHint": "Модель распознавания речи.",
   "@dictationModelGenericHint": {
     "description": "Запасное описание неизвестной модели."
-  },
-  "dictationModelInstalled": "Установлена, {size}",
-  "@dictationModelInstalled": {
-    "description": "Состояние скачанной модели с её размером.",
-    "placeholders": {
-      "size": {
-        "type": "String"
-      }
-    }
-  },
-  "dictationModelNotInstalled": "Не установлена, {size}",
-  "@dictationModelNotInstalled": {
-    "description": "Состояние модели, которую ещё нужно скачать.",
-    "placeholders": {
-      "size": {
-        "type": "String"
-      }
-    }
   },
   "dictationProgress": "{percent}%",
   "@dictationProgress": {
@@ -5825,6 +5807,11 @@
   "@dictationMicrophoneUnknown": {
     "description": "Запасное имя микрофона."
   },
+  "dictationCatalogFailed": "Не удалось обновить список моделей диктовки: {error}",
+  "@dictationCatalogFailed": {
+    "description": "Ошибка обновления каталога моделей диктовки.",
+    "placeholders": { "error": { "type": "String" } }
+  },
   "dictationModelFailed": "Не удалось подготовить модель: {error}",
   "@dictationModelFailed": {
     "description": "Ошибка установки или загрузки модели.",
@@ -5846,5 +5833,79 @@
   "dictationEmptySpeech": "Речь не распознана. Попробуйте ещё раз.",
   "@dictationEmptySpeech": {
     "description": "Результат, когда в записи не найдено речи."
-  }
+  },
+  "dictationValidate": "Проверить",
+  "@dictationValidate": {"description": "Кнопка проверки скачанной модели."},
+  "dictationEditModel": "Изменить модель",
+  "@dictationEditModel": {"description": "Подсказка кнопки редактора манифеста."},
+  "dictationEditModelTitle": "Изменить модель диктовки",
+  "@dictationEditModelTitle": {"description": "Заголовок редактора установленной модели."},
+  "dictationModelTitle": "Название модели",
+  "@dictationModelTitle": {"description": "Поле имени в редакторе модели Hugging Face."},
+  "dictationModelType": "Тип модели",
+  "@dictationModelType": {"description": "Поле modelType в редакторе модели."},
+  "dictationModelFamily": "Семейство",
+  "@dictationModelFamily": {"description": "Семейство модели диктовки в редакторе."},
+  "dictationLanguages": "Языки",
+  "@dictationLanguages": {"description": "Языки модели через запятую."},
+  "dictationLanguageAuto": "авто",
+  "@dictationLanguageAuto": {"description": "Подпись языка, когда модель определяет его сама."},
+  "dictationRepository": "Репозиторий Hugging Face",
+  "@dictationRepository": {"description": "Поле репозитория в редакторе модели."},
+  "dictationRepositoryEmpty": "Введите репозиторий вида owner/repo.",
+  "@dictationRepositoryEmpty": {"description": "Ошибка пустого репозитория Hugging Face."},
+  "dictationLoadFiles": "Показать файлы",
+  "@dictationLoadFiles": {"description": "Кнопка списка файлов репозитория."},
+  "dictationRoleIgnore": "Не использовать",
+  "@dictationRoleIgnore": {"description": "Значение роли, которое игнорирует файл репозитория."},
+  "dictationReadyToDownload": "Все обязательные файлы выбраны.",
+  "@dictationReadyToDownload": {"description": "Сообщение перед скачиванием модели."},
+  "dictationMissingRoles": "Не хватает: {roles}",
+  "@dictationMissingRoles": {
+    "description": "Список недостающих ролей файлов.",
+    "placeholders": {"roles": {"type": "String"}}
+  },
+  "dictationSaveAndDownload": "Сохранить и скачать",
+  "@dictationSaveAndDownload": {"description": "Кнопка сохранения манифеста и запуска скачивания."},
+  "dictationAddFromHuggingFace": "Добавить из Hugging Face",
+  "@dictationAddFromHuggingFace": {"description": "Кнопка открытия редактора модели Hugging Face."},
+  "dictationNoModelsTitle": "Моделей нет",
+  "@dictationNoModelsTitle": {"description": "Заголовок пустого списка моделей."},
+  "dictationNoModelsMessage": "Добавьте потоковую модель, чтобы пользоваться диктовкой.",
+  "@dictationNoModelsMessage": {"description": "Текст пустого списка моделей."},
+  "dictationUseModel": "Использовать",
+  "@dictationUseModel": {"description": "Кнопка выбора готовой модели."},
+  "dictationModelMissingStatus": "Не скачана",
+  "@dictationModelMissingStatus": {"description": "Состояние модели без файлов."},
+  "dictationModelDownloading": "Скачивается",
+  "@dictationModelDownloading": {"description": "Состояние скачивания модели."},
+  "dictationModelDownloaded": "Скачана, не проверена",
+  "@dictationModelDownloaded": {"description": "Состояние модели, ожидающей проверки."},
+  "dictationModelValidating": "Проверяю модель",
+  "@dictationModelValidating": {"description": "Состояние проверки модели."},
+  "dictationModelReady": "Готова",
+  "@dictationModelReady": {"description": "Состояние проверенной модели."},
+  "dictationModelError": "Ошибка",
+  "@dictationModelError": {"description": "Состояние модели с ошибкой скачивания или проверки."},
+  "dictationValidationFailed": "Проверка модели не прошла: {error}",
+  "@dictationValidationFailed": {
+    "description": "Ошибка проверки модели.",
+    "placeholders": {"error": {"type": "String"}}
+  },
+  "speechFamilyOnlineTransducer": "Потоковый transducer",
+  "@speechFamilyOnlineTransducer": {"description": "Название семейства потоковых transducer."},
+  "speechFamilyOnlineCtc": "Потоковый CTC",
+  "@speechFamilyOnlineCtc": {"description": "Название семейства потоковых CTC."},
+  "speechFamilyOnlineParaformer": "Потоковый Paraformer",
+  "@speechFamilyOnlineParaformer": {"description": "Название семейства потоковых Paraformer."},
+  "speechFamilyWhisper": "Whisper (офлайн)",
+  "@speechFamilyWhisper": {"description": "Название семейства Whisper."},
+  "speechFamilyOfflineTransducer": "Офлайн transducer",
+  "@speechFamilyOfflineTransducer": {"description": "Название семейства офлайн transducer."},
+  "speechFamilyOfflineParaformer": "Офлайн Paraformer",
+  "@speechFamilyOfflineParaformer": {"description": "Название семейства офлайн Paraformer."},
+  "speechFamilySenseVoice": "SenseVoice (офлайн)",
+  "@speechFamilySenseVoice": {"description": "Название семейства SenseVoice."},
+  "speechFamilyOfflineCtc": "Офлайн CTC",
+  "@speechFamilyOfflineCtc": {"description": "Название семейства офлайн CTC."}
 }

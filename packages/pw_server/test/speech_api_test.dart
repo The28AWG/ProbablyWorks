@@ -12,6 +12,38 @@ import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_server/pw_server.dart';
 import 'package:test/test.dart';
 
+const _speechManifest = SpeechModelManifest(
+  id: 'test',
+  title: 'Test streaming',
+  family: SpeechModelFamily.onlineTransducer,
+  modelType: 'zipformer2',
+  languages: ['ru'],
+  sourceRepo: 'owner/repo',
+  revision: 'main',
+  assets: [
+    SpeechAsset(
+      role: SpeechAssetRole.encoder,
+      path: 'encoder.onnx',
+      sizeBytes: 42,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.decoder,
+      path: 'decoder.onnx',
+      sizeBytes: 42,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.joiner,
+      path: 'joiner.onnx',
+      sizeBytes: 42,
+    ),
+    SpeechAsset(
+      role: SpeechAssetRole.tokens,
+      path: 'tokens.txt',
+      sizeBytes: 42,
+    ),
+  ],
+);
+
 const _token = 'speech-token';
 
 void main() {
@@ -68,6 +100,7 @@ void main() {
   test('returns the speech catalog and changes models', () async {
     final catalog = await jsonRequest('GET', '/speech');
     expect(catalog['selectedId'], 'test');
+    expect(catalog['supportsModelManifests'], isTrue);
     final model = (catalog['models'] as List).single as Map;
     expect(model['kind'], 'streaming');
     expect(model['installed'], true);
@@ -80,6 +113,59 @@ void main() {
 
     await jsonRequest('DELETE', '/speech/models/test');
     expect(speech.removed, contains('test'));
+  });
+
+  test('inspects Hugging Face and saves a manifest', () async {
+    final repo = await jsonRequest(
+      'POST',
+      '/speech/hugging-face',
+      body: {'repo': 'owner/repo'},
+    );
+    expect(repo['repoId'], 'owner/repo');
+    expect(repo['revision'], 'main');
+    expect((repo['files'] as List).single['path'], 'encoder.onnx');
+
+    await jsonRequest('POST', '/speech/models', body: _speechManifest.toJson());
+    expect(speech.saved?.id, 'test');
+  });
+
+  test('acknowledges validation without claiming it has succeeded', () async {
+    final request = await client.postUrl(
+      Uri.parse('$base/speech/models/test/validate'),
+    );
+    request.headers.set('Authorization', 'Bearer $_token');
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.accepted);
+    expect(jsonDecode(await utf8.decoder.bind(response).join()), {
+      'started': true,
+      'id': 'test',
+    });
+    expect(speech.validated, contains('test'));
+  });
+
+  test('rejects malformed manifests before changing the catalog', () async {
+    final json = _speechManifest.toJson();
+    for (final fields in [
+      {'languages': 'en'},
+      {'family': 'unknown'},
+      {'assets': {}},
+      {
+        'assets': [
+          for (final asset in _speechManifest.assets)
+            {...asset.toJson(), 'sizeBytes': -1},
+        ],
+      },
+    ]) {
+      final request = await client.postUrl(Uri.parse('$base/speech/models'));
+      request.headers
+        ..set('Authorization', 'Bearer $_token')
+        ..contentType = ContentType.json;
+      request.write(jsonEncode({...json, ...fields}));
+      final response = await request.close();
+      expect(response.statusCode, HttpStatus.badRequest);
+      await response.drain<void>();
+      expect(speech.saved, isNull);
+    }
   });
 
   test('transcribes PCM16 bytes', () async {
@@ -279,6 +365,8 @@ final class _Backend implements AgentApi {
 
 final class _Speech implements SpeechApi {
   final installed = <String>[];
+  final validated = <String>[];
+  SpeechModelManifest? saved;
   final removed = <String>[];
   String? selected;
   List<int>? lastPcm;
@@ -290,15 +378,32 @@ final class _Speech implements SpeechApi {
     selectedId: 'test',
     models: [
       SpeechModelInfo(
-        id: 'test',
-        title: 'Test streaming',
-        kind: SpeechModelKind.streaming,
-        languages: ['ru'],
-        sizeBytes: 42,
-        installed: true,
+        manifest: _speechManifest,
+        status: SpeechModelStatus.ready,
+        filesComplete: true,
       ),
     ],
   );
+
+  @override
+  Future<SpeechRepository> inspectSpeechRepository(String repo) async =>
+      SpeechRepository(
+        repoId: repo,
+        revision: 'main',
+        files: const [
+          SpeechRepositoryFile(path: 'encoder.onnx', sizeBytes: 42),
+        ],
+      );
+
+  @override
+  Future<void> saveSpeechModel(SpeechModelManifest manifest) async {
+    saved = manifest;
+  }
+
+  @override
+  Future<void> validateSpeechModel(String id) async {
+    validated.add(id);
+  }
 
   @override
   Future<void> installSpeechModel(String id) async => installed.add(id);
