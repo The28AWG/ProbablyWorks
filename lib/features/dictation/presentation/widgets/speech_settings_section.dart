@@ -6,6 +6,8 @@ import 'dart:async';
 import 'package:app_ui/app_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:probably_works/features/dictation/data/microphone_device.dart';
+import 'package:probably_works/features/dictation/data/microphone_preference.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_model_labels.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_scope.dart';
@@ -279,6 +281,7 @@ class _SpeechModelCard extends StatelessWidget {
   }
 }
 
+/// Состояние доступа к микрофону и выбор предпочтительного устройства.
 class _MicrophoneStatus extends StatelessWidget {
   const _MicrophoneStatus({required this.state, required this.cubit});
 
@@ -324,12 +327,119 @@ class _MicrophoneStatus extends StatelessWidget {
         ),
       );
     }
-    return Text(
-      l10n.dictationMicrophoneReady(
-        microphone.preferredLabel ?? l10n.dictationMicrophoneUnknown,
+    return _MicrophonePicker(state: state, cubit: cubit);
+  }
+}
+
+/// Выбор предпочтительного микрофона.
+///
+/// Настройка не жёсткая: если выбранного устройства нет в списке, диктовка
+/// идёт с системного микрофона. Сохранённый выбор показывается отдельной
+/// отключённой строкой и снова станет активным после подключения.
+class _MicrophonePicker extends StatelessWidget {
+  const _MicrophonePicker({required this.state, required this.cubit});
+
+  /// Значение выбора, соответствующее системному микрофону.
+  static const _defaultChoice = '__default__';
+
+  /// Префикс защищает от совпадения id устройства со служебным значением.
+  static const _deviceChoicePrefix = 'device:';
+
+  final DictationState state;
+  final DictationCubit cubit;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final preference = state.microphonePreference;
+    final devices = state.microphone.devices;
+    final entries = <AppSelectEntry<String>>[
+      AppSelectEntry(
+        value: _defaultChoice,
+        label: l10n.dictationMicrophoneDefault,
       ),
-      style: Theme.of(context).textTheme.bodySmall
-          ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+      for (final device in devices)
+        AppSelectEntry(
+          value: _deviceChoice(device.id),
+          label: _deviceLabel(l10n, device),
+        ),
+    ];
+    if (state.preferredMicrophoneMissing) {
+      entries.add(
+        AppSelectEntry(
+          value: _deviceChoice(preference!.id),
+          label: l10n.dictationMicrophoneDisconnected(
+            _preferenceLabel(l10n, preference),
+          ),
+          enabled: false,
+        ),
+      );
+    }
+    final value = preference == null
+        ? _defaultChoice
+        : _deviceChoice(preference.id);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(l10n.dictationMicrophoneTitle, style: theme.textTheme.titleSmall),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          l10n.dictationMicrophoneHint,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        AppSelect<String>(
+          value: value,
+          entries: entries,
+          onChanged: (choice) => unawaited(_select(choice)),
+        ),
+        if (state.preferredMicrophoneMissing) ...[
+          const SizedBox(height: AppSpacing.sm),
+          AppBanner(
+            margin: EdgeInsets.zero,
+            tone: AppTone.warning,
+            icon: Icons.mic_off_outlined,
+            message: l10n.dictationMicrophonePreferenceMissing(
+              _preferenceLabel(l10n, preference!),
+            ),
+          ),
+        ],
+      ],
     );
   }
+
+  Future<void> _select(String choice) async {
+    if (choice == _defaultChoice) {
+      await cubit.selectMicrophone(null);
+      return;
+    }
+    final id = choice.replaceFirst(_deviceChoicePrefix, '');
+    for (final device in state.microphone.devices) {
+      if (device.id == id) {
+        await cubit.selectMicrophone(device);
+        return;
+      }
+    }
+    // Список мог устареть между построением меню и выбором: обновляем его,
+    // чтобы интерфейс показал актуальные устройства вместо немого игнора.
+    await cubit.refreshMicrophone();
+  }
+
+  String _deviceChoice(String id) => '$_deviceChoicePrefix$id';
+
+  String _deviceLabel(AppLocalizations l10n, MicrophoneDevice device) =>
+      device.label.isEmpty
+      ? l10n.dictationMicrophoneUnknownDevice
+      : device.label;
+
+  String _preferenceLabel(
+    AppLocalizations l10n,
+    MicrophonePreference preference,
+  ) => preference.label.isEmpty
+      ? l10n.dictationMicrophoneUnknownDevice
+      : preference.label;
 }

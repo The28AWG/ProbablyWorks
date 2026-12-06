@@ -5819,18 +5819,39 @@
   "@dictationRefreshMicrophone": {
     "description": "Button that rechecks audio input devices."
   },
-  "dictationMicrophoneReady": "Microphone: {name}",
-  "@dictationMicrophoneReady": {
-    "description": "Current microphone in the settings.",
+  "dictationMicrophoneTitle": "Microphone",
+  "@dictationMicrophoneTitle": {
+    "description": "Title of the preferred microphone setting."
+  },
+  "dictationMicrophoneHint": "Preferred input device. If it is unavailable, dictation uses the default device.",
+  "@dictationMicrophoneHint": {
+    "description": "Explanation of the preferred microphone setting."
+  },
+  "dictationMicrophoneDefault": "System default",
+  "@dictationMicrophoneDefault": {
+    "description": "Microphone option that follows the system default device."
+  },
+  "dictationMicrophoneDisconnected": "{name} (not connected)",
+  "@dictationMicrophoneDisconnected": {
+    "description": "Saved microphone option shown while the device is unavailable.",
     "placeholders": {
       "name": {
         "type": "String"
       }
     }
   },
-  "dictationMicrophoneUnknown": "default device",
-  "@dictationMicrophoneUnknown": {
-    "description": "Fallback microphone label."
+  "dictationMicrophonePreferenceMissing": "The selected microphone {name} is unavailable. The default device will be used.",
+  "@dictationMicrophonePreferenceMissing": {
+    "description": "Warning when the preferred microphone is not connected.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationMicrophoneUnknownDevice": "Unknown device",
+  "@dictationMicrophoneUnknownDevice": {
+    "description": "Fallback label for a microphone without a name."
   },
   "dictationCatalogFailed": "Cannot refresh speech models: {error}",
   "@dictationCatalogFailed": {

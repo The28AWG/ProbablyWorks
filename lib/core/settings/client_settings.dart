@@ -57,6 +57,13 @@ abstract final class ClientSettingsKeys {
   /// Показывать отладочную ленту распознавания и обработки диктовки.
   static const dictationDebug = 'dictationDebug';
 
+  /// Предпочтительный микрофон в виде JSON `{id, label}`.
+  ///
+  /// Принадлежит устройству: на телефоне и десктопе разные входные устройства.
+  /// Предпочтение не жёсткое: если микрофон отключён, диктовка использует
+  /// системное устройство по умолчанию.
+  static const dictationMicrophone = 'dictationMicrophone';
+
   /// Отложенные сообщения и действия, которые ждут связи.
   ///
   /// Очередь принадлежит устройству и переживает перезапуск. В
@@ -84,6 +91,7 @@ abstract final class ClientSettingsKeys {
     showRecentChats,
     dictationSmart,
     dictationDebug,
+    dictationMicrophone,
   ];
 }
 

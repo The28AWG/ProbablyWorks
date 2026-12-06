@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/app/ui/ui.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
 import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
@@ -118,6 +119,37 @@ Future<_Speech> _showCatalog(
     await tester.pumpAndSettle();
   }
   return speech;
+}
+
+/// Открывает раздел настроек диктовки с заданным микрофоном и настройками.
+Future<void> _showMicrophoneSettings(
+  WidgetTester tester,
+  MicrophoneRecorder recorder,
+  ClientSettings settings,
+) async {
+  final speech = _Speech(const SpeechCatalog(models: []));
+  final monitor = MicrophoneMonitor(recorder);
+  final cubit = DictationCubit(speech, recorder, monitor, settings: settings);
+  addTearDown(() async {
+    await cubit.close();
+    await monitor.dispose();
+  });
+  await cubit.load();
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: AppTheme.light,
+      locale: const Locale('en'),
+      supportedLocales: AppLocalizations.supportedLocales,
+      localizationsDelegates: appLocalizationsDelegates,
+      home: Scaffold(
+        body: DictationScope(
+          cubit: cubit,
+          child: const SingleChildScrollView(child: SpeechSettingsSection()),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
 }
 
 void main() {
@@ -237,4 +269,72 @@ void main() {
     expect(speech.actions, ['select remote-only', 'remove remote-only']);
     expect(find.text('Download'), findsOneWidget);
   });
+
+  testWidgets('settings remember the preferred microphone', (tester) async {
+    final settings = MemoryClientSettings();
+    await _showMicrophoneSettings(tester, _Microphone(), settings);
+
+    expect(find.text('System default'), findsOneWidget);
+    await tester.tap(find.text('System default'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('USB microphone'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('USB microphone'), findsOneWidget);
+    expect(
+      settings.values[ClientSettingsKeys.dictationMicrophone],
+      contains('"id":"usb"'),
+    );
+
+    await tester.tap(find.text('USB microphone'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('System default'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('USB microphone'), findsNothing);
+    expect(
+      settings.values.containsKey(ClientSettingsKeys.dictationMicrophone),
+      isFalse,
+    );
+  });
+
+  testWidgets('settings keep a disconnected preferred microphone', (
+    tester,
+  ) async {
+    final settings = MemoryClientSettings({
+      ClientSettingsKeys.dictationMicrophone:
+          '{"id":"usb","label":"USB microphone"}',
+    });
+    await _showMicrophoneSettings(
+      tester,
+      _Microphone(const [
+        MicrophoneDevice(id: 'builtin', label: 'Built-in microphone'),
+      ]),
+      settings,
+    );
+
+    expect(find.text('USB microphone (not connected)'), findsOneWidget);
+    expect(find.textContaining('The selected microphone'), findsOneWidget);
+  });
+}
+
+/// Микрофон с двумя устройствами: настройка должна показать оба варианта.
+final class _Microphone extends Fake implements MicrophoneRecorder {
+  _Microphone([
+    this.devices = const [
+      MicrophoneDevice(id: 'usb', label: 'USB microphone'),
+      MicrophoneDevice(id: 'builtin', label: 'Built-in microphone'),
+    ],
+  ]);
+
+  final List<MicrophoneDevice> devices;
+
+  @override
+  Future<bool> hasPermission({bool request = true}) async => true;
+
+  @override
+  Future<List<MicrophoneDevice>> inputDevices() async => devices;
+
+  @override
+  Future<void> dispose() => Future<void>.value();
 }

@@ -8,6 +8,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
+import 'package:probably_works/features/dictation/data/microphone_preference.dart';
 import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:probably_works/features/dictation/domain/dictation_command.dart';
 import 'package:probably_works/features/dictation/domain/dictation_draft_session.dart';
@@ -42,6 +43,7 @@ class DictationState extends Equatable {
   const DictationState({
     this.catalog,
     this.microphone = const MicrophoneState(),
+    this.microphonePreference,
     this.phase = DictationPhase.idle,
     this.partialText = '',
     this.completedText,
@@ -60,6 +62,14 @@ class DictationState extends Equatable {
 
   final SpeechCatalog? catalog;
   final MicrophoneState microphone;
+
+  /// Предпочтительный микрофон из клиентских настроек.
+  ///
+  /// Null — использовать системное устройство по умолчанию. Выбор не жёсткий:
+  /// при отключении устройства диктовка возвращается к умолчанию, но
+  /// сохранённое предпочтение остаётся и снова заработает после подключения.
+  final MicrophonePreference? microphonePreference;
+
   final DictationPhase phase;
 
   /// Промежуточный текст, который уже распознан, но ещё может измениться.
@@ -110,6 +120,23 @@ class DictationState extends Equatable {
   bool get smartEditingActive =>
       smartEditing && (catalog?.supportsDictationEditing ?? false);
 
+  /// Подключённый микрофон, который сейчас реально выбран.
+  ///
+  /// Null означает системное устройство по умолчанию — как при отсутствии
+  /// предпочтения, так и при отключении выбранного микрофона.
+  MicrophoneDevice? get activeMicrophone {
+    final preference = microphonePreference;
+    if (preference == null) return null;
+    for (final device in microphone.devices) {
+      if (device.id == preference.id) return device;
+    }
+    return null;
+  }
+
+  /// Предпочтение сохранено, но такого устройства сейчас нет.
+  bool get preferredMicrophoneMissing =>
+      microphonePreference != null && activeMicrophone == null;
+
   SpeechModelInfo? get _streamingModel {
     final catalog = this.catalog;
     if (catalog == null) return null;
@@ -128,6 +155,7 @@ class DictationState extends Equatable {
   DictationState copyWith({
     SpeechCatalog? catalog,
     MicrophoneState? microphone,
+    MicrophonePreference? microphonePreference,
     DictationPhase? phase,
     String? partialText,
     String? completedText,
@@ -147,9 +175,13 @@ class DictationState extends Equatable {
     bool clearErrorDetail = false,
     bool clearCatalogError = false,
     bool clearModelActionError = false,
+    bool clearMicrophonePreference = false,
   }) => DictationState(
     catalog: catalog ?? this.catalog,
     microphone: microphone ?? this.microphone,
+    microphonePreference: clearMicrophonePreference
+        ? null
+        : (microphonePreference ?? this.microphonePreference),
     phase: phase ?? this.phase,
     partialText: partialText ?? this.partialText,
     completedText: clearCompletedText
@@ -180,6 +212,7 @@ class DictationState extends Equatable {
   List<Object?> get props => [
     catalog,
     microphone,
+    microphonePreference,
     phase,
     partialText,
     completedText,
@@ -278,23 +311,67 @@ class DictationCubit extends Cubit<DictationState> {
   /// Защита от повторного входа, пока проверяется каталог до фазы connecting.
   var _starting = false;
 
-  /// Читает каталог моделей, состояние микрофона и режим правки.
+  /// Чтение клиентских настроек, начатое `load()` или первым стартом.
+  ///
+  /// `start()` ждёт этот future: иначе первая диктовка сразу после запуска
+  /// могла не увидеть сохранённый микрофон и режим правки.
+  Future<void>? _clientSettingsRead;
+
+  /// Читает клиентские настройки, каталог моделей и состояние микрофона.
   Future<void> load() async {
-    await _loadSmartEditing();
+    await _ensureClientSettings();
     await refreshCatalog();
     await _monitor.refresh();
   }
 
-  Future<void> _loadSmartEditing() async {
+  /// Читает клиентские настройки один раз, если они ещё не прочитаны.
+  ///
+  /// Неудачное чтение не кэшируется: следующая попытка (например, старт
+  /// диктовки) может пройти, если хранилище временно было недоступно.
+  Future<void> _ensureClientSettings() async {
+    final existing = _clientSettingsRead;
+    if (existing != null) return existing;
+    final read = _loadClientSettings();
+    _clientSettingsRead = read;
+    try {
+      await read;
+    } on Object {
+      if (identical(_clientSettingsRead, read)) _clientSettingsRead = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _loadClientSettings() async {
     final client = settings;
     if (client == null) return;
     final value = await client.read(ClientSettingsKeys.dictationSmart);
     final debug = await client.read(ClientSettingsKeys.dictationDebug);
+    final rawMicrophone = await client.read(
+      ClientSettingsKeys.dictationMicrophone,
+    );
+    final preference = MicrophonePreference.decode(rawMicrophone);
+    if (rawMicrophone != null && preference == null) {
+      // Битое значение не должно оставаться в настройках: иначе следующий
+      // запуск снова разберёт мусор, а после смены формата он может стать
+      // валидным. Очистка не критична для загрузки, поэтому ошибку только
+      // журналируем.
+      try {
+        await client.write(ClientSettingsKeys.dictationMicrophone, null);
+      } on Object catch (error, stack) {
+        AppLog.root.warning(
+          'cannot clear invalid microphone preference',
+          error,
+          stack,
+        );
+      }
+    }
     if (isClosed) return;
     emit(
       state.copyWith(
         smartEditing: value == 'true',
         debugEnabled: debug == 'true',
+        microphonePreference: preference,
+        clearMicrophonePreference: preference == null,
       ),
     );
   }
@@ -325,6 +402,27 @@ class DictationCubit extends Cubit<DictationState> {
     await settings?.write(
       ClientSettingsKeys.dictationDebug,
       value ? 'true' : null,
+    );
+  }
+
+  /// Запоминает предпочтительный микрофон.
+  ///
+  /// [device] — выбранное устройство, null — системное по умолчанию.
+  /// Предпочтение хранится на устройстве и не мешает диктовке, если микрофон
+  /// отключён: в этом случае запись идёт с системного устройства.
+  Future<void> selectMicrophone(MicrophoneDevice? device) async {
+    final preference = device == null
+        ? null
+        : MicrophonePreference.fromDevice(device);
+    emit(
+      state.copyWith(
+        microphonePreference: preference,
+        clearMicrophonePreference: preference == null,
+      ),
+    );
+    await settings?.write(
+      ClientSettingsKeys.dictationMicrophone,
+      preference?.encode(),
     );
   }
 
@@ -411,6 +509,25 @@ class DictationCubit extends Cubit<DictationState> {
     }
   }
 
+  /// Открывает запись с предпочтительного микрофона.
+  ///
+  /// Устройство могли отключить между последним опросом и стартом. В этом
+  /// случае предпочтение не должно превращаться в отказ: пробуем системное
+  /// устройство по умолчанию, а сохранённый выбор оставляем на будущее.
+  Future<PcmAudioStream> _startMicrophone(MicrophoneDevice? device) async {
+    if (device == null) return _recorder.startStream();
+    try {
+      return await _recorder.startStream(device: device);
+    } on Object catch (error, stack) {
+      AppLog.root.warning(
+        'preferred microphone is unavailable, using default',
+        error,
+        stack,
+      );
+      return _recorder.startStream();
+    }
+  }
+
   Future<void> _start(String draft) async {
     final generation = ++_generation;
 
@@ -439,6 +556,16 @@ class DictationCubit extends Cubit<DictationState> {
       );
       return;
     }
+
+    // Настройки читаются после создания Cubit. Дожидаемся их до выбора
+    // микрофона и режима правки: иначе первая диктовка сразу после запуска
+    // могла не увидеть сохранённое предпочтение.
+    try {
+      await _ensureClientSettings();
+    } on Object catch (error, stack) {
+      AppLog.root.warning('cannot read dictation settings', error, stack);
+    }
+    if (generation != _generation) return;
 
     // После проверки модели фаза ставится до первого await: иначе второе
     // нажатие успевает войти в start(), пока ждём разрешение или сеть.
@@ -507,7 +634,7 @@ class DictationCubit extends Cubit<DictationState> {
       return;
     }
     try {
-      final audio = await _recorder.startStream();
+      final audio = await _startMicrophone(state.activeMicrophone);
       if (generation != _generation) {
         await _cancelAudio(audio);
         return;

@@ -29,8 +29,6 @@ class MicrophoneState extends Equatable {
   /// Можно ли начинать диктовку.
   bool get available => permission && devices.isNotEmpty && error == null;
 
-  String? get preferredLabel => devices.isEmpty ? null : devices.first.label;
-
   MicrophoneState copyWith({
     bool? permission,
     List<MicrophoneDevice>? devices,

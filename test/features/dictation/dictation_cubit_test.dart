@@ -5,6 +5,7 @@ import 'package:app_ui/app_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
+import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
 import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
@@ -101,6 +102,7 @@ void main() {
   late _FakeRecorder recorder;
   late MicrophoneMonitor monitor;
   late _FakeSpeechApi speech;
+  late MemoryClientSettings settings;
   late DictationCubit cubit;
 
   setUp(() async {
@@ -108,11 +110,13 @@ void main() {
     monitor = MicrophoneMonitor(recorder);
     await monitor.start();
     speech = _FakeSpeechApi();
+    settings = MemoryClientSettings();
     cubit = DictationCubit(
       speech,
       recorder,
       monitor,
       handsFreeCommitDelay: const Duration(milliseconds: 10),
+      settings: settings,
     );
   });
 
@@ -138,6 +142,96 @@ void main() {
     expect(cubit.state.completedText, 'привет мир');
     expect(cubit.takeCompletedText(), 'привет мир');
     expect(cubit.takeCompletedText(), isNull);
+  });
+
+  test('records from the preferred microphone and restores it', () async {
+    const preferred = MicrophoneDevice(id: 'usb', label: 'USB microphone');
+    recorder.devices = const [preferred];
+    await monitor.refresh();
+    await cubit.selectMicrophone(preferred);
+
+    expect(cubit.state.microphonePreference, isNotNull);
+    expect(cubit.state.activeMicrophone?.id, 'usb');
+    expect(
+      settings.values[ClientSettingsKeys.dictationMicrophone],
+      contains('"id":"usb"'),
+    );
+
+    await cubit.start();
+    expect(recorder.startedDevices, ['usb']);
+    await cubit.cancel();
+
+    final restored = DictationCubit(
+      speech,
+      recorder,
+      monitor,
+      settings: settings,
+    );
+    addTearDown(restored.close);
+    await restored.load();
+    expect(restored.state.microphonePreference?.id, 'usb');
+    expect(restored.state.activeMicrophone?.label, 'USB microphone');
+  });
+
+  test('uses the default microphone when the preferred one is gone', () async {
+    const preferred = MicrophoneDevice(id: 'usb', label: 'USB microphone');
+    const builtIn = MicrophoneDevice(id: 'builtin', label: 'Built-in');
+    recorder.devices = const [preferred, builtIn];
+    await monitor.refresh();
+    await cubit.selectMicrophone(preferred);
+
+    recorder.devices = const [builtIn];
+    await monitor.refresh();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(cubit.state.preferredMicrophoneMissing, isTrue);
+    expect(cubit.state.activeMicrophone, isNull);
+
+    await cubit.start();
+    expect(recorder.startedDevices, [null]);
+  });
+
+  test(
+    'falls back to the default microphone if the preferred one disappears',
+    () async {
+      const preferred = MicrophoneDevice(id: 'usb', label: 'USB microphone');
+      recorder.devices = const [preferred];
+      await monitor.refresh();
+      await cubit.selectMicrophone(preferred);
+      recorder.rejectDeviceStarts = true;
+
+      await cubit.start();
+      expect(recorder.startedDevices, ['usb', null]);
+    },
+  );
+
+  test('drops a corrupted saved microphone preference on load', () async {
+    settings.values[ClientSettingsKeys.dictationMicrophone] = 'not json';
+
+    await cubit.load();
+
+    expect(cubit.state.microphonePreference, isNull);
+    expect(
+      settings.values.containsKey(ClientSettingsKeys.dictationMicrophone),
+      isFalse,
+    );
+  });
+
+  test('the first start waits for saved settings', () async {
+    const preferred = MicrophoneDevice(id: 'usb', label: 'USB microphone');
+    recorder.devices = const [preferred];
+    await monitor.refresh();
+    settings.values[ClientSettingsKeys.dictationMicrophone] =
+        '{"id":"usb","label":"USB microphone"}';
+
+    // Cubit из setUp уже мог прочитать настройки, поэтому проверяем новый:
+    // он не вызывал load(), и старт должен сам дождаться предпочтения.
+    final fresh = DictationCubit(speech, recorder, monitor, settings: settings);
+    addTearDown(fresh.close);
+
+    await fresh.start();
+
+    expect(recorder.startedDevices, ['usb']);
   });
 
   test('smart dictation replaces the draft with the edited text', () async {
@@ -947,7 +1041,9 @@ class _FakeRecorder implements MicrophoneRecorder {
   ];
   bool started = false;
   bool cancelled = false;
+  bool rejectDeviceStarts = false;
   var starts = 0;
+  final startedDevices = <String?>[];
   final _chunks = StreamController<Uint8List>.broadcast();
   final _stops = StreamController<RecordStop>.broadcast();
 
@@ -961,9 +1057,14 @@ class _FakeRecorder implements MicrophoneRecorder {
   Future<List<MicrophoneDevice>> inputDevices() async => devices;
 
   @override
-  Future<PcmAudioStream> startStream() async {
+  Future<PcmAudioStream> startStream({MicrophoneDevice? device}) async {
+    if (device != null && rejectDeviceStarts) {
+      startedDevices.add(device.id);
+      throw StateError('device is gone');
+    }
     started = true;
     starts++;
+    startedDevices.add(device?.id);
     return PcmAudioStream(
       chunks: _chunks.stream,
       stops: _stops.stream,

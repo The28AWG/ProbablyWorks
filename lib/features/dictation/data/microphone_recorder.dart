@@ -47,7 +47,10 @@ abstract interface class MicrophoneRecorder {
   Future<List<MicrophoneDevice>> inputDevices();
 
   /// Начинает потоковую запись PCM16LE mono.
-  Future<PcmAudioStream> startStream();
+  ///
+  /// [device] — предпочтительный микрофон. Null означает системное устройство
+  /// по умолчанию; его же используем, если выбранное устройство пропало.
+  Future<PcmAudioStream> startStream({MicrophoneDevice? device});
 
   /// Освобождает платформенный рекордер.
   Future<void> dispose();
@@ -78,7 +81,7 @@ final class PlatformMicrophoneRecorder implements MicrophoneRecorder {
   }
 
   @override
-  Future<PcmAudioStream> startStream() async {
+  Future<PcmAudioStream> startStream({MicrophoneDevice? device}) async {
     final recorder = _ensureRecorder();
     await recorder.setOnConfigChanged((config) {
       // Платформа могла поднять частоту до 48 кГц. Агент получит фактическое
@@ -86,10 +89,13 @@ final class PlatformMicrophoneRecorder implements MicrophoneRecorder {
       if (config.sampleRate > 0) _sampleRate = config.sampleRate;
     });
     final chunks = await recorder.startStream(
-      const RecordConfig(
+      RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: 16000,
         numChannels: 1,
+        device: device == null
+            ? null
+            : InputDevice(id: device.id, label: device.label),
         autoGain: true,
         echoCancel: true,
         noiseSuppress: true,

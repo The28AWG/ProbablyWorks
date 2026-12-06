@@ -5802,18 +5802,39 @@
   "@dictationRefreshMicrophone": {
     "description": "Кнопка повторной проверки аудиоустройств."
   },
-  "dictationMicrophoneReady": "Микрофон: {name}",
-  "@dictationMicrophoneReady": {
-    "description": "Текущий микрофон в настройках.",
+  "dictationMicrophoneTitle": "Микрофон",
+  "@dictationMicrophoneTitle": {
+    "description": "Заголовок настройки предпочтительного микрофона."
+  },
+  "dictationMicrophoneHint": "Предпочтительное устройство ввода. Если оно недоступно, диктовка использует устройство по умолчанию.",
+  "@dictationMicrophoneHint": {
+    "description": "Пояснение к настройке предпочтительного микрофона."
+  },
+  "dictationMicrophoneDefault": "Системное устройство по умолчанию",
+  "@dictationMicrophoneDefault": {
+    "description": "Вариант выбора микрофона, следующий системному устройству."
+  },
+  "dictationMicrophoneDisconnected": "{name} (не подключён)",
+  "@dictationMicrophoneDisconnected": {
+    "description": "Сохранённый микрофон, который сейчас недоступен.",
     "placeholders": {
       "name": {
         "type": "String"
       }
     }
   },
-  "dictationMicrophoneUnknown": "устройство по умолчанию",
-  "@dictationMicrophoneUnknown": {
-    "description": "Запасное имя микрофона."
+  "dictationMicrophonePreferenceMissing": "Выбранный микрофон {name} недоступен. Будет использовано устройство по умолчанию.",
+  "@dictationMicrophonePreferenceMissing": {
+    "description": "Предупреждение, когда предпочтительный микрофон не подключён.",
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "dictationMicrophoneUnknownDevice": "Неизвестное устройство",
+  "@dictationMicrophoneUnknownDevice": {
+    "description": "Запасное имя микрофона без подписи."
   },
   "dictationCatalogFailed": "Не удалось обновить список моделей диктовки: {error}",
   "@dictationCatalogFailed": {
