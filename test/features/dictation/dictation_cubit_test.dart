@@ -234,6 +234,32 @@ void main() {
     expect(recorder.startedDevices, ['usb']);
   });
 
+  test(
+    'raw capture ignores smart editing and returns the transcript',
+    () async {
+      final raw = DictationCubit(
+        speech,
+        recorder,
+        monitor,
+        raw: true,
+        settings: settings,
+      );
+      addTearDown(raw.close);
+      await raw.setSmartEditing(true);
+
+      await raw.start(draft: 'Привет');
+      expect(raw.state.smartEditingActive, isTrue);
+      final finishing = raw.finish();
+      speech.lastStream!.finishCompleter.complete('громче, пожалуйста');
+      await finishing;
+
+      expect(speech.editRequests, isEmpty);
+      final completion = raw.takeCompletion();
+      expect(completion?.text, 'громче, пожалуйста');
+      expect(completion?.replaceDraft, isFalse);
+    },
+  );
+
   test('smart dictation replaces the draft with the edited text', () async {
     await cubit.setSmartEditing(true);
     speech.editResult = DictationEditResult(

@@ -6069,5 +6069,157 @@
   "speechFamilySenseVoice": "SenseVoice (offline)",
   "@speechFamilySenseVoice": {"description": "Family label for SenseVoice models."},
   "speechFamilyOfflineCtc": "Offline CTC",
-  "@speechFamilyOfflineCtc": {"description": "Family label for offline CTC models."}
+  "@speechFamilyOfflineCtc": {"description": "Family label for offline CTC models."},
+  "voiceRemoteTitle": "Voice remote",
+  "@voiceRemoteTitle": {"description": "Title of the narrow phone voice remote screen."},
+  "voiceRemoteOpenWorkspace": "Open workspace",
+  "@voiceRemoteOpenWorkspace": {"description": "Tooltip of the button that leaves the voice remote for the full workspace."},
+  "voiceRemoteSpeechOn": "Turn voice replies off",
+  "@voiceRemoteSpeechOn": {"description": "Tooltip of the button that mutes spoken replies."},
+  "voiceRemoteSpeechOff": "Turn voice replies on",
+  "@voiceRemoteSpeechOff": {"description": "Tooltip of the button that enables spoken replies."},
+  "voiceRemoteUnavailableTitle": "Voice remote is unavailable",
+  "@voiceRemoteUnavailableTitle": {"description": "Empty state title when the voice remote cannot open."},
+  "voiceRemoteUnavailable": "Connect a remote agent to use the phone voice remote.",
+  "@voiceRemoteUnavailable": {"description": "Explains that the voice remote needs a remote agent."},
+  "voiceRemoteNotSupported": "The connected agent does not support the agent overview needed by the voice remote.",
+  "@voiceRemoteNotSupported": {"description": "Shown when the server is too old for the voice remote."},
+  "voiceRemoteStart": "Start listening",
+  "@voiceRemoteStart": {"description": "Tooltip of the microphone button in the voice remote."},
+  "voiceRemoteStop": "Stop and execute",
+  "@voiceRemoteStop": {"description": "Tooltip of the stop button while the voice remote is recording."},
+  "voiceRemoteCancel": "Cancel recording",
+  "@voiceRemoteCancel": {"description": "Tooltip of the button that cancels a voice recording."},
+  "voiceRemoteTapToSpeak": "Tap the microphone and say a command.",
+  "@voiceRemoteTapToSpeak": {"description": "Hint under the microphone when the voice remote is idle."},
+  "voiceRemoteListening": "Listening…",
+  "@voiceRemoteListening": {"description": "Voice remote phase while recording."},
+  "voiceRemoteRecognizing": "Recognizing…",
+  "@voiceRemoteRecognizing": {"description": "Voice remote phase while the recognizer returns the final text."},
+  "voiceRemoteExecuting": "Executing…",
+  "@voiceRemoteExecuting": {"description": "Voice remote phase while a command is sent to the agent."},
+  "voiceRemoteWakeHint": "Start with “Remote” so an accidental phrase doesn't trigger an action.",
+  "@voiceRemoteWakeHint": {"description": "Safety hint about the required wake word."},
+  "voiceRemoteExamples": "Examples: “Remote, status”, “Remote, stop”, “Remote, approve”, “Remote, dictate …”.",
+  "@voiceRemoteExamples": {"description": "Examples of supported voice commands."},
+  "voiceRemoteStatusTitle": "Agent status",
+  "@voiceRemoteStatusTitle": {"description": "Section title with live agent counts."},
+  "voiceRemoteStatusEmpty": "The agent is idle.",
+  "@voiceRemoteStatusEmpty": {"description": "Spoken and shown when no chat is active."},
+  "voiceRemoteStatusLine": "Now: {title} — {activity}",
+  "@voiceRemoteStatusLine": {
+    "description": "One active chat in the status reply.",
+    "placeholders": {
+      "title": {"type": "String"},
+      "activity": {"type": "String"}
+    }
+  },
+  "voiceRemoteChatsTitle": "Chats",
+  "@voiceRemoteChatsTitle": {"description": "Section title with selectable active chats."},
+  "voiceRemoteChatsEmpty": "No active turns.",
+  "@voiceRemoteChatsEmpty": {"description": "Empty state of the voice remote chat list."},
+  "voiceRemoteChooseChat": "Select a chat for commands.",
+  "@voiceRemoteChooseChat": {"description": "Shown when several chats are active and none is selected."},
+  "voiceRemoteHistoryTitle": "Voice history",
+  "@voiceRemoteHistoryTitle": {"description": "Section title with recent voice replies."},
+  "voiceRemoteHistoryEmpty": "The answers appear here.",
+  "@voiceRemoteHistoryEmpty": {"description": "Empty state before the first voice command."},
+  "voiceRemoteCommandsTitle": "Commands",
+  "@voiceRemoteCommandsTitle": {"description": "Section title with voice command examples."},
+  "voiceRemoteHeard": "Heard: {text}",
+  "@voiceRemoteHeard": {
+    "description": "Transcript of the last voice command.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "voiceRemoteReplyHelp": "You can ask for status, stop, pause, resume, approve, decline or dictate into the draft.",
+  "@voiceRemoteReplyHelp": {"description": "List of supported voice actions."},
+  "voiceRemoteReplyUnclear": "I didn't understand. Say “Remote, status” or “Remote, stop”.",
+  "@voiceRemoteReplyUnclear": {"description": "Reply to an unrecognized phrase."},
+  "voiceRemoteReplyMissingWake": "Start with “Remote” so an accidental phrase doesn't trigger an action.",
+  "@voiceRemoteReplyMissingWake": {"description": "Reply when the wake word is missing."},
+  "voiceRemoteReplyOffline": "No connection to the agent. Nothing was executed.",
+  "@voiceRemoteReplyOffline": {"description": "Reply when the agent is offline."},
+  "voiceRemoteReplyNoChat": "There is no active chat.",
+  "@voiceRemoteReplyNoChat": {"description": "Reply when a chat-specific command has no target."},
+  "voiceRemoteReplyChooseChat": "Several chats are active. Select one on the screen, then repeat the command.",
+  "@voiceRemoteReplyChooseChat": {"description": "Reply when several chats are active and the target is ambiguous."},
+  "voiceRemoteReplyStopped": "Stopped: {title}.",
+  "@voiceRemoteReplyStopped": {
+    "description": "Confirmation that a turn was stopped.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyPaused": "Paused: {title}.",
+  "@voiceRemoteReplyPaused": {
+    "description": "Confirmation that a turn was paused.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyResumed": "Resumed: {title}.",
+  "@voiceRemoteReplyResumed": {
+    "description": "Confirmation that a turn was resumed.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyApprovalPending": "Approval required. Confirm it on the screen.",
+  "@voiceRemoteReplyApprovalPending": {"description": "Reply after an approval was raised for on-screen confirmation."},
+  "voiceRemoteReplyApprovalForbidden": "This device cannot confirm the action: it needs a trusted device with the required policy.",
+  "@voiceRemoteReplyApprovalForbidden": {"description": "Explanation when the approval policy blocks this device."},
+  "voiceRemoteReplyApproved": "Approved: {summary}.",
+  "@voiceRemoteReplyApproved": {
+    "description": "Confirmation that an approval was granted.",
+    "placeholders": {"summary": {"type": "String"}}
+  },
+  "voiceRemoteReplyApprovedShort": "Approved.",
+  "@voiceRemoteReplyApprovedShort": {"description": "Short approval confirmation."},
+  "voiceRemoteReplyDeclined": "Declined: {summary}.",
+  "@voiceRemoteReplyDeclined": {
+    "description": "Confirmation that an approval was declined.",
+    "placeholders": {"summary": {"type": "String"}}
+  },
+  "voiceRemoteReplyDeclinedShort": "Declined.",
+  "@voiceRemoteReplyDeclinedShort": {"description": "Short decline confirmation."},
+  "voiceRemoteReplyNoPending": "There is no pending approval in {title}.",
+  "@voiceRemoteReplyNoPending": {
+    "description": "Reply when the selected chat has no pending approvals.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyAmbiguousApproval": "Several approvals are pending. Open the workspace to choose one.",
+  "@voiceRemoteReplyAmbiguousApproval": {"description": "Reply when more than one approval is pending and the voice screen cannot choose."},
+  "voiceRemoteReplyDictated": "Added to the draft of {title}.",
+  "@voiceRemoteReplyDictated": {
+    "description": "Confirmation that dictated text went into a draft.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteDictatedPreview": "Text: {text}",
+  "@voiceRemoteDictatedPreview": {
+    "description": "Preview of the dictated draft text.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "voiceRemoteReplyDictateEmpty": "What should I dictate?",
+  "@voiceRemoteReplyDictateEmpty": {"description": "Reply when a dictate command has no text."},
+  "voiceRemoteReplyFailed": "Could not execute the command: {detail}",
+  "@voiceRemoteReplyFailed": {
+    "description": "Reply with a command execution error.",
+    "placeholders": {"detail": {"type": "String"}}
+  },
+  "voiceRemoteReplyFailedSpeech": "Command failed.",
+  "@voiceRemoteReplyFailedSpeech": {"description": "Short spoken form of a command failure."},
+  "voiceRemoteApprovalTitle": "Confirm action",
+  "@voiceRemoteApprovalTitle": {"description": "Title of the on-screen approval confirmation."},
+  "voiceRemoteApprovalTool": "Tool: {tool}",
+  "@voiceRemoteApprovalTool": {
+    "description": "Tool name in the approval confirmation.",
+    "placeholders": {"tool": {"type": "String"}}
+  },
+  "voiceRemoteApprovalReason": "Reason: {reason}",
+  "@voiceRemoteApprovalReason": {
+    "description": "Reason for the approval in the confirmation card.",
+    "placeholders": {"reason": {"type": "String"}}
+  },
+  "voiceRemoteApprovalConfirm": "Confirm",
+  "@voiceRemoteApprovalConfirm": {"description": "Button that grants the approval after a screen tap."},
+  "voiceRemoteApprovalForbidden": "This device cannot confirm this action. Open it on a trusted device with the required policy.",
+  "@voiceRemoteApprovalForbidden": {"description": "Explains why the approval button is disabled."},
+  "voiceRemoteApprovalRiskRead": "Read",
+  "@voiceRemoteApprovalRiskRead": {"description": "Risk label for read-only actions."},
+  "voiceRemoteApprovalRiskWrite": "Write",
+  "@voiceRemoteApprovalRiskWrite": {"description": "Risk label for write actions."}
 }

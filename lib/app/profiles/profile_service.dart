@@ -79,6 +79,11 @@ class ProfileService {
   final _listeners = <String, List<StreamSubscription<Object?>>>{};
   final _tokens = <String, String>{};
 
+  /// Клиент голосового пульта. У него отдельная сессия, но то же устройство,
+  /// поэтому обновления манифеста и микрофона должны доходить и до него.
+  RemoteAgentApi? _voiceApi;
+  String? _voiceProfileId;
+
   /// Текущий манифест устройства. Меняется при подключении и отключении
   /// микрофона, а не только при старте приложения.
   DeviceCapabilities? _deviceCapabilities;
@@ -178,6 +183,8 @@ class ProfileService {
     for (final api in _remote.values) {
       unawaited(api.updateCapabilities(capabilities));
     }
+    final voice = _voiceApi;
+    if (voice != null) unawaited(voice.updateCapabilities(capabilities));
     // Локальный демон — тоже удалённый клиент, но его API лежит не в _remote.
     if (_local.modeOrNull == LocalRuntimeMode.localDaemon) {
       final local = _local.value.agent;
@@ -224,6 +231,56 @@ class ProfileService {
     );
     unawaited(api.startEvents());
     return api;
+  }
+
+  /// Создаёт отдельный интерактивный клиент голосового пульта.
+  ///
+  /// Это не монитор: пульт останавливает ход, ставит паузу, подтверждает
+  /// карточки и пишет черновик, поэтому сервер должен видеть обычное
+  /// представление с правом записи. Ключ сессии отдельный, чтобы reload
+  /// пульта и рабочей области не делили один `sessionId`.
+  ///
+  /// Интерактивный клиент профиля закрывается по тем же причинам, что и у
+  /// монитора: скрытая рабочая область не должна продолжать heartbeat и
+  /// получать push, пока пользователь работает голосом.
+  RemoteAgentApi? createVoiceApi(AgentProfile profile) {
+    if (profile.isLocal) return null;
+    final baseUri = profile.baseUri;
+    if (baseUri == null) return null;
+    _releaseInteractive(profile.id);
+    unawaited(_releaseVoice());
+    final api = RemoteAgentApi(
+      baseUri: baseUri,
+      token: _tokens[profile.id] ?? '',
+      clientHeaders: _clientInfo.headers,
+      capabilities: _deviceCapabilities ?? _clientInfo.capabilities,
+      sessionStore: _clientSessionStore,
+      sessionChannel: _clientSessionChannel,
+      deviceCredentials: _credentials,
+      sessionKey: '${profile.id}.voice',
+      deviceCredentialSessionKey: profile.id,
+    );
+    _voiceApi = api;
+    _voiceProfileId = profile.id;
+    unawaited(api.startEvents());
+    return api;
+  }
+
+  /// Закрывает клиент голосового пульта, если страница владеет им.
+  ///
+  /// [api] сравнивается по ссылке: устаревшая страница не должна повторно
+  /// закрывать клиент, который уже заменила новая или снял `removeRemote`.
+  /// Несовпадение означает, что клиент уже закрыт другим путём.
+  Future<void> releaseVoiceApi(RemoteAgentApi api) async {
+    if (!identical(_voiceApi, api)) return;
+    await _releaseVoice();
+  }
+
+  Future<void> _releaseVoice() async {
+    final api = _voiceApi;
+    _voiceApi = null;
+    _voiceProfileId = null;
+    await api?.dispose();
   }
 
   /// Закрывает интерактивный клиент профиля перед открытием монитора.
@@ -383,11 +440,13 @@ class ProfileService {
     // подменённое в тестах хранилище не должно получать «осиротевший» секрет.
     await _credentials.delete(id);
     await _disposeRemote(id);
-    // У монитора отдельный ключ сессии: после удаления профиля его тоже не
-    // должно остаться в хранилище вкладки.
+    if (_voiceProfileId == id) await _releaseVoice();
+    // У монитора и голосового пульта отдельные ключи сессии: после удаления
+    // профиля их тоже не должно остаться в хранилище вкладки.
     _clientSessionStore
       ..delete(id)
-      ..delete('$id.monitor');
+      ..delete('$id.monitor')
+      ..delete('$id.voice');
     await _persist();
     _changes.add(null);
   }
@@ -478,6 +537,7 @@ class ProfileService {
   }
 
   Future<void> dispose() async {
+    await _releaseVoice();
     for (final id in _listeners.keys.toList()) {
       await _disposeRemote(id);
     }

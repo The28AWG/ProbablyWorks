@@ -25,6 +25,14 @@ class AppRouter extends RootStackRouter {
       path: '/monitor/:profileId',
       guards: [apiKeyGuard],
     ),
+    // Голосовой пульт — узкая поверхность без рабочей области. Короткий
+    // `/voice` выбирает первый удалённый профиль, как `/monitor`.
+    AutoRoute(page: VoiceLaunchRoute.page, path: '/voice'),
+    AutoRoute(
+      page: VoiceRemoteRoute.page,
+      path: '/voice/:profileId',
+      guards: [apiKeyGuard],
+    ),
     AutoRoute(
       page: WorkspaceRoute.page,
       path: '/a/:profileId',

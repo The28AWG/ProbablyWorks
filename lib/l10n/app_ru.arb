@@ -6052,5 +6052,157 @@
   "speechFamilySenseVoice": "SenseVoice (офлайн)",
   "@speechFamilySenseVoice": {"description": "Название семейства SenseVoice."},
   "speechFamilyOfflineCtc": "Офлайн CTC",
-  "@speechFamilyOfflineCtc": {"description": "Название семейства офлайн CTC."}
+  "@speechFamilyOfflineCtc": {"description": "Название семейства офлайн CTC."},
+  "voiceRemoteTitle": "Голосовой пульт",
+  "@voiceRemoteTitle": {"description": "Заголовок узкого экрана голосового пульта с телефона."},
+  "voiceRemoteOpenWorkspace": "Открыть рабочую область",
+  "@voiceRemoteOpenWorkspace": {"description": "Подсказка кнопки перехода из голосового пульта в полную рабочую область."},
+  "voiceRemoteSpeechOn": "Выключить голосовые ответы",
+  "@voiceRemoteSpeechOn": {"description": "Подсказка кнопки, отключающей озвучивание ответов."},
+  "voiceRemoteSpeechOff": "Включить голосовые ответы",
+  "@voiceRemoteSpeechOff": {"description": "Подсказка кнопки, включающей озвучивание ответов."},
+  "voiceRemoteUnavailableTitle": "Голосовой пульт недоступен",
+  "@voiceRemoteUnavailableTitle": {"description": "Заголовок пустого состояния, когда пульт не может открыться."},
+  "voiceRemoteUnavailable": "Подключите удалённого агента, чтобы пользоваться голосовым пультом с телефона.",
+  "@voiceRemoteUnavailable": {"description": "Поясняет, что голосовому пульту нужен удалённый агент."},
+  "voiceRemoteNotSupported": "Подключённый агент не поддерживает пульт, который нужен голосовому экрану.",
+  "@voiceRemoteNotSupported": {"description": "Показано, если сервер слишком старый для голосового пульта."},
+  "voiceRemoteStart": "Начать запись",
+  "@voiceRemoteStart": {"description": "Подсказка кнопки микрофона в голосовом пульте."},
+  "voiceRemoteStop": "Остановить и выполнить",
+  "@voiceRemoteStop": {"description": "Подсказка кнопки остановки во время записи."},
+  "voiceRemoteCancel": "Отменить запись",
+  "@voiceRemoteCancel": {"description": "Подсказка кнопки отмены голосовой записи."},
+  "voiceRemoteTapToSpeak": "Нажмите на микрофон и произнесите команду.",
+  "@voiceRemoteTapToSpeak": {"description": "Подсказка под микрофоном, когда пульт не записывает."},
+  "voiceRemoteListening": "Слушаю…",
+  "@voiceRemoteListening": {"description": "Фаза голосового пульта во время записи."},
+  "voiceRemoteRecognizing": "Распознаю…",
+  "@voiceRemoteRecognizing": {"description": "Фаза голосового пульта, пока распознаватель отдаёт итоговый текст."},
+  "voiceRemoteExecuting": "Выполняю…",
+  "@voiceRemoteExecuting": {"description": "Фаза голосового пульта, пока команда выполняется на агенте."},
+  "voiceRemoteWakeHint": "Начинайте со слова «Пульт», чтобы случайная фраза не выполнила действие.",
+  "@voiceRemoteWakeHint": {"description": "Подсказка о обязательном ведущем слове."},
+  "voiceRemoteExamples": "Примеры: «Пульт, статус», «Пульт, останови», «Пульт, подтверди», «Пульт, продиктуй …».",
+  "@voiceRemoteExamples": {"description": "Примеры поддерживаемых голосовых команд."},
+  "voiceRemoteStatusTitle": "Состояние агента",
+  "@voiceRemoteStatusTitle": {"description": "Заголовок секции с живыми счётчиками агента."},
+  "voiceRemoteStatusEmpty": "Агент сейчас ничего не выполняет.",
+  "@voiceRemoteStatusEmpty": {"description": "Показывается и произносится, когда нет активных чатов."},
+  "voiceRemoteStatusLine": "Сейчас: {title} — {activity}",
+  "@voiceRemoteStatusLine": {
+    "description": "Один активный чат в ответе о состоянии.",
+    "placeholders": {
+      "title": {"type": "String"},
+      "activity": {"type": "String"}
+    }
+  },
+  "voiceRemoteChatsTitle": "Чаты",
+  "@voiceRemoteChatsTitle": {"description": "Заголовок секции с выбираемыми активными чатами."},
+  "voiceRemoteChatsEmpty": "Нет активных ходов.",
+  "@voiceRemoteChatsEmpty": {"description": "Пустой список чатов в голосовом пульте."},
+  "voiceRemoteChooseChat": "Выберите чат для команд.",
+  "@voiceRemoteChooseChat": {"description": "Показано, когда активных чатов несколько и ни один не выбран."},
+  "voiceRemoteHistoryTitle": "Голосовая история",
+  "@voiceRemoteHistoryTitle": {"description": "Заголовок секции с последними голосовыми ответами."},
+  "voiceRemoteHistoryEmpty": "Здесь появятся ответы.",
+  "@voiceRemoteHistoryEmpty": {"description": "Пустое состояние до первой голосовой команды."},
+  "voiceRemoteCommandsTitle": "Команды",
+  "@voiceRemoteCommandsTitle": {"description": "Заголовок секции с примерами голосовых команд."},
+  "voiceRemoteHeard": "Услышал: {text}",
+  "@voiceRemoteHeard": {
+    "description": "Распознанный текст последней голосовой команды.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "voiceRemoteReplyHelp": "Можно попросить статус, остановку, паузу, продолжение, подтверждение, отказ или диктовку в черновик.",
+  "@voiceRemoteReplyHelp": {"description": "Список поддерживаемых голосовых действий."},
+  "voiceRemoteReplyUnclear": "Не понял. Скажите «Пульт, статус» или «Пульт, останови».",
+  "@voiceRemoteReplyUnclear": {"description": "Ответ на нераспознанную фразу."},
+  "voiceRemoteReplyMissingWake": "Начните со слова «Пульт», чтобы случайная фраза не выполнила действие.",
+  "@voiceRemoteReplyMissingWake": {"description": "Ответ, когда нет ведущего слова."},
+  "voiceRemoteReplyOffline": "Нет связи с агентом. Ничего не выполнено.",
+  "@voiceRemoteReplyOffline": {"description": "Ответ, когда агент офлайн."},
+  "voiceRemoteReplyNoChat": "Нет активного чата.",
+  "@voiceRemoteReplyNoChat": {"description": "Ответ, когда команде нужен чат, но его нет."},
+  "voiceRemoteReplyChooseChat": "Активных чатов несколько. Выберите чат на экране и повторите команду.",
+  "@voiceRemoteReplyChooseChat": {"description": "Ответ, когда активных чатов несколько и адресат неоднозначен."},
+  "voiceRemoteReplyStopped": "Остановлено: {title}.",
+  "@voiceRemoteReplyStopped": {
+    "description": "Подтверждение остановки хода.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyPaused": "Пауза: {title}.",
+  "@voiceRemoteReplyPaused": {
+    "description": "Подтверждение паузы.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyResumed": "Продолжено: {title}.",
+  "@voiceRemoteReplyResumed": {
+    "description": "Подтверждение продолжения.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyApprovalPending": "Требуется подтверждение. Подтвердите его на экране.",
+  "@voiceRemoteReplyApprovalPending": {"description": "Ответ после запроса подтверждения на экране."},
+  "voiceRemoteReplyApprovalForbidden": "Это устройство не может подтвердить действие: нужно доверенное устройство с подходящей политикой.",
+  "@voiceRemoteReplyApprovalForbidden": {"description": "Пояснение, когда политика устройства запрещает подтверждение."},
+  "voiceRemoteReplyApproved": "Подтверждено: {summary}.",
+  "@voiceRemoteReplyApproved": {
+    "description": "Подтверждение выданного разрешения.",
+    "placeholders": {"summary": {"type": "String"}}
+  },
+  "voiceRemoteReplyApprovedShort": "Подтверждено.",
+  "@voiceRemoteReplyApprovedShort": {"description": "Короткое подтверждение разрешения."},
+  "voiceRemoteReplyDeclined": "Отклонено: {summary}.",
+  "@voiceRemoteReplyDeclined": {
+    "description": "Подтверждение отказа.",
+    "placeholders": {"summary": {"type": "String"}}
+  },
+  "voiceRemoteReplyDeclinedShort": "Отклонено.",
+  "@voiceRemoteReplyDeclinedShort": {"description": "Короткое подтверждение отказа."},
+  "voiceRemoteReplyNoPending": "В чате «{title}» нет ожидающих подтверждений.",
+  "@voiceRemoteReplyNoPending": {
+    "description": "Ответ, когда в выбранном чате нет ожидающих подтверждений.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteReplyAmbiguousApproval": "Ожидают несколько подтверждений. Откройте рабочую область и выберите одно.",
+  "@voiceRemoteReplyAmbiguousApproval": {"description": "Ответ, когда ожидающих подтверждений несколько и пульт не может выбрать сам."},
+  "voiceRemoteReplyDictated": "Добавлено в черновик чата «{title}».",
+  "@voiceRemoteReplyDictated": {
+    "description": "Подтверждение, что диктовка попала в черновик.",
+    "placeholders": {"title": {"type": "String"}}
+  },
+  "voiceRemoteDictatedPreview": "Текст: {text}",
+  "@voiceRemoteDictatedPreview": {
+    "description": "Предпросмотр продиктованного текста.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "voiceRemoteReplyDictateEmpty": "Что продиктовать?",
+  "@voiceRemoteReplyDictateEmpty": {"description": "Ответ, когда в команде диктовки нет текста."},
+  "voiceRemoteReplyFailed": "Не удалось выполнить команду: {detail}",
+  "@voiceRemoteReplyFailed": {
+    "description": "Ответ с ошибкой выполнения команды.",
+    "placeholders": {"detail": {"type": "String"}}
+  },
+  "voiceRemoteReplyFailedSpeech": "Команда не выполнена.",
+  "@voiceRemoteReplyFailedSpeech": {"description": "Короткая произносимая форма ошибки команды."},
+  "voiceRemoteApprovalTitle": "Подтвердить действие",
+  "@voiceRemoteApprovalTitle": {"description": "Заголовок подтверждения на экране."},
+  "voiceRemoteApprovalTool": "Инструмент: {tool}",
+  "@voiceRemoteApprovalTool": {
+    "description": "Имя инструмента в подтверждении.",
+    "placeholders": {"tool": {"type": "String"}}
+  },
+  "voiceRemoteApprovalReason": "Причина: {reason}",
+  "@voiceRemoteApprovalReason": {
+    "description": "Причина подтверждения в карточке.",
+    "placeholders": {"reason": {"type": "String"}}
+  },
+  "voiceRemoteApprovalConfirm": "Подтвердить",
+  "@voiceRemoteApprovalConfirm": {"description": "Кнопка, подтверждающая действие после нажатия на экране."},
+  "voiceRemoteApprovalForbidden": "Это устройство не может подтвердить действие. Откройте его на доверенном устройстве с нужной политикой.",
+  "@voiceRemoteApprovalForbidden": {"description": "Поясняет, почему кнопка подтверждения недоступна."},
+  "voiceRemoteApprovalRiskRead": "Чтение",
+  "@voiceRemoteApprovalRiskRead": {"description": "Подпись риска для чтения."},
+  "voiceRemoteApprovalRiskWrite": "Запись",
+  "@voiceRemoteApprovalRiskWrite": {"description": "Подпись риска для записи."}
 }

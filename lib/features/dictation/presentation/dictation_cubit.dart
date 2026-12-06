@@ -239,6 +239,7 @@ class DictationCubit extends Cubit<DictationState> {
     this.maxRecording = const Duration(minutes: 2),
     this.handsFreeCommitDelay = const Duration(milliseconds: 2500),
     this.settings,
+    this.raw = false,
   }) : super(DictationState(microphone: _monitor.state)) {
     _monitorSub = _monitor.changes.listen(_onMicrophone);
   }
@@ -246,6 +247,14 @@ class DictationCubit extends Cubit<DictationState> {
   final SpeechApi _speech;
   final MicrophoneRecorder _recorder;
   final MicrophoneMonitor _monitor;
+
+  /// Захват речи без правки черновика.
+  ///
+  /// Голосовому пульту нужен ровно распознанный текст, а не умная диктовка:
+  /// команда должна дойти до сервера как можно быстрее и не зависеть от
+  /// модели редактора. В этом режиме [smartEditingActive] всегда false, даже
+  /// если экспериментальная настройка включена на устройстве.
+  final bool raw;
 
   /// Клиентские настройки экрана. Null — умная диктовка недоступна.
   final ClientSettings? settings;
@@ -310,6 +319,11 @@ class DictationCubit extends Cubit<DictationState> {
 
   /// Защита от повторного входа, пока проверяется каталог до фазы connecting.
   var _starting = false;
+
+  /// Умная правка активна и разрешена текущим режимом кубита.
+  ///
+  /// В [raw] она выключена: голосовой пульт обрабатывает команду сам.
+  bool get _smartEditingActive => !raw && state.smartEditingActive;
 
   /// Чтение клиентских настроек, начатое `load()` или первым стартом.
   ///
@@ -575,7 +589,7 @@ class DictationCubit extends Cubit<DictationState> {
     _heardSpeech = false;
     _pauseTimer?.cancel();
     _pauseTimer = null;
-    if (state.smartEditingActive) {
+    if (_smartEditingActive) {
       // Пользователь мог править текст руками после прошлой диктовки. Тогда
       // история версий больше не описывает поле и начинается заново.
       if (_session?.text != draft) {
@@ -593,10 +607,7 @@ class DictationCubit extends Cubit<DictationState> {
         debugEvents: const [],
       ),
     );
-    _debug(
-      'start',
-      'smart=${state.smartEditingActive} draft="${_preview(draft)}"',
-    );
+    _debug('start', 'smart=$_smartEditingActive draft="${_preview(draft)}"');
     // Разрешение запрашиваем до сети: браузер принимает getUserMedia только
     // из обработчика действия пользователя. Состояние берём у монитора, а не
     // из Cubit: событие потока может ещё не дойти до listener-а.
@@ -653,7 +664,7 @@ class DictationCubit extends Cubit<DictationState> {
       _events = stream.events.listen(_onSpeechEvent);
       _chunks = audio.chunks.listen(stream.addPcm16, onError: _onAudioError);
       _stops = audio.stops.listen(_onRecordStop);
-      if (!state.smartEditingActive) {
+      if (!_smartEditingActive) {
         _timer = Timer(maxRecording, () => unawaited(finish()));
       }
       emit(state.copyWith(phase: DictationPhase.recording));
@@ -692,7 +703,7 @@ class DictationCubit extends Cubit<DictationState> {
       _chunks = null;
       _events = null;
       _stops = null;
-      if (state.smartEditingActive) {
+      if (_smartEditingActive) {
         await _finishHandsFree(text, generation);
       } else if (text.trim().isEmpty) {
         _fail(DictationProblem.emptySpeech);
@@ -1115,7 +1126,7 @@ class DictationCubit extends Cubit<DictationState> {
       case SpeechStreamEventType.partial:
         if (state.phase == DictationPhase.recording && event.text.isNotEmpty) {
           _heardSpeech = true;
-          if (state.smartEditingActive) {
+          if (_smartEditingActive) {
             _streamText = event.text;
             final delta = _tailAfter(_sentText, _streamText);
             _debug(
@@ -1131,7 +1142,7 @@ class DictationCubit extends Cubit<DictationState> {
         }
       case SpeechStreamEventType.segmentFinal:
         if (state.phase == DictationPhase.recording &&
-            state.smartEditingActive &&
+            _smartEditingActive &&
             event.text.trim().isNotEmpty) {
           _heardSpeech = true;
           final segment = event.text.trim();

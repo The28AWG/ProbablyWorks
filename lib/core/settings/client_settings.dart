@@ -64,6 +64,12 @@ abstract final class ClientSettingsKeys {
   /// системное устройство по умолчанию.
   static const dictationMicrophone = 'dictationMicrophone';
 
+  /// Озвучивать ответы голосового пульта.
+  ///
+  /// Принадлежит устройству: телефон может быть на беззвучном режиме, а
+  /// настольный экран — с колонками. Отсутствие значения — включено.
+  static const voiceRemoteSpeech = 'voiceRemoteSpeech';
+
   /// Отложенные сообщения и действия, которые ждут связи.
   ///
   /// Очередь принадлежит устройству и переживает перезапуск. В
@@ -92,6 +98,7 @@ abstract final class ClientSettingsKeys {
     dictationSmart,
     dictationDebug,
     dictationMicrophone,
+    voiceRemoteSpeech,
   ];
 }
 

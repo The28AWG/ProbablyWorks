@@ -39,6 +39,18 @@ class AgentPage extends StatelessWidget {
     await context.router.root.replace(MonitorRoute(profileId: profile.id));
   }
 
+  /// Открывает узкий голосовой пульт вместо рабочей области.
+  ///
+  /// Пульт создаёт отдельный клиент и по той же причине, что монитор, не
+  /// остаётся поверх живого workspace: скрытая оболочка продолжала бы
+  /// heartbeat и получала push.
+  static Future<void> _openVoice(
+    BuildContext context,
+    AgentProfile profile,
+  ) async {
+    await context.router.root.replace(VoiceRemoteRoute(profileId: profile.id));
+  }
+
   @override
   Widget build(BuildContext context) {
     final profile = ProfileScope.maybeOf(context)?.profile;
@@ -81,6 +93,13 @@ class _AgentView extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          if (profile != null && !profile!.isLocal)
+            IconButton(
+              tooltip: l10n.voiceRemoteTitle,
+              icon: const Icon(Icons.mic_none_outlined),
+              onPressed: () =>
+                  unawaited(AgentPage._openVoice(context, profile!)),
+            ),
           if (profile != null && !profile!.isLocal)
             IconButton(
               tooltip: l10n.monitorOpen,
