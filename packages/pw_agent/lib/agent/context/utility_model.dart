@@ -25,3 +25,29 @@ Future<String?> resolveUtilityModel({
   }
   return fallback;
 }
+
+/// Выбирает модель редактора диктовки без рук.
+///
+/// Сначала проверяется отдельная модель диктовки, чтобы редактор можно было
+/// направить на дешёвую или локальную модель, не меняя выбор памяти и
+/// заголовков. Если ключ пуст, используется та же служебная цепочка, что у
+/// памяти: [resolveUtilityModel].
+///
+/// Возвращает id модели или [fallback], если ничего не настроено.
+Future<String?> resolveDictationModel({
+  required SettingsRepository settings,
+  required String? fallback,
+  bool Function(String model)? isKnown,
+}) async {
+  final configured = await settings.read(SettingsRepository.keyDictationModel);
+  if (configured != null && configured.isNotEmpty) {
+    if (configured == fallback || isKnown == null || isKnown(configured)) {
+      return configured;
+    }
+  }
+  return resolveUtilityModel(
+    settings: settings,
+    fallback: fallback,
+    isKnown: isKnown,
+  );
+}

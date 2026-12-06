@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:app_ui/app_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_scope.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_text.dart';
@@ -46,8 +47,20 @@ class DictationButton extends StatelessWidget {
     DictationCubit cubit,
     DictationState state,
   ) {
-    final text = cubit.takeCompletedText();
-    if (text != null) insertDictatedText(controller, text);
+    final completion = cubit.takeCompletion();
+    if (completion != null) {
+      if (completion.replaceDraft) {
+        final target = controller;
+        if (target is MentionTextController) {
+          // После правки старые диапазоны упоминаний недействительны.
+          target.resetDraft(completion.text, const []);
+        } else {
+          replaceDictatedDraft(target, completion.text);
+        }
+      } else {
+        insertDictatedText(controller, completion.text);
+      }
+    }
     final problem = state.problem;
     if (problem == null) return;
     final l10n = AppLocalizations.of(context);
@@ -92,7 +105,9 @@ class DictationButton extends StatelessWidget {
     };
     final onPressed = switch (state.phase) {
       DictationPhase.idle when unsupported => null,
-      DictationPhase.idle => () => unawaited(cubit.start()),
+      DictationPhase.idle => () => unawaited(
+        cubit.start(draft: controller.text),
+      ),
       DictationPhase.recording => () => unawaited(cubit.finish()),
       DictationPhase.connecting || DictationPhase.finishing => null,
     };
@@ -121,6 +136,8 @@ class DictationButton extends StatelessWidget {
           ? l10n.dictationUnsupported
           : '${l10n.dictationUnsupported} $detail',
     DictationProblem.emptySpeech => l10n.dictationEmptySpeech,
+    DictationProblem.editFailed => l10n.dictationEditFailed,
+    DictationProblem.editTooLarge => l10n.dictationEditTooLarge,
     DictationProblem.failed => l10n.dictationFailed(detail ?? ''),
   };
 }

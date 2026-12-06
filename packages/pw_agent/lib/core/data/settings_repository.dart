@@ -29,6 +29,10 @@ class SettingsRepository {
   /// Модель memory-цикла проекта. Пусто — модель текущего чата, затем модель по умолчанию.
   static const keyMemoryModel = 'memoryModel';
 
+  /// Модель редактора диктовки без рук. Пусто — модель памяти, затем модель
+  /// заголовков, затем модель по умолчанию.
+  static const keyDictationModel = 'dictationModel';
+
   /// Модель субагентов. Пусто — использовать модель родительского чата.
   static const keySubagentModel = 'subagentModel';
 
@@ -38,6 +42,7 @@ class SettingsRepository {
   /// Уровни рассуждений для моделей из настроек. Пусто — auto.
   static const keyDefaultReasoning = 'defaultReasoning';
   static const keyMemoryReasoning = 'memoryReasoning';
+  static const keyDictationReasoning = 'dictationReasoning';
   static const keySubagentReasoning = 'subagentReasoning';
   static const keyFallbackReasoning = 'fallbackReasoning';
   static const keyLanguage = 'language';
@@ -84,10 +89,12 @@ class SettingsRepository {
     keyDefaultModel,
     keyTitleModel,
     keyMemoryModel,
+    keyDictationModel,
     keySubagentModel,
     keyFallbackModel,
     keyDefaultReasoning,
     keyMemoryReasoning,
+    keyDictationReasoning,
     keySubagentReasoning,
     keyFallbackReasoning,
     keyLanguage,

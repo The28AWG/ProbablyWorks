@@ -35,6 +35,7 @@ import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/device_request.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -195,6 +196,7 @@ void main() {
     () async {
       final catalog = await remote.speechCatalog();
       expect(catalog.supportsModelManifests, isTrue);
+      expect(catalog.supportsDictationEditing, isTrue);
       expect(catalog.selected!.manifest, _speechManifest);
       speechApi.catalog = const SpeechCatalog();
       final empty = await remote.speechCatalog();
@@ -202,6 +204,32 @@ void main() {
       expect(empty.supportsModelManifests, isTrue);
     },
   );
+
+  test('applies a voice edit through the agent', () async {
+    final result = await remote.editDictation(
+      DictationEditRequest(
+        text: 'Однажды в зимнюю пору',
+        transcript: 'нет это была летняя пора',
+        previousText: 'Однажды в пору',
+        decisions: [
+          DictationDecision(
+            id: 'd0',
+            rawText: 'однажды в пору',
+            kind: DictationEditKind.dictate,
+            status: DictationEditStatus.applied,
+            createdAt: DateTime.utc(2026, 12, 6),
+          ),
+        ],
+      ),
+    );
+
+    expect(result.text, 'Однажды в зимнюю пору!');
+    expect(result.changed, isTrue);
+    expect(result.decision.kind, DictationEditKind.edit);
+    expect(speechApi.editedDraft?.text, 'Однажды в зимнюю пору');
+    expect(speechApi.editedDraft?.previousText, 'Однажды в пору');
+    expect(speechApi.editedDraft?.decisions.single.id, 'd0');
+  });
 
   test('opens a speech stream with an application handshake', () async {
     final stream = await remote.openSpeechStream('test');
@@ -214,6 +242,16 @@ void main() {
     expect((await partial).text, 'hel');
 
     expect(await stream.finish(), 'hello');
+  });
+
+  test('receives a hands-free segment from the agent', () async {
+    final stream = await remote.openSpeechStream('test');
+    final segment = stream.events.firstWhere(
+      (event) => event.type == SpeechStreamEventType.segmentFinal,
+    );
+    stream.addPcm16(Uint8List.fromList([1, 2]));
+    expect((await segment).text, 'hello segment');
+    await stream.cancel();
   });
 
   test('renews an expired session before opening a speech stream', () async {
@@ -607,6 +645,8 @@ void main() {
 
     expect(snapshot.defaultModel, 'openai/gpt-4o');
     expect(snapshot.defaultReasoning, ReasoningPreference.high);
+    expect(snapshot.dictationModel, 'openai/gpt-4o-mini');
+    expect(snapshot.dictationReasoning, ReasoningPreference.high);
     expect(snapshot.pinnedModels, ['openai/gpt-4o']);
     expect(snapshot.catalog.loaded, isTrue);
 
@@ -614,6 +654,10 @@ void main() {
     await remote.writeSettings({
       'model': 'openai/gpt-4o-mini',
       'reasoning': 'high',
+    });
+    await remote.writeSettings({
+      'dictationModel': 'openai/gpt-4o-mini',
+      'dictationReasoning': 'high',
     });
     await remote.savePinnedModels(['a']);
     await remote.saveStepsDisplay(
@@ -630,6 +674,8 @@ void main() {
     expect(settings.written['titleModel'], 'openai/gpt-4o-mini');
     expect(settings.written['model'], 'openai/gpt-4o-mini');
     expect(settings.written['reasoning'], 'high');
+    expect(settings.written['dictationModel'], 'openai/gpt-4o-mini');
+    expect(settings.written['dictationReasoning'], 'high');
     expect(settings.pinned, ['a']);
     expect(settings.steps.group, isFalse);
     expect(settings.steps.thoughts, ThoughtsVisibility.expanded);
@@ -5097,10 +5143,12 @@ final class _FakeSettings implements AgentSettingsApi {
     defaultModel: 'openai/gpt-4o',
     titleModel: '',
     memoryModel: '',
+    dictationModel: 'openai/gpt-4o-mini',
     subagentModel: '',
     fallbackModel: '',
     defaultReasoning: ReasoningPreference.high,
     memoryReasoning: ReasoningPreference.auto,
+    dictationReasoning: ReasoningPreference.high,
     subagentReasoning: ReasoningPreference.auto,
     fallbackReasoning: ReasoningPreference.auto,
     defaultPolicy: defaultPolicy,
@@ -5329,9 +5377,11 @@ final class _FakeProjects implements ProjectsApi {
 final class _FakeSpeech implements SpeechApi {
   var opened = false;
   var opens = 0;
+  DictationEditRequest? editedDraft;
 
   var catalog = const SpeechCatalog(
     selectedId: 'test',
+    supportsDictationEditing: true,
     models: [
       SpeechModelInfo(
         manifest: _speechManifest,
@@ -5372,6 +5422,25 @@ final class _FakeSpeech implements SpeechApi {
   }) async => 'hello';
 
   @override
+  Future<DictationEditResult> editDictation(
+    DictationEditRequest request,
+  ) async {
+    editedDraft = request;
+    return DictationEditResult(
+      text: '${request.text}!',
+      changed: true,
+      decision: DictationDecision(
+        id: 'd1',
+        rawText: request.transcript,
+        kind: DictationEditKind.edit,
+        status: DictationEditStatus.applied,
+        createdAt: DateTime.utc(2026, 12, 6),
+        summary: 'edited',
+      ),
+    );
+  }
+
+  @override
   Future<SpeechStreamHandle> openSpeechStream(
     String modelId, {
     int sampleRate = 16000,
@@ -5391,7 +5460,10 @@ final class _FakeSpeechHandle implements SpeechStreamHandle {
 
   @override
   void addPcm16(Uint8List bytes) {
-    if (!_closed) _events.add(SpeechStreamEvent.partial('hel'));
+    if (_closed) return;
+    _events
+      ..add(SpeechStreamEvent.partial('hel'))
+      ..add(SpeechStreamEvent.segmentFinal('hello segment'));
   }
 
   @override

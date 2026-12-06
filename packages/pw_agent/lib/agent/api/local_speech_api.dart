@@ -5,18 +5,24 @@ import 'dart:typed_data';
 
 import 'package:injectable/injectable.dart';
 import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/dictation/dictation_editor_service.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/speech/speech_service.dart';
 
 /// Реализация API без HTTP: ею пользуются встроенный агент и сервер демона.
 @lazySingleton
 final class LocalSpeechApi implements SpeechApi {
-  LocalSpeechApi(this._service);
+  LocalSpeechApi(this._service, this._editor);
 
   final SpeechService _service;
+  final DictationEditorService _editor;
 
   @override
-  Future<SpeechCatalog> speechCatalog() => _service.catalog();
+  Future<SpeechCatalog> speechCatalog() async {
+    final catalog = await _service.catalog();
+    return catalog.copyWith(supportsDictationEditing: true);
+  }
 
   @override
   Future<SpeechRepository> inspectSpeechRepository(String repo) =>
@@ -52,6 +58,15 @@ final class LocalSpeechApi implements SpeechApi {
     pcm16: pcm16,
     sampleRate: sampleRate,
   );
+
+  @override
+  Future<DictationEditResult> editDictation(DictationEditRequest request) =>
+      _editor.edit(
+        text: request.text,
+        transcript: request.transcript,
+        decisions: request.decisions,
+        previousText: request.previousText,
+      );
 
   @override
   Future<SpeechStreamHandle> openSpeechStream(

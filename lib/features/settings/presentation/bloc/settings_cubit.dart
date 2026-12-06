@@ -25,10 +25,12 @@ class SettingsState extends Equatable {
     this.defaultModel = '',
     this.titleModel = '',
     this.memoryModel = '',
+    this.dictationModel = '',
     this.subagentModel = '',
     this.fallbackModel = '',
     this.defaultReasoning = ReasoningPreference.auto,
     this.memoryReasoning = ReasoningPreference.auto,
+    this.dictationReasoning = ReasoningPreference.auto,
     this.subagentReasoning = ReasoningPreference.auto,
     this.fallbackReasoning = ReasoningPreference.auto,
     this.language = 'system',
@@ -62,10 +64,14 @@ class SettingsState extends Equatable {
   final String defaultModel;
   final String titleModel;
   final String memoryModel;
+
+  /// Модель редактора диктовки без рук. Пусто — служебная цепочка памяти.
+  final String dictationModel;
   final String subagentModel;
   final String fallbackModel;
   final ReasoningPreference defaultReasoning;
   final ReasoningPreference memoryReasoning;
+  final ReasoningPreference dictationReasoning;
   final ReasoningPreference subagentReasoning;
   final ReasoningPreference fallbackReasoning;
   final String language;
@@ -100,10 +106,12 @@ class SettingsState extends Equatable {
     String? defaultModel,
     String? titleModel,
     String? memoryModel,
+    String? dictationModel,
     String? subagentModel,
     String? fallbackModel,
     ReasoningPreference? defaultReasoning,
     ReasoningPreference? memoryReasoning,
+    ReasoningPreference? dictationReasoning,
     ReasoningPreference? subagentReasoning,
     ReasoningPreference? fallbackReasoning,
     String? language,
@@ -125,10 +133,12 @@ class SettingsState extends Equatable {
     defaultModel: defaultModel ?? this.defaultModel,
     titleModel: titleModel ?? this.titleModel,
     memoryModel: memoryModel ?? this.memoryModel,
+    dictationModel: dictationModel ?? this.dictationModel,
     subagentModel: subagentModel ?? this.subagentModel,
     fallbackModel: fallbackModel ?? this.fallbackModel,
     defaultReasoning: defaultReasoning ?? this.defaultReasoning,
     memoryReasoning: memoryReasoning ?? this.memoryReasoning,
+    dictationReasoning: dictationReasoning ?? this.dictationReasoning,
     subagentReasoning: subagentReasoning ?? this.subagentReasoning,
     fallbackReasoning: fallbackReasoning ?? this.fallbackReasoning,
     language: language ?? this.language,
@@ -153,10 +163,12 @@ class SettingsState extends Equatable {
     defaultModel,
     titleModel,
     memoryModel,
+    dictationModel,
     subagentModel,
     fallbackModel,
     defaultReasoning,
     memoryReasoning,
+    dictationReasoning,
     subagentReasoning,
     fallbackReasoning,
     language,
@@ -239,10 +251,12 @@ class SettingsCubit extends Cubit<SettingsState> {
         defaultModel: snapshot.defaultModel,
         titleModel: snapshot.titleModel,
         memoryModel: snapshot.memoryModel,
+        dictationModel: snapshot.dictationModel,
         subagentModel: snapshot.subagentModel,
         fallbackModel: snapshot.fallbackModel,
         defaultReasoning: snapshot.defaultReasoning,
         memoryReasoning: snapshot.memoryReasoning,
+        dictationReasoning: snapshot.dictationReasoning,
         subagentReasoning: snapshot.subagentReasoning,
         fallbackReasoning: snapshot.fallbackReasoning,
         defaultPolicy: PolicyMode.values.byName(snapshot.defaultPolicy),
@@ -263,6 +277,7 @@ class SettingsCubit extends Cubit<SettingsState> {
         snapshot.defaultModel,
         snapshot.titleModel,
         snapshot.memoryModel,
+        snapshot.dictationModel,
         snapshot.subagentModel,
         snapshot.fallbackModel,
         ...snapshot.pinnedModels,
@@ -507,6 +522,25 @@ class SettingsCubit extends Cubit<SettingsState> {
       state.copyWith(
         memoryModel: id,
         memoryReasoning: reasoning,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveDictationModel(
+    String id,
+    ReasoningPreference reasoning,
+  ) async {
+    await _agentSettings.writeSettings({
+      SettingsRepository.keyDictationModel: id,
+      SettingsRepository.keyDictationReasoning: reasoning.name,
+    });
+    await _agentSettings.rememberModels([id]);
+    emit(
+      state.copyWith(
+        dictationModel: id,
+        dictationReasoning: reasoning,
         saved: state.saved + 1,
         savedAgent: true,
       ),

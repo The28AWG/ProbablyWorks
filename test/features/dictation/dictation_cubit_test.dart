@@ -13,6 +13,7 @@ import 'package:probably_works/features/dictation/presentation/widgets/dictation
 import 'package:probably_works/features/dictation/presentation/widgets/dictation_model_dialog.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:record/record.dart';
 
@@ -81,6 +82,19 @@ const _streaming = SpeechModelInfo(
   filesComplete: true,
 );
 
+DictationEditResult _editResult(String text, {String id = 'd1'}) =>
+    DictationEditResult(
+      text: text,
+      changed: true,
+      decision: DictationDecision(
+        id: id,
+        rawText: 'raw',
+        kind: DictationEditKind.edit,
+        status: DictationEditStatus.applied,
+        createdAt: DateTime.utc(2026, 12, 6),
+      ),
+    );
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -94,7 +108,12 @@ void main() {
     monitor = MicrophoneMonitor(recorder);
     await monitor.start();
     speech = _FakeSpeechApi();
-    cubit = DictationCubit(speech, recorder, monitor);
+    cubit = DictationCubit(
+      speech,
+      recorder,
+      monitor,
+      handsFreeCommitDelay: const Duration(milliseconds: 10),
+    );
   });
 
   tearDown(() async {
@@ -119,6 +138,355 @@ void main() {
     expect(cubit.state.completedText, 'привет мир');
     expect(cubit.takeCompletedText(), 'привет мир');
     expect(cubit.takeCompletedText(), isNull);
+  });
+
+  test('smart dictation replaces the draft with the edited text', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResult = DictationEditResult(
+      text: 'Однажды в летнюю пору',
+      changed: true,
+      decision: DictationDecision(
+        id: 'd1',
+        rawText: 'эээ нет это была летняя пора',
+        kind: DictationEditKind.edit,
+        status: DictationEditStatus.applied,
+        createdAt: DateTime.utc(2026, 12, 6),
+        summary: 'Исправлено',
+      ),
+    );
+
+    await cubit.start(draft: 'Однажды в зимнюю пору');
+    final finishing = cubit.finish();
+    speech.lastStream!.finishCompleter.complete('эээ нет это была летняя пора');
+    await finishing;
+
+    expect(speech.editRequests.single.text, 'Однажды в зимнюю пору');
+    expect(
+      speech.editRequests.single.transcript,
+      'эээ нет это была летняя пора',
+    );
+    final completion = cubit.takeCompletion();
+    expect(completion?.text, 'Однажды в летнюю пору');
+    expect(completion?.replaceDraft, isTrue);
+  });
+
+  test(
+    'a short undo command restores the previous draft without a model',
+    () async {
+      await cubit.setSmartEditing(true);
+      speech.editResult = DictationEditResult(
+        text: 'Однажды в летнюю пору',
+        changed: true,
+        decision: DictationDecision(
+          id: 'd1',
+          rawText: 'нет это была летняя пора',
+          kind: DictationEditKind.edit,
+          status: DictationEditStatus.applied,
+          createdAt: DateTime.utc(2026, 12, 6),
+        ),
+      );
+
+      await cubit.start(draft: 'Однажды в зимнюю пору');
+      var finishing = cubit.finish();
+      speech.lastStream!.finishCompleter.complete('нет это была летняя пора');
+      await finishing;
+      cubit.takeCompletion();
+
+      await cubit.start(draft: 'Однажды в летнюю пору');
+      finishing = cubit.finish();
+      speech.lastStream!.finishCompleter.complete('эээ отмени');
+      await finishing;
+
+      expect(speech.editRequests, hasLength(1));
+      final completion = cubit.takeCompletion();
+      expect(completion?.text, 'Однажды в зимнюю пору');
+      expect(completion?.replaceDraft, isTrue);
+    },
+  );
+
+  test('smart dictation reports a failed edit and keeps the draft', () async {
+    await cubit.setSmartEditing(true);
+    speech.editError = const SpeechException('edit_failed', 'no provider');
+
+    await cubit.start(draft: 'Привет');
+    final finishing = cubit.finish();
+    speech.lastStream!.finishCompleter.complete('как дела');
+    await finishing;
+
+    expect(cubit.state.problem, DictationProblem.editFailed);
+    expect(cubit.state.completedText, isNull);
+  });
+
+  test(
+    'a failed edit in the middle of hands-free stops the microphone',
+    () async {
+      await cubit.setSmartEditing(true);
+      speech.editError = const SpeechException('edit_failed', 'no provider');
+
+      await cubit.start(draft: 'Привет');
+      speech.lastStream!
+        ..emitPartial('Как дела')
+        ..emitSegment('Как дела');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Ошибка не должна оставлять запись открытой: иначе микрофон продолжает
+      // работать без индикатора и кнопки отмены.
+      expect(cubit.state.phase, DictationPhase.idle);
+      expect(cubit.state.problem, DictationProblem.editFailed);
+      expect(recorder.cancelled, isTrue);
+    },
+  );
+
+  test('hands-free stops before sending a draft over the edit limit', () async {
+    await cubit.setSmartEditing(true);
+    final draft = 'x' * (DictationEditLimits.maxTextChars + 1);
+
+    await cubit.start(draft: draft);
+    speech.lastStream!
+      ..emitPartial('Новая фраза')
+      ..emitSegment('Новая фраза');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests, isEmpty);
+    expect(cubit.state.problem, DictationProblem.editTooLarge);
+    expect(cubit.state.phase, DictationPhase.idle);
+    expect(recorder.cancelled, isTrue);
+  });
+
+  test('debug log records recognition events only when enabled', () async {
+    await cubit.setDebugEnabled(true);
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!.emitPartial('Привет, мир');
+    await Future<void>.delayed(Duration.zero);
+
+    expect(cubit.state.debugEnabled, isTrue);
+    expect(
+      cubit.state.debugEvents.any((event) => event.kind == 'start'),
+      isTrue,
+    );
+    expect(
+      cubit.state.debugEvents.any((event) => event.kind == 'partial'),
+      isTrue,
+    );
+
+    cubit.clearDebugEvents();
+    expect(cubit.state.debugEvents, isEmpty);
+    await cubit.cancel();
+  });
+
+  test('hands-free keeps recording and applies each paused block', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.addAll([
+      _editResult('Привет, мир'),
+      _editResult('Привет, мир. Как дела', id: 'd2'),
+    ]);
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!
+      ..emitPartial('Привет, мир')
+      ..emitSegment('Привет, мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(cubit.state.phase, DictationPhase.recording);
+    expect(speech.editRequests.single.text, 'Привет');
+    expect(cubit.takeCompletion()?.text, 'Привет, мир');
+
+    speech.lastStream!
+      ..emitPartial('Привет, мир Как дела')
+      ..emitSegment('Как дела');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(cubit.state.recording, isTrue);
+    expect(speech.editRequests, hasLength(2));
+    expect(speech.editRequests.last.text, 'Привет, мир');
+    expect(cubit.takeCompletion()?.text, 'Привет, мир. Как дела');
+
+    final finishing = cubit.finish();
+    speech.lastStream!.finishCompleter.complete('Привет, мир Как дела');
+    await finishing;
+
+    expect(cubit.state.phase, DictationPhase.idle);
+  });
+
+  test('hands-free works with cumulative partials only', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.addAll([
+      _editResult('Привет, мир'),
+      _editResult('Привет, мир. Как дела', id: 'd2'),
+    ]);
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!.emitPartial('Привет, мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests.single.transcript, 'Привет, мир');
+    expect(cubit.takeCompletion()?.text, 'Привет, мир');
+
+    speech.lastStream!.emitPartial('Привет, мир Как дела');
+    await Future<void>.delayed(Duration.zero);
+    // В строке распознавания только новая порция, а не весь старый текст.
+    expect(cubit.state.partialText, 'Как дела');
+
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(speech.editRequests, hasLength(2));
+    expect(speech.editRequests.last.transcript, 'Как дела');
+    expect(cubit.takeCompletion()?.text, 'Привет, мир. Как дела');
+
+    final finishing = cubit.finish();
+    speech.lastStream!.finishCompleter.complete('Привет, мир Как дела');
+    await finishing;
+    expect(cubit.state.phase, DictationPhase.idle);
+  });
+
+  test('hands-free sends each endpoint as a separate block', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.addAll([
+      _editResult('Привет', id: 'd1'),
+      _editResult('Привет, мир', id: 'd2'),
+    ]);
+
+    await cubit.start(draft: '');
+    speech.lastStream!
+      ..emitSegment('Привет')
+      ..emitPartial('Привет мир')
+      ..emitSegment('мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests, hasLength(2));
+    expect(speech.editRequests.first.transcript, 'Привет');
+    expect(speech.editRequests.last.transcript, 'мир');
+    expect(speech.editRequests.last.text, 'Привет');
+    expect(cubit.takeCompletion()?.text, 'Привет, мир');
+  });
+
+  test('hands-free applies blocks strictly in order', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.addAll([
+      _editResult('Первый блок', id: 'd1'),
+      _editResult('Первый блок. Второй блок', id: 'd2'),
+    ]);
+    final gate = speech.editGate = Completer<void>();
+
+    await cubit.start(draft: '');
+    speech.lastStream!
+      ..emitPartial('Первый блок')
+      ..emitSegment('Первый блок');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    speech.lastStream!
+      ..emitPartial('Первый блок Второй блок')
+      ..emitSegment('Второй блок');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests, hasLength(1));
+    gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests, hasLength(2));
+    expect(speech.editRequests.last.text, 'Первый блок');
+    expect(cubit.takeCompletion()?.text, 'Первый блок. Второй блок');
+    await cubit.cancel();
+  });
+
+  test(
+    'interrupt discards pending model work and accepts new speech',
+    () async {
+      await cubit.setSmartEditing(true);
+      speech.editResults.add(_editResult('Первый', id: 'd1'));
+      final gate = speech.editGate = Completer<void>();
+
+      await cubit.start(draft: '');
+      speech.lastStream!.emitSegment('Первый');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      speech.lastStream!.emitSegment('Второй');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      expect(cubit.state.processingBlock, isTrue);
+      expect(cubit.state.pendingBlocks, 2);
+
+      cubit.cancelPendingEdits();
+      expect(cubit.state.processingBlock, isFalse);
+      expect(cubit.state.pendingBlocks, 0);
+
+      speech.editGate = null;
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(speech.editRequests, hasLength(1));
+      expect(cubit.state.completedText, isNull);
+
+      speech.editResults.add(_editResult('Третий', id: 'd2'));
+      speech.lastStream!.emitSegment('Третий');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(speech.editRequests, hasLength(2));
+      expect(speech.editRequests.last.transcript, 'Третий');
+      expect(cubit.takeCompletion()?.text, 'Третий');
+    },
+  );
+
+  test('manual stop flushes the last hands-free block', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.add(_editResult('Привет, мир'));
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!
+      ..emitPartial('Привет, мир')
+      ..emitSegment('Привет, мир');
+    await Future<void>.delayed(Duration.zero);
+    final finishing = cubit.finish();
+    speech.lastStream!.finishCompleter.complete('Привет, мир');
+    await finishing;
+
+    expect(speech.editRequests.single.transcript, 'Привет, мир');
+    expect(cubit.state.phase, DictationPhase.idle);
+    expect(cubit.takeCompletion()?.text, 'Привет, мир');
+  });
+
+  test('hands-free has no recording timeout', () async {
+    final otherRecorder = _FakeRecorder();
+    final otherMonitor = MicrophoneMonitor(otherRecorder);
+    await otherMonitor.start();
+    final other = DictationCubit(
+      speech,
+      otherRecorder,
+      otherMonitor,
+      maxRecording: const Duration(milliseconds: 20),
+      handsFreeCommitDelay: const Duration(milliseconds: 10),
+    );
+    addTearDown(() async {
+      await other.close();
+      await otherMonitor.dispose();
+      await otherRecorder.dispose();
+    });
+    await other.setSmartEditing(true);
+
+    await other.start();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+
+    expect(other.state.phase, DictationPhase.recording);
+    await other.cancel();
+  });
+
+  test('a short undo command works in hands-free', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.add(_editResult('Привет, мир'));
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!
+      ..emitPartial('Привет, мир')
+      ..emitSegment('Привет, мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    cubit.takeCompletion();
+
+    speech.lastStream!
+      ..emitPartial('Привет, мир отмени')
+      ..emitSegment('отмени');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests, hasLength(1));
+    expect(cubit.state.phase, DictationPhase.recording);
+    expect(cubit.takeCompletion()?.text, 'Привет');
   });
 
   test('reports a missing streaming model', () async {
@@ -445,6 +813,7 @@ class _FakeSpeechApi implements SpeechApi {
   SpeechCatalog catalog = const SpeechCatalog(
     selectedId: 'streaming',
     models: [_streaming],
+    supportsDictationEditing: true,
   );
   _FakeStream? lastStream;
   Object? openError;
@@ -454,6 +823,11 @@ class _FakeSpeechApi implements SpeechApi {
   Completer<SpeechCatalog>? catalogGate;
   var catalogReads = 0;
   var streamsOpened = 0;
+  final editRequests = <DictationEditRequest>[];
+  final editResults = <DictationEditResult>[];
+  DictationEditResult? editResult;
+  Object? editError;
+  Completer<void>? editGate;
 
   @override
   Future<SpeechCatalog> speechCatalog() async {
@@ -499,6 +873,28 @@ class _FakeSpeechApi implements SpeechApi {
   }) async => 'text';
 
   @override
+  Future<DictationEditResult> editDictation(
+    DictationEditRequest request,
+  ) async {
+    editRequests.add(request);
+    if (editError case final error?) throw error;
+    await editGate?.future;
+    if (editResults.isNotEmpty) return editResults.removeAt(0);
+    return editResult ??
+        DictationEditResult(
+          text: request.text,
+          changed: false,
+          decision: DictationDecision(
+            id: 'noop',
+            rawText: request.transcript,
+            kind: DictationEditKind.noop,
+            status: DictationEditStatus.applied,
+            createdAt: DateTime.utc(2026, 12, 6),
+          ),
+        );
+  }
+
+  @override
   Future<SpeechStreamHandle> openSpeechStream(
     String modelId, {
     int sampleRate = 16000,
@@ -521,6 +917,9 @@ class _FakeStream implements SpeechStreamHandle {
   Stream<SpeechStreamEvent> get events => _events.stream;
 
   void emitPartial(String text) => _events.add(SpeechStreamEvent.partial(text));
+
+  void emitSegment(String text) =>
+      _events.add(SpeechStreamEvent.segmentFinal(text));
 
   @override
   // ignore: no-empty-block, фейковый поток не декодирует звук

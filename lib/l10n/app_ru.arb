@@ -1969,6 +1969,14 @@
   "@settingsMemoryModelHint": {
     "description": "Подсказка под настройкой модели памяти."
   },
+  "settingsDictationModel": "Модель правки диктовки",
+  "@settingsDictationModel": {
+    "description": "Настройка: модель, которая очищает диктовку без рук и применяет голосовые правки к черновику."
+  },
+  "settingsDictationModelHint": "Используется для диктовки без рук: убирает слова-заполнители и применяет голосовые правки к черновику. Пусто — модель памяти, затем модель заголовков, затем модель по умолчанию. Модель должна поддерживать инструменты.",
+  "@settingsDictationModelHint": {
+    "description": "Подсказка под настройкой модели правки диктовки."
+  },
   "settingsSubagentModel": "Модель субагентов",
   "@settingsSubagentModel": {
     "description": "Настройка: модель по умолчанию для субагентов. Пусто — модель родительского чата."
@@ -5833,6 +5841,76 @@
   "dictationEmptySpeech": "Речь не распознана. Попробуйте ещё раз.",
   "@dictationEmptySpeech": {
     "description": "Результат, когда в записи не найдено речи."
+  },
+  "dictationSmartTitle": "Диктовка без рук",
+  "@dictationSmartTitle": {
+    "description": "Переключатель экспериментальной диктовки без рук с голосовой правкой черновика."
+  },
+  "dictationSmartHint": "Эксперимент: нажмите микрофон один раз и говорите, не останавливая запись на паузах. Каждая пауза отправляет блок служебной модели, которая дополняет или правит черновик. Завершите кнопкой «стоп».",
+  "@dictationSmartHint": {
+    "description": "Пояснение к экспериментальной диктовке без рук в настройках диктовки."
+  },
+  "dictationDebugTitle": "Отладка диктовки",
+  "@dictationDebugTitle": {
+    "description": "Заголовок отладочной ленты диктовки в памяти."
+  },
+  "dictationDebugHint": "Показывает последние события распознавания и обработки рядом с полем ввода. Текст остаётся в памяти и не пишется в журнал.",
+  "@dictationDebugHint": {
+    "description": "Пояснение к переключателю отладки диктовки в настройках."
+  },
+  "dictationDebugToggle": "Показать отладку диктовки",
+  "@dictationDebugToggle": {
+    "description": "Подсказка кнопки, открывающей ленту событий диктовки."
+  },
+  "dictationDebugCopy": "Скопировать отладку",
+  "@dictationDebugCopy": {
+    "description": "Подсказка кнопки копирования ленты событий диктовки."
+  },
+  "dictationDebugCopied": "Отладка скопирована.",
+  "@dictationDebugCopied": {
+    "description": "Подтверждение после копирования ленты событий диктовки."
+  },
+  "dictationDebugClear": "Очистить отладку",
+  "@dictationDebugClear": {
+    "description": "Подсказка кнопки очистки ленты событий диктовки."
+  },
+  "dictationDebugEmpty": "Событий пока нет.",
+  "@dictationDebugEmpty": {
+    "description": "Пустое состояние ленты событий диктовки."
+  },
+  "dictationModelProcessing": "Модель обрабатывает…",
+  "@dictationModelProcessing": {
+    "description": "Состояние, пока служебная модель применяет блок hands-free."
+  },
+  "dictationModelCurrent": "Сейчас: «{text}»",
+  "@dictationModelCurrent": {
+    "description": "Предпросмотр блока, который сейчас обрабатывает модель.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "dictationModelQueue": "ещё {count} в очереди",
+  "@dictationModelQueue": {
+    "description": "Сколько блоков ждёт модели после текущего.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "dictationModelInterrupt": "Прервать обработку модели",
+  "@dictationModelInterrupt": {
+    "description": "Подсказка кнопки, отбрасывающей незавершённую обработку модели."
+  },
+  "dictationModelInterrupted": "Обработка модели прервана. Последняя порция не добавлена.",
+  "@dictationModelInterrupted": {
+    "description": "Подтверждение после отбрасывания незавершённой обработки."
+  },
+  "dictationEditProcessing": "Применяю правку…",
+  "@dictationEditProcessing": {
+    "description": "Состояние, пока агент применяет надиктованную правку."
+  },
+  "dictationEditFailed": "Не удалось применить голосовую правку.",
+  "@dictationEditFailed": {
+    "description": "Ошибка, когда агент не смог применить надиктованную правку."
+  },
+  "dictationEditTooLarge": "Текст слишком большой для одной голосовой правки.",
+  "@dictationEditTooLarge": {
+    "description": "Ошибка, когда черновик или одна фраза достигли предела голосовой правки."
   },
   "dictationValidate": "Проверить",
   "@dictationValidate": {"description": "Кнопка проверки скачанной модели."},

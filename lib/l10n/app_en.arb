@@ -1969,6 +1969,14 @@
   "@settingsMemoryModelHint": {
     "description": "Hint under the memory model setting."
   },
+  "settingsDictationModel": "Voice edit model",
+  "@settingsDictationModel": {
+    "description": "Setting: model that cleans up hands-free dictation and applies voice edits to the draft."
+  },
+  "settingsDictationModelHint": "Used for hands-free dictation: removes filler words and applies voice edits to the draft. Empty means the memory model, then the title model, then the default model. The model must support tool calling.",
+  "@settingsDictationModelHint": {
+    "description": "Hint under the dictation edit model setting."
+  },
   "settingsSubagentModel": "Subagent model",
   "@settingsSubagentModel": {
     "description": "Setting: default model for subagents. Empty means the parent chat model."
@@ -5850,6 +5858,76 @@
   "dictationEmptySpeech": "No speech recognized. Try again.",
   "@dictationEmptySpeech": {
     "description": "Result when the recording contains no recognized speech."
+  },
+  "dictationSmartTitle": "Hands-free dictation",
+  "@dictationSmartTitle": {
+    "description": "Settings switch that enables experimental hands-free voice editing of the draft."
+  },
+  "dictationSmartHint": "Experimental: tap the microphone once and speak without stopping at pauses. Each pause sends a block to the utility model, which extends or edits the draft. Finish with the stop button.",
+  "@dictationSmartHint": {
+    "description": "Explanation of the experimental hands-free voice editing mode in dictation settings."
+  },
+  "dictationDebugTitle": "Dictation debug",
+  "@dictationDebugTitle": {
+    "description": "Title of the in-memory dictation event log."
+  },
+  "dictationDebugHint": "Shows recent recognition and processing events in the input area. The text stays in memory and is not written to the log.",
+  "@dictationDebugHint": {
+    "description": "Explanation of the dictation debug switch in settings."
+  },
+  "dictationDebugToggle": "Show dictation debug",
+  "@dictationDebugToggle": {
+    "description": "Tooltip of the bug button that opens the dictation event log."
+  },
+  "dictationDebugCopy": "Copy debug log",
+  "@dictationDebugCopy": {
+    "description": "Tooltip of the button that copies the dictation event log."
+  },
+  "dictationDebugCopied": "Debug log copied.",
+  "@dictationDebugCopied": {
+    "description": "Confirmation after copying the dictation event log."
+  },
+  "dictationDebugClear": "Clear debug log",
+  "@dictationDebugClear": {
+    "description": "Tooltip of the button that clears the dictation event log."
+  },
+  "dictationDebugEmpty": "No events yet.",
+  "@dictationDebugEmpty": {
+    "description": "Empty state of the dictation event log."
+  },
+  "dictationModelProcessing": "The model is processing…",
+  "@dictationModelProcessing": {
+    "description": "Status while the utility model applies a hands-free block."
+  },
+  "dictationModelCurrent": "Now: “{text}”",
+  "@dictationModelCurrent": {
+    "description": "Preview of the block currently being processed.",
+    "placeholders": {"text": {"type": "String"}}
+  },
+  "dictationModelQueue": "{count} more queued",
+  "@dictationModelQueue": {
+    "description": "How many blocks wait for the model after the current one.",
+    "placeholders": {"count": {"type": "int"}}
+  },
+  "dictationModelInterrupt": "Interrupt model processing",
+  "@dictationModelInterrupt": {
+    "description": "Tooltip of the button that discards pending model work."
+  },
+  "dictationModelInterrupted": "Model processing interrupted. The last portion was not added.",
+  "@dictationModelInterrupted": {
+    "description": "Confirmation after discarding pending model work."
+  },
+  "dictationEditProcessing": "Applying the voice edit…",
+  "@dictationEditProcessing": {
+    "description": "Status while the agent applies a dictated edit to the draft."
+  },
+  "dictationEditFailed": "Could not apply the voice edit.",
+  "@dictationEditFailed": {
+    "description": "Error when the agent fails to apply a dictated edit."
+  },
+  "dictationEditTooLarge": "The text is too large for a single voice edit.",
+  "@dictationEditTooLarge": {
+    "description": "Error when the draft or one phrase reaches the voice edit size limit."
   },
   "dictationValidate": "Validate",
   "@dictationValidate": {"description": "Button that checks a downloaded speech model."},

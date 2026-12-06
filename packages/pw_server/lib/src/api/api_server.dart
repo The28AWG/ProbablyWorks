@@ -40,6 +40,7 @@ import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/device_request.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
@@ -1599,6 +1600,9 @@ final class ApiServer {
     'huggingface_bad_response' => HttpStatus.badRequest,
     'validation_failed' ||
     'transcription_failed' => HttpStatus.unprocessableEntity,
+    'edit_too_large' => HttpStatus.unprocessableEntity,
+    'edit_failed' => HttpStatus.badGateway,
+    'edit_unavailable' => HttpStatus.serviceUnavailable,
     'huggingface_auth' => HttpStatus.badGateway,
     'huggingface_unavailable' ||
     'huggingface_failed' => HttpStatus.serviceUnavailable,
@@ -1695,6 +1699,9 @@ final class ApiServer {
         request.method == 'POST') {
       return _speechTranscribe(request, api);
     }
+    if (rest.length == 1 && rest.first == 'edit' && request.method == 'POST') {
+      return _speechEdit(request, api);
+    }
     if (rest.length == 1 && rest.first == 'stream' && request.method == 'GET') {
       return _speechStream(request, api);
     }
@@ -1710,6 +1717,7 @@ final class ApiServer {
     _json(request.response, HttpStatus.ok, {
       'supported': catalog.supported,
       'supportsModelManifests': catalog.supportsModelManifests,
+      'supportsDictationEditing': catalog.supportsDictationEditing,
       'selectedId': catalog.selectedId,
       'error': catalog.error,
       'models': [
@@ -1754,6 +1762,44 @@ final class ApiServer {
       sampleRate: sampleRate,
     );
     _json(request.response, HttpStatus.ok, {'text': text});
+  }
+
+  /// Применяет новую фразу к черновику поля ввода.
+  ///
+  /// Редактор живёт на агенте: модель и ключи провайдера не покидают хост.
+  /// Клиент присылает текущий черновик и историю решений, потому что сессией
+  /// владеет экран, а не сервер.
+  Future<void> _speechEdit(HttpRequest request, SpeechApi api) async {
+    final body = await _body(request);
+    final DictationEditRequest edit;
+    try {
+      edit = DictationEditRequest.fromJson(body);
+    } on FormatException catch (error, stack) {
+      Error.throwWithStackTrace(
+        AgentApiException(
+          HttpStatus.badRequest,
+          'bad_dictation_edit',
+          error.message,
+        ),
+        stack,
+      );
+    }
+    if (edit.text.length > DictationEditLimits.maxTextChars) {
+      throw const AgentApiException(
+        HttpStatus.unprocessableEntity,
+        'edit_too_large',
+        'the draft is too large for a voice edit',
+      );
+    }
+    if (edit.transcript.length > DictationEditLimits.maxTranscriptChars) {
+      throw const AgentApiException(
+        HttpStatus.unprocessableEntity,
+        'edit_too_large',
+        'the transcript is too large for a voice edit',
+      );
+    }
+    final result = await api.editDictation(edit);
+    _json(request.response, HttpStatus.ok, result.toJson());
   }
 
   /// Частота записи из запроса.
@@ -1912,6 +1958,7 @@ final class ApiServer {
                 jsonEncode({
                   'type': switch (event.type) {
                     SpeechStreamEventType.partial => 'partial',
+                    SpeechStreamEventType.segmentFinal => 'segment',
                     SpeechStreamEventType.finalText => 'final',
                     SpeechStreamEventType.error => 'error',
                   },
@@ -7362,10 +7409,12 @@ final class ApiServer {
       'defaultModel': snapshot.defaultModel,
       'titleModel': snapshot.titleModel,
       'memoryModel': snapshot.memoryModel,
+      'dictationModel': snapshot.dictationModel,
       'subagentModel': snapshot.subagentModel,
       'fallbackModel': snapshot.fallbackModel,
       'defaultReasoning': snapshot.defaultReasoning.name,
       'memoryReasoning': snapshot.memoryReasoning.name,
+      'dictationReasoning': snapshot.dictationReasoning.name,
       'subagentReasoning': snapshot.subagentReasoning.name,
       'fallbackReasoning': snapshot.fallbackReasoning.name,
       'defaultPolicy': snapshot.defaultPolicy,

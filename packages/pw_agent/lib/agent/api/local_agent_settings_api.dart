@@ -56,6 +56,8 @@ final class LocalAgentSettingsApi
       titleModel: await _settings.read(SettingsRepository.keyTitleModel) ?? '',
       memoryModel:
           await _settings.read(SettingsRepository.keyMemoryModel) ?? '',
+      dictationModel:
+          await _settings.read(SettingsRepository.keyDictationModel) ?? '',
       subagentModel:
           await _settings.read(SettingsRepository.keySubagentModel) ?? '',
       fallbackModel:
@@ -65,6 +67,9 @@ final class LocalAgentSettingsApi
       ),
       memoryReasoning: await _settings.readReasoning(
         SettingsRepository.keyMemoryReasoning,
+      ),
+      dictationReasoning: await _settings.readReasoning(
+        SettingsRepository.keyDictationReasoning,
       ),
       subagentReasoning: await _settings.readReasoning(
         SettingsRepository.keySubagentReasoning,

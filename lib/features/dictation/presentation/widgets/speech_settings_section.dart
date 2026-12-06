@@ -46,6 +46,19 @@ class SpeechSettingsSection extends StatelessWidget {
       description: l10n.dictationDescription,
       children: [
         _MicrophoneStatus(state: state, cubit: cubit),
+        if (state.catalog?.supportsDictationEditing ?? false)
+          _DictationSwitch(
+            title: l10n.dictationSmartTitle,
+            hint: l10n.dictationSmartHint,
+            value: state.smartEditing,
+            onChanged: (value) => unawaited(cubit.setSmartEditing(value)),
+          ),
+        _DictationSwitch(
+          title: l10n.dictationDebugTitle,
+          hint: l10n.dictationDebugHint,
+          value: state.debugEnabled,
+          onChanged: (value) => unawaited(cubit.setDebugEnabled(value)),
+        ),
         if (state.catalogError case final error?)
           DictationCatalogError(message: error, retry: cubit.refreshCatalog),
         if (state.modelActionError case final error?)
@@ -93,6 +106,56 @@ class SpeechSettingsSection extends StatelessWidget {
             const SizedBox(height: AppSpacing.sm),
           ],
       ],
+    );
+  }
+}
+
+/// Переключатель настройки диктовки с заголовком и пояснением.
+class _DictationSwitch extends StatelessWidget {
+  const _DictationSwitch({
+    required this.title,
+    required this.hint,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String hint;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  hint,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Switch(value: value, onChanged: onChanged),
+        ],
+      ),
     );
   }
 }

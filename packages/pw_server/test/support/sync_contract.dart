@@ -940,6 +940,12 @@ const mutatingRoutes = <MutatingRouteContract>[
     'local:audio is recognized for the caller and not stored',
     handler: '_speechTranscribe',
   ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/speech/edit',
+    'local:the edit is applied to the caller draft and not stored',
+    handler: '_speechEdit',
+  ),
 
   // Данные.
   MutatingRouteContract(
@@ -1103,7 +1109,7 @@ const mutatingBranchBudget = <String, int>{
   '_routeDevicePush': 3,
   '_routeGuestHandoff': 3,
   '_routeProjects': 6,
-  '_routeSpeech': 8,
+  '_routeSpeech': 9,
 };
 
 /// Быстрый поиск по методу и шаблону пути.

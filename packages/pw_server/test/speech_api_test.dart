@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
@@ -101,6 +102,7 @@ void main() {
     final catalog = await jsonRequest('GET', '/speech');
     expect(catalog['selectedId'], 'test');
     expect(catalog['supportsModelManifests'], isTrue);
+    expect(catalog['supportsDictationEditing'], isTrue);
     final model = (catalog['models'] as List).single as Map;
     expect(model['kind'], 'streaming');
     expect(model['installed'], true);
@@ -183,6 +185,48 @@ void main() {
     expect(speech.lastPcm, [1, 2, 3, 4]);
   });
 
+  test('applies a voice edit to the caller draft', () async {
+    final json = await jsonRequest(
+      'POST',
+      '/speech/edit',
+      body: {
+        'text': 'Однажды в зимнюю пору',
+        'transcript': 'эээ нет это была летняя пора',
+        'previousText': 'Однажды в пору',
+        'decisions': [
+          {
+            'id': 'd0',
+            'rawText': 'однажды в эээ пору',
+            'kind': 'dictate',
+            'status': 'applied',
+            'createdAt': '2026-12-06T10:00:00.000Z',
+            'summary': 'Дополнено',
+          },
+        ],
+      },
+    );
+
+    expect(json['text'], 'Однажды в зимнюю пору edited');
+    expect(json['changed'], true);
+    expect((json['decision'] as Map)['kind'], 'edit');
+    expect(speech.lastEdit?.transcript, 'эээ нет это была летняя пора');
+    expect(speech.lastEdit?.decisions.single.id, 'd0');
+    expect(speech.lastEdit?.previousText, 'Однажды в пору');
+  });
+
+  test('rejects a malformed voice edit before calling the editor', () async {
+    final request = await client.postUrl(Uri.parse('$base/speech/edit'));
+    request.headers
+      ..set('Authorization', 'Bearer $_token')
+      ..contentType = ContentType.json;
+    request.write(jsonEncode({'text': 'draft'}));
+    final response = await request.close();
+    expect(response.statusCode, HttpStatus.badRequest);
+    final json = jsonDecode(await utf8.decoder.bind(response).join()) as Map;
+    expect((json['error'] as Map)['code'], 'bad_dictation_edit');
+    expect(speech.lastEdit, isNull);
+  });
+
   test('maps a speech domain error to an HTTP response', () async {
     speech.transcribeError = const SpeechException(
       'model_missing',
@@ -243,6 +287,34 @@ void main() {
     final finalMessage = messages.current;
     expect(jsonDecode('$finalMessage')['type'], 'final');
     expect(jsonDecode('$finalMessage')['text'], 'hello');
+  });
+
+  test('forwards a completed hands-free segment', () async {
+    final sessionId = await openSession();
+    final socket = await WebSocket.connect(
+      'ws://127.0.0.1:${Uri.parse(base).port}/api/v1/speech/stream'
+      '?model=test&sampleRate=16000',
+      protocols: ['pw-speech-v1', 'bearer.$_token'],
+    );
+    addTearDown(socket.close);
+    final messages = StreamIterator<dynamic>(socket);
+    addTearDown(messages.cancel);
+
+    socket.add(
+      jsonEncode({'type': 'hello', 'protocol': 1, 'sessionId': sessionId}),
+    );
+    expect(await messages.moveNext(), isTrue);
+    expect(jsonDecode('${messages.current}')['type'], 'ready');
+
+    speech.lastHandle!.emitSegment('готовая фраза');
+    if (!await messages.moveNext()) fail('segment event is missing');
+    final segment = jsonDecode('${messages.current}') as Map;
+    expect(segment['type'], 'segment');
+    expect(segment['text'], 'готовая фраза');
+
+    socket.add(jsonEncode({'type': 'stop'}));
+    if (!await messages.moveNext()) fail('final event is missing');
+    expect(jsonDecode('${messages.current}')['type'], 'final');
   });
 
   test('rejects an unknown session before opening the model', () async {
@@ -370,12 +442,15 @@ final class _Speech implements SpeechApi {
   final removed = <String>[];
   String? selected;
   List<int>? lastPcm;
+  DictationEditRequest? lastEdit;
   Object? transcribeError;
+  _Handle? lastHandle;
   var opened = 0;
 
   @override
   Future<SpeechCatalog> speechCatalog() async => const SpeechCatalog(
     selectedId: 'test',
+    supportsDictationEditing: true,
     models: [
       SpeechModelInfo(
         manifest: _speechManifest,
@@ -429,12 +504,33 @@ final class _Speech implements SpeechApi {
   }
 
   @override
+  Future<DictationEditResult> editDictation(
+    DictationEditRequest request,
+  ) async {
+    lastEdit = request;
+    return DictationEditResult(
+      text: '${request.text} edited',
+      changed: true,
+      decision: DictationDecision(
+        id: 'd1',
+        rawText: request.transcript,
+        kind: DictationEditKind.edit,
+        status: DictationEditStatus.applied,
+        createdAt: DateTime.utc(2026, 12, 6),
+        summary: 'edited',
+      ),
+    );
+  }
+
+  @override
   Future<SpeechStreamHandle> openSpeechStream(
     String modelId, {
     int sampleRate = 16000,
   }) async {
     opened++;
-    return _Handle();
+    final handle = _Handle();
+    lastHandle = handle;
+    return handle;
   }
 }
 
@@ -443,6 +539,9 @@ final class _Handle implements SpeechStreamHandle {
 
   @override
   Stream<SpeechStreamEvent> get events => _events.stream;
+
+  void emitSegment(String text) =>
+      _events.add(SpeechStreamEvent.segmentFinal(text));
 
   @override
   void addPcm16(Uint8List bytes) {

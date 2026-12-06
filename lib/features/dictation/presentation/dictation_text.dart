@@ -29,6 +29,18 @@ void insertDictatedText(TextEditingController controller, String text) {
   );
 }
 
+/// Заменяет текст поля целиком результатом голосовой правки.
+///
+/// Каретка остаётся в конце: после правки пользователь чаще продолжает
+/// диктовать, чем возвращается в середину. Незавершённая IME-композиция
+/// сбрасывается, как и при обычной вставке.
+void replaceDictatedDraft(TextEditingController controller, String text) {
+  controller.value = TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+  );
+}
+
 bool _needsSpaceBefore(String before) {
   if (before.isEmpty) return false;
   return !RegExp(r'[\s([{«"“—–-]$').hasMatch(before);

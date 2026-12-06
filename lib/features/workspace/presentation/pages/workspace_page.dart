@@ -84,6 +84,9 @@ class _WorkspacePageState extends State<WorkspacePage> {
       service.speechApiFor(profile),
       getIt<MicrophoneRecorder>(),
       getIt<MicrophoneMonitor>(),
+      settings: getIt.isRegistered<ClientSettings>()
+          ? getIt<ClientSettings>()
+          : null,
     )..load();
   }
 

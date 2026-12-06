@@ -250,6 +250,7 @@ POST   /api/v1/speech/models/{id}/cancel
 DELETE /api/v1/speech/models/{id}
 PUT    /api/v1/speech/model                   {"id": "vosk-ru-streaming"}
 POST   /api/v1/speech/transcribe?model=...&sampleRate=16000  тело — PCM16LE mono
+POST   /api/v1/speech/edit                    {"text": "...", "transcript": "...", "decisions": [], "previousText": "..."}
 GET    /api/v1/speech/stream?model=...&sampleRate=16000      WebSocket: hello/ready, затем PCM16 и JSON-события
 
 GET    /api/v1/data/usage

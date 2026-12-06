@@ -76,6 +76,12 @@ final class WorkerSpeechStream implements SpeechStreamHandle {
     }
   }
 
+  void _segment(String text) {
+    if (!_closed && !_events.isClosed) {
+      _events.add(SpeechStreamEvent.segmentFinal(text));
+    }
+  }
+
   void _error(String message) {
     if (!_closed && !_events.isClosed) {
       _events.add(SpeechStreamEvent.error(message));
@@ -133,6 +139,8 @@ final class SpeechWorker implements SpeechRuntime {
         switch (message['type']) {
           case 'partial':
             stream._partial(message['text'] as String? ?? '');
+          case 'segment':
+            stream._segment(message['text'] as String? ?? '');
           case 'error':
             stream._error(
               message['message'] as String? ?? 'recognition failed',
@@ -389,12 +397,19 @@ void _entry(List<Object?> args) {
         case 'stream.audio':
           final session = sessions[message['streamId'] as int];
           if (session == null) return;
-          final text = session.accept(_pcm(message['pcm']));
-          if (text != null) {
+          final result = session.accept(_pcm(message['pcm']));
+          if (result.text != null) {
             main.send(<Object?, Object?>{
               'type': 'partial',
               'streamId': message['streamId'],
-              'text': text,
+              'text': result.text,
+            });
+          }
+          if (result.segment != null) {
+            main.send(<Object?, Object?>{
+              'type': 'segment',
+              'streamId': message['streamId'],
+              'text': result.segment,
             });
           }
         case 'stream.finish':
@@ -765,7 +780,12 @@ final class _OnlineSession {
   String _committed = '';
   String _last = '';
 
-  String? accept(Uint8List pcm16) {
+  /// Принимает кусок звука и возвращает изменения гипотезы.
+  ///
+  /// `text` — накопленный текст потока, `segment` — только что завершённый
+  /// endpoint-ом сегмент. Клиент показывает `text` и отправляет `segment` в
+  /// редактор, поэтому накопленный и сегментный тексты разделены.
+  ({String? text, String? segment}) accept(Uint8List pcm16) {
     stream.acceptWaveform(
       samples: _floatSamples(pcm16),
       sampleRate: sampleRate,
@@ -775,13 +795,15 @@ final class _OnlineSession {
     }
     final current = recognizer.getResult(stream).text.trim();
     final text = _join([_committed, current]);
+    String? segment;
     if (recognizer.isEndpoint(stream)) {
+      if (current.isNotEmpty) segment = current;
       _committed = text;
       recognizer.reset(stream);
     }
-    if (text == _last) return null;
+    if (text == _last) return (text: null, segment: segment);
     _last = text;
-    return text;
+    return (text: text, segment: segment);
   }
 
   String finish() {

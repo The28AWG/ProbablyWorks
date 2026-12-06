@@ -21,6 +21,7 @@ import 'package:pw_agent/agent/api/projects_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/api/speech_api.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/speech.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
@@ -372,10 +373,12 @@ final class _MigrationSettingsApi implements AgentSettingsApi {
     defaultModel: 'm',
     titleModel: '',
     memoryModel: '',
+    dictationModel: '',
     subagentModel: '',
     fallbackModel: '',
     defaultReasoning: ReasoningPreference.auto,
     memoryReasoning: ReasoningPreference.auto,
+    dictationReasoning: ReasoningPreference.auto,
     subagentReasoning: ReasoningPreference.auto,
     fallbackReasoning: ReasoningPreference.auto,
     defaultPolicy: 'ask',
@@ -478,6 +481,21 @@ final class _FakeSpeechApi implements SpeechApi {
     required Uint8List pcm16,
     int sampleRate = 16000,
   }) async => '';
+
+  @override
+  Future<DictationEditResult> editDictation(
+    DictationEditRequest request,
+  ) async => DictationEditResult(
+    text: request.text,
+    changed: false,
+    decision: DictationDecision(
+      id: 'noop',
+      rawText: request.transcript,
+      kind: DictationEditKind.noop,
+      status: DictationEditStatus.applied,
+      createdAt: DateTime.utc(2026, 12, 6),
+    ),
+  );
 
   @override
   Future<SpeechStreamHandle> openSpeechStream(

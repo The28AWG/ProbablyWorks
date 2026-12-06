@@ -2432,6 +2432,8 @@ void main() {
       final json = jsonDecode(body) as Map<String, dynamic>;
       expect(json['defaultModel'], 'openai/gpt-4o');
       expect(json['defaultReasoning'], 'high');
+      expect(json['dictationModel'], 'openai/gpt-4o-mini');
+      expect(json['dictationReasoning'], 'high');
       expect(json['pinnedModels'], ['openai/gpt-4o']);
       expect(json['steps'], containsPair('thoughts', 'all'));
       expect((json['catalog'] as Map)['models'], hasLength(1));
@@ -10105,10 +10107,12 @@ final class _FakeSettings implements AgentSettingsApi {
     defaultModel: 'openai/gpt-4o',
     titleModel: '',
     memoryModel: '',
+    dictationModel: 'openai/gpt-4o-mini',
     subagentModel: '',
     fallbackModel: '',
     defaultReasoning: ReasoningPreference.high,
     memoryReasoning: ReasoningPreference.auto,
+    dictationReasoning: ReasoningPreference.high,
     subagentReasoning: ReasoningPreference.auto,
     fallbackReasoning: ReasoningPreference.auto,
     defaultPolicy: 'ask',

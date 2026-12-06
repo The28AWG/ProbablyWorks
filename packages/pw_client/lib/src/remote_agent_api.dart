@@ -39,6 +39,7 @@ import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -5121,6 +5122,7 @@ class RemoteAgentApi
       supportsModelManifests: supportsManifests is bool
           ? supportsManifests
           : models.any((model) => model.hasManifest),
+      supportsDictationEditing: map['supportsDictationEditing'] == true,
       selectedId: map['selectedId'] is String
           ? map['selectedId'] as String
           : null,
@@ -5197,6 +5199,14 @@ class RemoteAgentApi
     }
     final decoded = jsonDecode(response.body);
     return decoded is Map ? '${decoded['text'] ?? ''}' : '';
+  }
+
+  @override
+  Future<DictationEditResult> editDictation(
+    DictationEditRequest request,
+  ) async {
+    final json = await _send('POST', '/speech/edit', body: request.toJson());
+    return DictationEditResult.fromJson(_asMap(json));
   }
 
   @override
@@ -5394,6 +5404,7 @@ AgentSettingsSnapshot _snapshotFrom(Map<String, dynamic> json) {
     defaultModel: '${json['defaultModel'] ?? ''}',
     titleModel: '${json['titleModel'] ?? ''}',
     memoryModel: '${json['memoryModel'] ?? ''}',
+    dictationModel: '${json['dictationModel'] ?? ''}',
     subagentModel: '${json['subagentModel'] ?? ''}',
     fallbackModel: '${json['fallbackModel'] ?? ''}',
     defaultReasoning: ReasoningPreference.parse(
@@ -5401,6 +5412,9 @@ AgentSettingsSnapshot _snapshotFrom(Map<String, dynamic> json) {
     ),
     memoryReasoning: ReasoningPreference.parse(
       json['memoryReasoning'] as String?,
+    ),
+    dictationReasoning: ReasoningPreference.parse(
+      json['dictationReasoning'] as String?,
     ),
     subagentReasoning: ReasoningPreference.parse(
       json['subagentReasoning'] as String?,
@@ -6756,6 +6770,12 @@ final class _RemoteSpeechStream implements SpeechStreamHandle {
       case 'partial':
         if (!_events.isClosed) {
           _events.add(SpeechStreamEvent.partial('${decoded['text'] ?? ''}'));
+        }
+      case 'segment':
+        if (!_events.isClosed) {
+          _events.add(
+            SpeechStreamEvent.segmentFinal('${decoded['text'] ?? ''}'),
+          );
         }
       case 'final':
         final text = '${decoded['text'] ?? ''}';

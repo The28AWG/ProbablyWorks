@@ -400,6 +400,7 @@ class SpeechCatalog extends Equatable {
   const SpeechCatalog({
     this.supported = true,
     this.supportsModelManifests = true,
+    this.supportsDictationEditing = false,
     this.selectedId,
     this.models = const [],
     this.error,
@@ -410,6 +411,12 @@ class SpeechCatalog extends Equatable {
   /// Знает ли хост API добавления, редактирования и проверки моделей.
   /// Не зависит от наличия установленных моделей или пресетов в каталоге.
   final bool supportsModelManifests;
+
+  /// Умеет ли хост применять новую фразу к черновику через `/speech/edit`.
+  ///
+  /// Старый демон этого маршрута не знает. Флаг скрывает экспериментальную
+  /// правку голосом, а не заставляет каждую диктовку падать на 404.
+  final bool supportsDictationEditing;
 
   final String? selectedId;
   final List<SpeechModelInfo> models;
@@ -441,6 +448,7 @@ class SpeechCatalog extends Equatable {
   SpeechCatalog copyWith({
     bool? supported,
     bool? supportsModelManifests,
+    bool? supportsDictationEditing,
     String? selectedId,
     List<SpeechModelInfo>? models,
     String? error,
@@ -449,6 +457,8 @@ class SpeechCatalog extends Equatable {
     supported: supported ?? this.supported,
     supportsModelManifests:
         supportsModelManifests ?? this.supportsModelManifests,
+    supportsDictationEditing:
+        supportsDictationEditing ?? this.supportsDictationEditing,
     selectedId: selectedId ?? this.selectedId,
     models: models ?? this.models,
     error: clearError ? null : (error ?? this.error),
@@ -466,6 +476,7 @@ class SpeechCatalog extends Equatable {
   List<Object?> get props => [
     supported,
     supportsModelManifests,
+    supportsDictationEditing,
     selectedId,
     models,
     error,
@@ -545,12 +556,30 @@ class SpeechRepository extends Equatable {
 }
 
 /// Событие потокового распознавания.
-enum SpeechStreamEventType { partial, finalText, error }
+enum SpeechStreamEventType {
+  /// Промежуточная гипотеза: текст может ещё измениться.
+  partial,
+
+  /// Распознаватель нашёл конец фразы. Текст события — только что
+  /// завершённый сегмент, а не весь поток. Нужен для hands-free: клиент
+  /// отправляет сегменты в редактор по мере пауз.
+  segmentFinal,
+
+  /// Итоговый текст потока. Возвращается также из `finish`.
+  finalText,
+
+  /// Ошибка распознавания.
+  error,
+}
 
 /// Событие, которое сервер присылает клиенту во время диктовки.
 class SpeechStreamEvent extends Equatable {
   const SpeechStreamEvent.partial(this.text)
     : type = SpeechStreamEventType.partial,
+      error = null;
+
+  const SpeechStreamEvent.segmentFinal(this.text)
+    : type = SpeechStreamEventType.segmentFinal,
       error = null;
 
   const SpeechStreamEvent.finalText(this.text)

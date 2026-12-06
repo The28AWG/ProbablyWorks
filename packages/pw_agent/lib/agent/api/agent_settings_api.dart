@@ -13,10 +13,12 @@ final class AgentSettingsSnapshot {
     required this.defaultModel,
     required this.titleModel,
     required this.memoryModel,
+    required this.dictationModel,
     required this.subagentModel,
     required this.fallbackModel,
     required this.defaultReasoning,
     required this.memoryReasoning,
+    required this.dictationReasoning,
     required this.subagentReasoning,
     required this.fallbackReasoning,
     required this.defaultPolicy,
@@ -31,10 +33,14 @@ final class AgentSettingsSnapshot {
   final String defaultModel;
   final String titleModel;
   final String memoryModel;
+
+  /// Модель редактора диктовки без рук. Пусто — служебная цепочка памяти.
+  final String dictationModel;
   final String subagentModel;
   final String fallbackModel;
   final ReasoningPreference defaultReasoning;
   final ReasoningPreference memoryReasoning;
+  final ReasoningPreference dictationReasoning;
   final ReasoningPreference subagentReasoning;
   final ReasoningPreference fallbackReasoning;
   final String defaultPolicy;

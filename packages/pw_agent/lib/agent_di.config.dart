@@ -40,6 +40,7 @@ import 'agent/cleanup/chat_deletion_service.dart' as _i1027;
 import 'agent/context/context_builder.dart' as _i654;
 import 'agent/context/context_compactor.dart' as _i894;
 import 'agent/devices/device_request_service.dart' as _i819;
+import 'agent/dictation/dictation_editor_service.dart' as _i598;
 import 'agent/exec/active_exec_registry.dart' as _i1048;
 import 'agent/exec/command_executor.dart' as _i993;
 import 'agent/exec/exec_log_store.dart' as _i473;
@@ -207,9 +208,6 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i384.SettingsRepository>(),
         gh<_i249.SecretStore>(),
       ),
-    );
-    gh.lazySingleton<_i304.LocalSpeechApi>(
-      () => _i304.LocalSpeechApi(gh<_i132.SpeechService>()),
     );
     gh.lazySingleton<_i262.StartupRecovery>(
       () => _i262.StartupRecovery(
@@ -430,6 +428,12 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i423.WorkspaceCopier>(),
       ),
     );
+    gh.lazySingleton<_i598.DictationEditorService>(
+      () => _i598.DictationEditorService(
+        gh<_i384.SettingsRepository>(),
+        gh<_i179.LlmProvider>(),
+      ),
+    );
     gh.lazySingleton<_i780.ToolExecutor>(
       () => _i780.ToolExecutor(
         gh<_i906.ChatRepository>(),
@@ -461,6 +465,12 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i780.ToolExecutor>(),
         gh<_i249.SecretStore>(),
         gh<_i206.DomainChangeBus>(),
+      ),
+    );
+    gh.lazySingleton<_i304.LocalSpeechApi>(
+      () => _i304.LocalSpeechApi(
+        gh<_i132.SpeechService>(),
+        gh<_i598.DictationEditorService>(),
       ),
     );
     gh.lazySingleton<_i151.McpApi>(

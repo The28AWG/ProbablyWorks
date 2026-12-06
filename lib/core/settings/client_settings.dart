@@ -48,6 +48,15 @@ abstract final class ClientSettingsKeys {
   /// Одноразовый перенос секретов GUI в keyring локального демона.
   static const daemonSecretsMigrated = 'daemonSecretsMigrated';
 
+  /// Экспериментальная диктовка без рук с правкой черновика.
+  ///
+  /// Включается на конкретном экране: в этом режиме каждая пауза отправляет
+  /// блок в редактор агента, а запись завершает пользователь кнопкой «стоп».
+  static const dictationSmart = 'dictationSmart';
+
+  /// Показывать отладочную ленту распознавания и обработки диктовки.
+  static const dictationDebug = 'dictationDebug';
+
   /// Отложенные сообщения и действия, которые ждут связи.
   ///
   /// Очередь принадлежит устройству и переживает перезапуск. В
@@ -73,6 +82,8 @@ abstract final class ClientSettingsKeys {
     modelSort,
     attentionDigestEnabled,
     showRecentChats,
+    dictationSmart,
+    dictationDebug,
   ];
 }
 

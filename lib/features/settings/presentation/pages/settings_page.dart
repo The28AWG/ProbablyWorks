@@ -565,6 +565,26 @@ class _SettingsViewState extends State<_SettingsView> {
         ],
       ),
       AppSection(
+        title: l10n.settingsDictationModel,
+        description: l10n.settingsDictationModelHint,
+        children: [
+          ModelSettingField(
+            modelId: state.dictationModel,
+            reasoning: state.dictationReasoning,
+            catalog: catalog,
+            source: source,
+            runtime: cubit.modelRuntime,
+            pinned: state.pinnedModels,
+            onSelected: (selection) => cubit.saveDictationModel(
+              selection.model.id,
+              selection.reasoning,
+            ),
+            onReasoningSelected: (reasoning) =>
+                cubit.saveDictationModel(state.dictationModel, reasoning),
+          ),
+        ],
+      ),
+      AppSection(
         title: l10n.settingsSubagentModel,
         description: l10n.settingsSubagentModelHint,
         children: [

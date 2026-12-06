@@ -10,8 +10,8 @@
   неизвестны, поэтому показывается общий набор уровней;
 - `LlmRequest.reasoning` вместо `skipReasoning`;
 - хранение уровня в чате и возможностей в сохранённых моделях (схема v19);
-- настройки `defaultReasoning`, `memoryReasoning`, `subagentReasoning`,
-  `fallbackReasoning`;
+- настройки `defaultReasoning`, `memoryReasoning`, `dictationReasoning`,
+  `subagentReasoning`, `fallbackReasoning`;
 - второе окно выбора уровня после выбора модели;
 - подменю «Размышления» в меню «+» композера для смены уровня без смены
   модели;
@@ -88,7 +88,8 @@ llama.cpp (`llama_cpp_llm_provider.dart`):
 - Таблица `chats` (`tables.dart`) не имеет колонки reasoning.
 - `SavedModels` хранит id, имя, окно, tool calling и входные модальности.
 - Настройки — kv-ключи в `SettingsRepository`: `defaultModel`, `titleModel`,
-  `memoryModel`, `subagentModel`, `fallbackModel`, `pinnedModels`.
+  `memoryModel`, `dictationModel`, `subagentModel`, `fallbackModel`,
+  `pinnedModels`.
 - `AgentSettingsSnapshot` и API `/settings` перечисляют эти поля явно.
 - Схема БД — `AppDatabase.currentSchemaVersion = 18`.
 
