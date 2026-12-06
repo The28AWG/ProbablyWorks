@@ -99,6 +99,7 @@ GET    /companion                    лёгкая страница для тел
 POST   /api/v1/companion/claim       проверить секрет из QR
 POST   /api/v1/companion/upload      добавить файл в черновик
 POST   /api/v1/companion/text        добавить текст или диктовку в черновик
+POST   /api/v1/companion/deposit     положить контекст цитатой в выбранный чат
 POST   /api/v1/companion/complete    закрыть окно со страницы телефона
 GET    /handoff                      лёгкая страница гостевого экрана (без токена)
 POST   /api/v1/handoff/claim         проверить секрет и получить код
@@ -711,7 +712,8 @@ device_store_unavailable`; это не отзыв ключа, и клиент с
 - Загрузка с телефона. `POST /client/companion/grants` с `{"chatId": "…"}`
   открывает короткое окно и возвращает `{grantId, secret, code, expiresAt,
   expiresInMs, path, baseUrl, maxBytes, maxAttachments, allowText,
-  allowAttachments}`. `secret` и `code` показываются один раз; в памяти
+  allowAttachments, mode, chats}`. `secret` и `code` показываются один раз; в
+  памяти
   сервера лежит только `SHA-256` секрета. `expiresInMs` — остаток срока по
   часам сервера: телефон и другой компьютер не должны зависеть от
   расхождения своих часов. Ссылка для QR — `…/companion#s=<secret>&c=<code>`:
@@ -725,10 +727,20 @@ device_store_unavailable`; это не отзыв ключа, и клиент с
   попадает в черновик как `AttachmentRef.id`; при отправке сообщения сервер
   подставляет байты, поэтому SSE не несёт содержимое. Повтор с тем же
   `clientUploadId` не создаёт второй объект. Окно живёт 10 минут, ограничено
-  одним чатом, размером вложения из `attachmentMaxBytes` и числом вложений
-  из лимита сообщения; `DELETE /client/companion/grants/{id}` закрывает его
-  досрочно. События `companionUploadReceived` и `companionGrantClosed` видит
-  только окно, открывшее QR.
+  размером вложения из `attachmentMaxBytes` и числом вложений из лимита
+  сообщения; `DELETE /client/companion/grants/{id}` закрывает его досрочно.
+  События `companionUploadReceived` и `companionGrantClosed` видит только окно,
+  открывшее QR.
+  В режиме `deposit` запрос добавляет `"deposit": true` и `chatIds` — список
+  основных чатов, которые телефону разрешено видеть и дополнять (не больше 20;
+  скрытые субагенты и боковые ветки не открываются, основной чат всегда
+  первый). `POST /companion/deposit` принимает `{chatId, kind,
+  text, clientUploadId}`, где `kind` — `text`, `url` или `selection`; сервер
+  проверяет, что `chatId` входит в окно, и кладёт текст в черновик цитатой.
+  Контекст не уходит в модель до отправки с рабочего экрана, а ответ
+  идемпотентен по паре «чат + clientUploadId». `upload` принимает тот же
+  необязательный `chatId`, поэтому фото и файлы попадают в выбранный чат.
+  Удаление чата убирает его из окна; удаление последней цели закрывает окно.
   Страница доступна на `GET /companion`. Демон слушает loopback по умолчанию,
   поэтому для телефона нужен SSH-туннель, VPN, обратный прокси или
   `--bind`; публичный адрес ссылки задаётся `--companion-url` или

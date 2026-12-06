@@ -1308,14 +1308,28 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     return hub is CompanionUploadApi ? hub.closedGrants : null;
   }
 
+  /// Материал, принятый окном загрузки в один из разрешённых чатов.
+  ///
+  /// `null` — бэкенд не умеет загрузку с телефона. Диалог показывает по
+  /// событию, куда попал контекст, даже если этот чат не открыт.
+  Stream<CompanionUploadReceived>? get companionUploads {
+    final Object hub = _hub;
+    return hub is CompanionUploadApi ? hub.receivedUploads : null;
+  }
+
   /// Открывает окно «Добавить с телефона» для текущего черновика.
   ///
+  /// [chatIds] ограничивает чаты, в которые телефону разрешено положить
+  /// контекст. [deposit] включает режим цитаты с выбором целевого чата.
   /// Возвращает `null`, если бэкенд не умеет загрузку или чат ещё не открыт.
-  Future<CompanionUploadGrant?> createCompanionGrant() async {
+  Future<CompanionUploadGrant?> createCompanionGrant({
+    List<String>? chatIds,
+    bool deposit = false,
+  }) async {
     final chatId = state.chatId;
     final Object hub = _hub;
     if (chatId == null || hub is! CompanionUploadApi) return null;
-    return hub.createCompanionGrant(chatId);
+    return hub.createCompanionGrant(chatId, chatIds: chatIds, deposit: deposit);
   }
 
   /// Закрывает окно загрузки, когда диалог с QR закрыли.

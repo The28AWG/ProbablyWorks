@@ -140,11 +140,9 @@ const sseEvents = <SseEventContract>[
   SseEventContract(
     'companionUploadReceived',
     source: '_CompanionEvent',
-    clientHandled: false,
     note:
-        'Адресное событие окна загрузки. Flutter-клиент пока не подписан на '
-        'него: черновик обновляется по draftChanged. Событие оставлено для '
-        'прогресса загрузки и не должно считаться доставленным экрану.',
+        'Адресное событие окна загрузки: диалог подтверждает, в какой чат '
+        'попал материал, даже если этот чат не открыт.',
   ),
   SseEventContract('companionGrantClosed', source: '_CompanionEvent'),
   SseEventContract('guestHandoffApproved', source: '_GuestHandoffEvent'),
@@ -428,6 +426,13 @@ const mutatingRoutes = <MutatingRouteContract>[
     'event:draftChanged',
     handler: '_companionText',
     note: 'Окну загрузки дополнительно уходит companionUploadReceived.',
+  ),
+  MutatingRouteContract(
+    'POST',
+    '/api/v1/companion/deposit',
+    'event:draftChanged',
+    handler: '_companionDeposit',
+    note: 'Контекст с телефона кладётся в выбранный чат цитатой.',
   ),
   MutatingRouteContract(
     'POST',
@@ -1105,7 +1110,7 @@ const mutatingBranchBudget = <String, int>{
   '_routeAttention': 5,
   '_routeChats': 26,
   '_routeClient': 32,
-  '_routeCompanion': 4,
+  '_routeCompanion': 5,
   '_routeDevicePush': 3,
   '_routeGuestHandoff': 3,
   '_routeProjects': 6,

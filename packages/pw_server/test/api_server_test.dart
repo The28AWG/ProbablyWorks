@@ -3257,6 +3257,104 @@ void main() {
       expect(sent.content, 'hello from phone');
     });
 
+    test('deposit link chooses a target chat and appends a quote', () async {
+      final (status, body) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/client/companion/grants',
+        token: _token,
+        session: sessionId,
+        body: {
+          'chatId': 'c1',
+          'deposit': true,
+          'chatIds': ['c1', 'c2'],
+        },
+      );
+      expect(status, HttpStatus.ok);
+      final grant = jsonDecode(body) as Map;
+      final secret = grant['secret'] as String;
+      expect(grant['mode'], 'deposit');
+      expect(grant['chatId'], 'c1');
+      final chats = grant['chats'] as List;
+      expect(chats, hasLength(2));
+      expect((chats.first as Map)['id'], 'c1');
+      expect((chats[1] as Map)['id'], 'c2');
+
+      final (claimStatus, claimBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/claim',
+        body: {'secret': secret},
+      );
+      expect(claimStatus, HttpStatus.ok);
+      final claimed = jsonDecode(claimBody) as Map;
+      expect(claimed['mode'], 'deposit');
+      expect(claimed['chats'], hasLength(2));
+
+      final (depositStatus, depositBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/deposit',
+        headers: {'x-companion-grant': secret},
+        body: {
+          'chatId': 'c2',
+          'kind': 'url',
+          'text': 'https://example.com',
+          'clientUploadId': 'deposit-1',
+        },
+      );
+      expect(depositStatus, HttpStatus.ok);
+      final deposited = jsonDecode(depositBody) as Map;
+      expect(deposited['chatId'], 'c2');
+      expect(deposited['kind'], 'url');
+      // Контекст остаётся цитатой в черновике выбранного чата, а не уходит
+      // в модель и не попадает в соседний чат.
+      expect(store.draftFor('c2').text, '> https://example.com');
+      expect(store.draftFor('c1').isEmpty, isTrue);
+
+      // Повтор после потерянного ответа не создаёт вторую цитату.
+      final (repeatStatus, repeatBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/deposit',
+        headers: {'x-companion-grant': secret},
+        body: {
+          'chatId': 'c2',
+          'kind': 'url',
+          'text': 'https://example.com',
+          'clientUploadId': 'deposit-1',
+        },
+      );
+      expect(repeatStatus, HttpStatus.ok);
+      final repeated = jsonDecode(repeatBody) as Map;
+      expect(repeated['duplicate'], isTrue);
+      expect(repeated['chatId'], 'c2');
+
+      // Чат вне списка окна — отказ, даже если он принадлежит тому же агенту.
+      final (denied, deniedBody) = await _request(
+        client,
+        companionBase,
+        'POST',
+        '/api/v1/companion/deposit',
+        headers: {'x-companion-grant': secret},
+        body: {
+          'chatId': 'c3',
+          'kind': 'text',
+          'text': 'wrong chat',
+          'clientUploadId': 'deposit-2',
+        },
+      );
+      expect(denied, HttpStatus.forbidden);
+      expect(
+        (jsonDecode(deniedBody) as Map)['error']['code'],
+        'companion_chat_not_allowed',
+      );
+    });
+
     test('unknown secret and revoked link are rejected', () async {
       final (status, body) = await _request(
         client,
@@ -9812,8 +9910,22 @@ final class _FakeQueueSession implements ChatSessionApi {
 
 final class _FakeDraftStore implements ChatStore {
   var revision = 0;
-  ChatDraft? draft;
+  final drafts = <String, ChatDraft>{};
   Map<String, ChatDraft> edits = {};
+
+  /// Черновик основного чата. Остальные цели deposit проверяются через
+  /// [draftFor]: один и тот же store обслуживает несколько чатов.
+  ChatDraft? get draft => drafts['c1'];
+
+  set draft(ChatDraft? value) {
+    if (value == null) {
+      drafts.remove('c1');
+    } else {
+      drafts['c1'] = value;
+    }
+  }
+
+  ChatDraft draftFor(String chatId) => drafts[chatId] ?? ChatDraft.empty;
 
   @override
   Future<Chat?> chat(String id) async => Chat(
@@ -9822,7 +9934,7 @@ final class _FakeDraftStore implements ChatStore {
     title: 'Chat',
     createdAt: DateTime.utc(2026, 11, 11),
     updatedAt: DateTime.utc(2026, 11, 11),
-    draft: draft ?? ChatDraft.empty,
+    draft: draftFor(id),
     messageEdits: edits,
     draftRevision: revision,
   );
@@ -9871,7 +9983,7 @@ final class _FakeDraftStore implements ChatStore {
       throw const AgentApiException(409, 'draft_conflict', 'draft changed');
     }
     revision++;
-    draft = value;
+    drafts[chatId] = value;
     return revision;
   }
 

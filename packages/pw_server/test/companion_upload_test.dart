@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/web/companion_page.dart';
 import 'package:test/test.dart';
@@ -100,6 +101,41 @@ void main() {
       expect(closed.single.id, first.window.id);
     });
 
+    test('deposit window keeps allowed chats and drops deleted ones', () async {
+      final registry = CompanionUploadRegistry(
+        sweepInterval: const Duration(hours: 1),
+      );
+      addTearDown(registry.dispose);
+      final started = registry.start(
+        chatId: 'c1',
+        chatTitle: 'Chat',
+        sessionId: 's1',
+        maxBytes: 1024,
+        maxAttachments: 3,
+        allowText: true,
+        allowAttachments: true,
+        mode: CompanionUploadMode.deposit,
+        targets: const [
+          CompanionUploadChat(id: 'c1', title: 'Chat'),
+          CompanionUploadChat(id: 'c2', title: 'Second'),
+        ],
+      );
+      final window = started.window;
+
+      expect(window.mode, CompanionUploadMode.deposit);
+      expect(window.allowsChat('c1'), isTrue);
+      expect(window.allowsChat('c2'), isTrue);
+      expect(window.allowsChat('c3'), isFalse);
+      expect(window.defaultTarget?.id, 'c1');
+
+      // Удаление одной цели оставляет окно живым, удаление последней — закрывает.
+      expect(registry.cleanupChat('c2'), isEmpty);
+      expect(registry.byId(window.id)?.allowsChat('c2'), isFalse);
+      final closed = registry.cleanupChat('c1');
+      expect(closed.single.id, window.id);
+      expect(registry.byId(window.id), isNull);
+    });
+
     test('deduplicates repeated upload identifiers', () async {
       final registry = CompanionUploadRegistry(
         sweepInterval: const Duration(hours: 1),
@@ -168,6 +204,11 @@ void main() {
     // Заголовок блока вложений — отдельная строка, а не подпись кнопки выбора.
     expect(english, contains('"attachments":"Attachments"'));
     expect(russian, contains('"attachments":"Вложения"'));
+    // Режим deposit выбирает чат, принимает ссылку и показывает предпросмотр.
+    expect(english, contains('"chooseChat":"Chat for the context"'));
+    expect(russian, contains('"chooseChat":"Чат для контекста"'));
+    expect(english, contains('currentTargetId'));
+    expect(english, contains("'/deposit'"));
     expect(russian, isNot(contains('__COMPANION_STRINGS__')));
     expect(english, isNot(contains('__COMPANION_STRINGS__')));
     // Секрет не должен попадать в отдаваемый шаблон: он приходит из fragment

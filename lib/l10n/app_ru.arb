@@ -692,6 +692,52 @@
   "@companionHint": {
     "description": "Инструкция в диалоге загрузки с телефона."
   },
+  "companionDepositTitle": "Контекст с телефона",
+  "@companionDepositTitle": {
+    "description": "Заголовок диалога, который кладёт контекст с телефона в выбранный чат."
+  },
+  "companionDepositHint": "Контекст появится в черновике цитатой. Проверьте его и отправьте с этого компьютера.",
+  "@companionDepositHint": {
+    "description": "Поясняет, что контекст с телефона остаётся черновиком до отправки."
+  },
+  "companionChooseChats": "Чаты для телефона",
+  "@companionChooseChats": {
+    "description": "Подпись над списком чатов, в которые телефону разрешено писать."
+  },
+  "companionChooseChatsHint": "Открытый чат входит всегда. Телефон сможет добавить контекст только в выбранные чаты.",
+  "@companionChooseChatsHint": {
+    "description": "Поясняет, что открытый чат обязателен, и остальную область действия ссылки."
+  },
+  "companionDepositUnavailable": "Этот демон пока не умеет выбирать чат на телефоне: контекст попадёт в открытый чат.",
+  "@companionDepositUnavailable": {
+    "description": "Предупреждает, что старый демон проигнорировал выбранные чаты и оставил только открытый."
+  },
+  "companionTargets": "Телефон может добавить в: {chats}",
+  "@companionTargets": {
+    "description": "Показывает, в какие чаты разрешено писать телефону.",
+    "placeholders": {
+      "chats": {
+        "type": "String"
+      }
+    }
+  },
+  "companionReceived": "Добавлено в {chat}",
+  "@companionReceived": {
+    "description": "Подтверждает, в какой чат попал контекст с телефона.",
+    "placeholders": {
+      "chat": {
+        "type": "String"
+      }
+    }
+  },
+  "companionShowQr": "Показать QR",
+  "@companionShowQr": {
+    "description": "Создаёт ссылку для телефона на выбранные чаты."
+  },
+  "companionChangeChats": "Изменить чаты",
+  "@companionChangeChats": {
+    "description": "Возвращает к выбору чатов и отзывает текущую ссылку."
+  },
   "companionCode": "Код",
   "@companionCode": {
     "description": "Подпись короткого кода, который телефон показывает для визуальной сверки."

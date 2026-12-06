@@ -14,6 +14,7 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_request_api.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart' as guest_api;
@@ -319,6 +320,19 @@ void main() {
     expect(grant.code, isNotEmpty);
     expect(grant.maxAttachments, greaterThan(0));
     expect(grant.allowText, isTrue);
+    expect(grant.mode, CompanionUploadMode.draft);
+    await remote.revokeCompanionGrant(grant.id);
+  });
+
+  test('creates a deposit link for an explicit set of chats', () async {
+    final grant = await remote.createCompanionGrant(
+      'c1',
+      chatIds: ['c1', 'c2'],
+      deposit: true,
+    );
+    expect(grant.mode, CompanionUploadMode.deposit);
+    expect(grant.canChooseChat, isTrue);
+    expect(grant.chats.map((chat) => chat.id), ['c1', 'c2']);
     await remote.revokeCompanionGrant(grant.id);
   });
 

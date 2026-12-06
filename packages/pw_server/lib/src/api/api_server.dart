@@ -15,6 +15,7 @@ import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
@@ -356,6 +357,12 @@ final class ApiServer {
   /// Ограничение защищает черновик и контекст модели от случайно включённой
   /// длинной диктовки. Двадцать тысяч символов — это несколько страниц.
   static const _companionMaxTextChars = 20000;
+
+  /// Сколько чатов можно открыть одному окну deposit.
+  ///
+  /// Список нужен для выбора на телефоне, а не для навигации по всей истории:
+  /// длинный список раздувает страницу и расширяет область записи ссылки.
+  static const _companionMaxTargets = 20;
 
   /// Сколько последних сообщений отдаётся гостевому экрану.
   ///
@@ -995,6 +1002,7 @@ final class ApiServer {
       path == '/api/v1/companion/claim' ||
       path == '/api/v1/companion/upload' ||
       path == '/api/v1/companion/text' ||
+      path == '/api/v1/companion/deposit' ||
       path == '/api/v1/companion/complete';
 
   /// Лёгкая страница гостевого экрана.
@@ -3233,11 +3241,13 @@ final class ApiServer {
     });
   }
 
-  /// Открывает окно «Добавить с телефона» для черновика чата.
+  /// Открывает окно «Добавить с телефона».
   ///
   /// Секрет и короткий код возвращаются один раз: в реестре лежит только хеш.
-  /// Телефон получает узкое разрешение дополнить один черновик, а не доступ к
-  /// API. Поэтому окно не заменяет ни Bearer-токен, ни сопряжение устройства.
+  /// Телефон получает узкое разрешение дополнить выбранные черновики, а не
+  /// доступ к API. Поэтому окно не заменяет ни Bearer-токен, ни сопряжение
+  /// устройства. В режиме `deposit` рабочий экран передаёт список чатов,
+  /// которые телефону разрешено видеть и дополнять.
   Future<void> _startCompanionGrant(HttpRequest request) async {
     final session = _requireHandoffSession(request);
     final body = await _body(request);
@@ -3260,15 +3270,23 @@ final class ApiServer {
         'the upload link must allow text or attachments',
       );
     }
+    final deposit = body['deposit'] == true || body['mode'] == 'deposit';
+    final targets = deposit
+        ? await _companionTargets(request, primaryId: chatId, body: body)
+        : <CompanionUploadChat>[
+            CompanionUploadChat(id: chat.id, title: chat.title),
+          ];
     final limits = await _chatApi?.limits() ?? AppLimits.defaults;
     final started = _companionUploads.start(
-      chatId: chatId,
-      chatTitle: chat.title,
+      chatId: targets.first.id,
+      chatTitle: targets.first.title,
       sessionId: session.id,
       maxBytes: limits.attachmentMaxBytes,
       maxAttachments: limits.attachmentsPerMessage,
       allowText: allowText,
       allowAttachments: allowAttachments,
+      mode: deposit ? CompanionUploadMode.deposit : CompanionUploadMode.draft,
+      targets: targets,
       initialAttachments: chat.draft.attachments.length,
     );
     final window = started.window;
@@ -3319,6 +3337,8 @@ final class ApiServer {
         return _companionUpload(request);
       case 'text':
         return _companionText(request);
+      case 'deposit':
+        return _companionDeposit(request);
       case 'complete':
         return _companionComplete(request);
     }
@@ -3352,14 +3372,20 @@ final class ApiServer {
       );
     }
     final body = await _body(request);
+    final target = _requireCompanionTarget(window, body);
     final clientUploadId = _optionalString(body, 'clientUploadId') ?? '';
-    final previous = window.recentUploads[clientUploadId];
+    final receiptKey = CompanionUploadWindow.receiptKey(
+      target.id,
+      clientUploadId,
+    );
+    final previous = window.recentUploads[receiptKey];
     if (previous != null) {
-      final chat = await _requireChatApi().chatStore.chat(window.chatId);
+      final chat = await _requireChatApi().chatStore.chat(target.id);
       _json(request.response, HttpStatus.ok, {
         'ok': true,
         'duplicate': true,
         'attachmentId': previous,
+        'chatId': target.id,
         'revision': chat?.draftRevision,
         'attachmentsLeft': window.attachmentsLeft,
       });
@@ -3435,19 +3461,19 @@ final class ApiServer {
     );
     try {
       final mutation = await _appendDraftAttachment(
-        window,
+        target.id,
         attachment,
         maxAttachments: window.maxAttachments,
       );
       window.attachmentsUsed++;
-      window.rememberUpload(clientUploadId, attachmentId);
+      window.rememberUpload(clientUploadId, attachmentId, chatId: target.id);
       _emitCompanionEvent(
         name: 'companionUploadReceived',
-        chatId: window.chatId,
+        chatId: target.id,
         targetSessionId: window.createdBySessionId,
         data: {
           'grantId': window.id,
-          'chatId': window.chatId,
+          'chatId': target.id,
           'kind': 'attachment',
           'name': attachment.name,
           'sizeBytes': attachment.sizeBytes,
@@ -3458,6 +3484,7 @@ final class ApiServer {
       _json(request.response, HttpStatus.ok, {
         'ok': true,
         'attachmentId': attachmentId,
+        'chatId': target.id,
         'name': attachment.name,
         'sizeBytes': attachment.sizeBytes,
         'revision': mutation.revision,
@@ -3481,12 +3508,18 @@ final class ApiServer {
       );
     }
     final body = await _body(request);
+    final target = _requireCompanionTarget(window, body);
     final clientUploadId = _optionalString(body, 'clientUploadId') ?? '';
-    if (window.recentUploads.containsKey(clientUploadId)) {
-      final chat = await _requireChatApi().chatStore.chat(window.chatId);
+    final receiptKey = CompanionUploadWindow.receiptKey(
+      target.id,
+      clientUploadId,
+    );
+    if (window.recentUploads.containsKey(receiptKey)) {
+      final chat = await _requireChatApi().chatStore.chat(target.id);
       _json(request.response, HttpStatus.ok, {
         'ok': true,
         'duplicate': true,
+        'chatId': target.id,
         'revision': chat?.draftRevision,
       });
       return;
@@ -3516,17 +3549,17 @@ final class ApiServer {
         'the link cannot accept more text',
       );
     }
-    final mutation = await _appendDraftText(window, text);
+    final mutation = await _appendDraftText(target.id, text);
     window
       ..textChars += text.length
-      ..rememberUpload(clientUploadId, 'text');
+      ..rememberUpload(clientUploadId, 'text', chatId: target.id);
     _emitCompanionEvent(
       name: 'companionUploadReceived',
-      chatId: window.chatId,
+      chatId: target.id,
       targetSessionId: window.createdBySessionId,
       data: {
         'grantId': window.id,
-        'chatId': window.chatId,
+        'chatId': target.id,
         'kind': 'text',
         'chars': text.length,
         'revision': mutation.revision,
@@ -3534,6 +3567,96 @@ final class ApiServer {
     );
     _json(request.response, HttpStatus.ok, {
       'ok': true,
+      'chatId': target.id,
+      'revision': mutation.revision,
+      'textChars': window.textChars,
+    });
+  }
+
+  /// Принимает контекст с телефона и кладёт его цитатой в выбранный чат.
+  ///
+  /// Тип (`text`, `url`, `selection`) нужен телефону и событиям, но в черновик
+  /// попадает одна и та же цитата: пользователь видит её до отправки и может
+  /// отредактировать. Ответ идемпотентен по паре «чат + clientUploadId».
+  Future<void> _companionDeposit(HttpRequest request) async {
+    final window = _requireCompanionWindow(request);
+    if (!window.allowText) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'companion_text_disabled',
+        'this link does not allow text',
+      );
+    }
+    final body = await _body(request);
+    final target = _requireCompanionTarget(window, body);
+    final clientUploadId = _optionalString(body, 'clientUploadId') ?? '';
+    final receiptKey = CompanionUploadWindow.receiptKey(
+      target.id,
+      clientUploadId,
+    );
+    if (window.recentUploads.containsKey(receiptKey)) {
+      final chat = await _requireChatApi().chatStore.chat(target.id);
+      _json(request.response, HttpStatus.ok, {
+        'ok': true,
+        'duplicate': true,
+        'chatId': target.id,
+        'revision': chat?.draftRevision,
+      });
+      return;
+    }
+    final raw = body['text'];
+    if (raw is! String || raw.trim().isEmpty) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'empty_text',
+        'text must be a non-empty string',
+      );
+    }
+    // Тип не влияет на содержимое черновика, но проверяется: неизвестное
+    // значение означает ошибку страницы, а не новый вид контекста.
+    final kind = _optionalString(body, 'kind') ?? 'text';
+    if (kind != 'text' && kind != 'url' && kind != 'selection') {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_deposit_kind',
+        'kind must be text, url or selection',
+      );
+    }
+    final text = raw.trim();
+    if (text.length > _companionMaxTextChars) {
+      throw const AgentApiException(
+        HttpStatus.requestEntityTooLarge,
+        'companion_text_too_large',
+        'text is too long',
+      );
+    }
+    if (window.textChars + text.length > _companionMaxTextChars) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'companion_text_limit_reached',
+        'the link cannot accept more text',
+      );
+    }
+    final mutation = await _appendDraftDeposit(target.id, text);
+    window
+      ..textChars += text.length
+      ..rememberUpload(clientUploadId, 'deposit', chatId: target.id);
+    _emitCompanionEvent(
+      name: 'companionUploadReceived',
+      chatId: target.id,
+      targetSessionId: window.createdBySessionId,
+      data: {
+        'grantId': window.id,
+        'chatId': target.id,
+        'kind': kind,
+        'chars': text.length,
+        'revision': mutation.revision,
+      },
+    );
+    _json(request.response, HttpStatus.ok, {
+      'ok': true,
+      'chatId': target.id,
+      'kind': kind,
       'revision': mutation.revision,
       'textChars': window.textChars,
     });
@@ -3576,12 +3699,123 @@ final class ApiServer {
     'the upload link is invalid or has expired',
   );
 
+  /// Разрешает чат из тела запроса телефона.
+  ///
+  /// Телефон не может подставить произвольный id: цель должна быть в списке
+  /// окна. Дополнительно проверяется передача управления: если чат уже ушёл
+  /// другому экрану, окно не пишет в него за спиной владельца.
+  CompanionUploadChat _requireCompanionTarget(
+    CompanionUploadWindow window,
+    Map<String, dynamic> body,
+  ) {
+    final requested = _optionalString(body, 'chatId');
+    final chatId = requested ?? window.defaultTarget?.id;
+    if (chatId == null) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'companion_no_target',
+        'the upload link has no chats left',
+      );
+    }
+    final target = window.targets
+        .where((candidate) => candidate.id == chatId)
+        .firstOrNull;
+    if (target == null) {
+      throw const AgentApiException(
+        HttpStatus.forbidden,
+        'companion_chat_not_allowed',
+        'this chat is not allowed by the upload link',
+      );
+    }
+    final owner = _handoffs.ownerOf(chatId);
+    if (owner != null && owner.ownerSessionId != window.createdBySessionId) {
+      throw const AgentApiException(
+        HttpStatus.conflict,
+        'chat_handed_off',
+        'the chat is controlled by another screen',
+      );
+    }
+    return target;
+  }
+
+  /// Собирает и проверяет список чатов для окна deposit.
+  ///
+  /// Основной чат всегда первый: ссылка, открытая из конкретного чата, должна
+  /// по умолчанию писать в него. Повторы и пустые id отбрасываются.
+  Future<List<CompanionUploadChat>> _companionTargets(
+    HttpRequest request, {
+    required String primaryId,
+    required Map<String, dynamic> body,
+  }) async {
+    final raw = body['chatIds'];
+    final ids = <String>[];
+    if (raw == null) {
+      ids.add(primaryId);
+    } else if (raw is List) {
+      for (final item in raw) {
+        if (item is! String) {
+          throw const AgentApiException(
+            HttpStatus.badRequest,
+            'bad_field',
+            'chatIds must contain strings',
+          );
+        }
+        final id = item.trim();
+        if (id.isNotEmpty) ids.add(id);
+      }
+    } else {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_field',
+        'chatIds must be a list of strings',
+      );
+    }
+    // Основной чат не теряется, даже если клиент прислал только соседей.
+    ids
+      ..remove(primaryId)
+      ..insert(0, primaryId);
+    final unique = <String>[];
+    for (final id in ids) {
+      if (!unique.contains(id)) unique.add(id);
+    }
+    if (unique.length > _companionMaxTargets) {
+      throw AgentApiException(
+        HttpStatus.badRequest,
+        'too_many_companion_targets',
+        'an upload link can target at most $_companionMaxTargets chats',
+      );
+    }
+    final targets = <CompanionUploadChat>[];
+    for (final id in unique) {
+      _requireChatOwner(request, id);
+      final chat = await _backend.chat(id);
+      if (chat == null) {
+        throw AgentApiException(
+          HttpStatus.notFound,
+          'chat_not_found',
+          'chat $id not found',
+        );
+      }
+      // Скрытые чаты субагентов и боковые ветки не входят в основной список:
+      // окно с телефона не должно открывать к ним запись.
+      if (chat.kind != ChatKind.main) {
+        throw AgentApiException(
+          HttpStatus.badRequest,
+          'companion_target_not_main',
+          'chat $id is not a main chat',
+        );
+      }
+      targets.add(CompanionUploadChat(id: chat.id, title: chat.title));
+    }
+    return targets;
+  }
+
   /// Дописывает вложение в текущий черновик, повторяя чтение при конфликте.
   Future<_CompanionDraftMutation> _appendDraftAttachment(
-    CompanionUploadWindow window,
+    String chatId,
     AttachmentRef attachment, {
     required int maxAttachments,
-  }) => _mutateCompanionDraft(window.chatId, (draft) {
+  }) => _mutateCompanionDraft(chatId, (draft) {
     if (draft.attachments.length >= maxAttachments) {
       throw const AgentApiException(
         HttpStatus.conflict,
@@ -3598,14 +3832,38 @@ final class ApiServer {
 
   /// Дописывает текст в черновик, не затирая то, что уже набрано на десктопе.
   Future<_CompanionDraftMutation> _appendDraftText(
-    CompanionUploadWindow window,
+    String chatId,
     String text,
-  ) => _mutateCompanionDraft(window.chatId, (draft) {
+  ) => _mutateCompanionDraft(chatId, (draft) {
     final separator = draft.text.isEmpty || draft.text.endsWith('\n')
         ? ''
         : '\n';
     return ChatDraft(
       text: '${draft.text}$separator$text',
+      attachments: draft.attachments,
+      mentions: draft.mentions,
+    );
+  });
+
+  /// Дописывает контекст с телефона цитатой.
+  ///
+  /// Цитата видна в композере и остаётся черновиком: пользователь проверяет её
+  /// и отправляет сам. Так контекст не попадает в модель без просмотра, а
+  /// многострочный текст не смешивается с набранным на десктопе.
+  Future<_CompanionDraftMutation> _appendDraftDeposit(
+    String chatId,
+    String text,
+  ) => _mutateCompanionDraft(chatId, (draft) {
+    final quote = [for (final line in text.split('\n')) '> $line'].join('\n');
+    // Цитата должна начинаться с начала строки. Если черновик уже кончается
+    // переводом строки, добавляем только пустую строку, а не два перевода.
+    final separator = draft.text.isEmpty
+        ? ''
+        : draft.text.endsWith('\n')
+        ? '\n'
+        : '\n\n';
+    return ChatDraft(
+      text: '${draft.text}$separator$quote',
       attachments: draft.attachments,
       mentions: draft.mentions,
     );
@@ -3666,8 +3924,10 @@ final class ApiServer {
   /// JSON окна. Секрет сюда не входит: его добавляет только создание.
   Map<String, Object?> _companionJson(CompanionUploadWindow window) => {
     'grantId': window.id,
-    'chatId': window.chatId,
-    'chatTitle': window.chatTitle,
+    'chatId': window.defaultTarget?.id ?? window.chatId,
+    'chatTitle': window.defaultTarget?.title ?? window.chatTitle,
+    'mode': window.mode.name,
+    'chats': [for (final target in window.targets) target.toJson()],
     'code': window.code,
     'createdAt': window.createdAt.toUtc().toIso8601String(),
     'expiresAt': window.expiresAt.toUtc().toIso8601String(),

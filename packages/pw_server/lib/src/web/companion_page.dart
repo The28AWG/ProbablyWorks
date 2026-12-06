@@ -25,10 +25,20 @@ final class CompanionPage {
 
   static const _english = {
     'title': 'Add to chat',
+    'depositTitle': 'Context from phone',
     'checking': 'Checking the link…',
     'invalid':
         'This link is invalid or has expired. Open a new one on the computer.',
     'chat': 'Chat',
+    'chooseChat': 'Chat for the context',
+    'depositHint': 'The context appears in the draft as a quote. Check it and send from the computer.',
+    'depositPlaceholder': 'Type, paste a link or a selected fragment',
+    'addContext': 'Add context',
+    'depositAdded': 'Context added to the draft',
+    'paste': 'Paste',
+    'pasteEmpty': 'The clipboard is empty.',
+    'pasteUnsupported': 'The browser cannot read the clipboard.',
+    'chatGone': 'This chat is no longer available. Reload the page.',
     'code': 'Code',
     'codeHint': 'Compare this code with the one on the computer.',
     'expires': 'Link is valid for',
@@ -60,10 +70,20 @@ final class CompanionPage {
 
   static const _russian = {
     'title': 'Добавить в чат',
+    'depositTitle': 'Контекст с телефона',
     'checking': 'Проверяем ссылку…',
     'invalid':
         'Ссылка недействительна или истекла. Откройте новую на компьютере.',
     'chat': 'Чат',
+    'chooseChat': 'Чат для контекста',
+    'depositHint': 'Контекст появится в черновике цитатой. Проверьте его и отправьте с компьютера.',
+    'depositPlaceholder': 'Наберите, вставьте ссылку или выделенный фрагмент',
+    'addContext': 'Добавить контекст',
+    'depositAdded': 'Контекст добавлен в черновик',
+    'paste': 'Вставить',
+    'pasteEmpty': 'Буфер обмена пуст.',
+    'pasteUnsupported': 'Браузер не даёт прочитать буфер обмена.',
+    'chatGone': 'Этот чат больше недоступен. Перезагрузите страницу.',
     'code': 'Код',
     'codeHint': 'Сравните код с кодом на компьютере.',
     'expires': 'Ссылка действует ещё',
@@ -166,7 +186,18 @@ final class CompanionPage {
   }
   @keyframes spin { to { transform: rotate(360deg); } }
   .row-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  @media (max-width: 420px) { .row-buttons { grid-template-columns: 1fr; } }
+  .row-buttons.three { grid-template-columns: repeat(3, 1fr); }
+  @media (max-width: 420px) {
+    .row-buttons, .row-buttons.three { grid-template-columns: 1fr; }
+  }
+  select {
+    width: 100%; min-height: 48px; border-radius: 13px;
+    border: 1px solid #d5dae2; padding: 10px 12px;
+    font: inherit; background: #fff; color: inherit;
+  }
+  @media (prefers-color-scheme: dark) {
+    select { background: #11151a; border-color: #2a313b; }
+  }
 </style>
 </head>
 <body>
@@ -195,6 +226,11 @@ final class CompanionPage {
       <div class="muted" id="codeHint" style="max-width:230px"></div>
     </div>
 
+    <div class="box hidden" id="targetBox">
+      <label class="muted" id="targetLabel" for="target"></label>
+      <select id="target"></select>
+    </div>
+
     <div class="box" id="attachmentsBox">
       <div class="row"><strong id="photoTitle"></strong><span class="muted" id="left"></span></div>
       <div class="actions row-buttons">
@@ -210,10 +246,12 @@ final class CompanionPage {
       <ul class="list hidden" id="uploadedList"></ul>
     </div>
 
+    <p class="muted hidden" id="depositHint"></p>
     <div class="box" id="textBox">
       <textarea id="text" placeholder="__TEXT_PLACEHOLDER__"></textarea>
-      <div class="actions row-buttons">
+      <div class="actions row-buttons three">
         <button class="secondary" id="dictate" type="button">🎙 <span id="dictateLabel"></span></button>
+        <button class="secondary" id="paste" type="button">📋 <span id="pasteLabel"></span></button>
         <button id="addText" type="button"><span id="addTextLabel"></span></button>
       </div>
     </div>
@@ -265,6 +303,54 @@ function newId() {
   if (globalThis.crypto && crypto.randomUUID) return crypto.randomUUID();
   return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
 }
+
+// Целевой чат выбирается из списка, который прислал рабочий экран.
+// Пустое значение означает старый сервер: цель — единственный чат окна.
+function currentTargetId() {
+  const select = $('target');
+  return (select && select.value) || grant.chatId || '';
+}
+
+function targetTitle(id) {
+  const found = (grant.chats || []).find((chat) => chat.id === id);
+  // Пустой заголовок означает только что созданный чат: показываем его id,
+  // а не заголовок основного чата — иначе подпись указывала бы не туда.
+  if (found) return found.title || found.id;
+  return grant.chatTitle || id;
+}
+
+// Ссылка распознаётся без отдельного селектора: одно поле принимает и
+// выделенный текст, и URL, а тип нужен только подписи события.
+function depositKind(text) {
+  const value = text.trim();
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return 'url';
+  } catch (_) {}
+  return 'text';
+}
+
+function applyTarget() {
+  const chats = grant.chats || [];
+  if (chats.length <= 1) {
+    hide($('targetBox'));
+    setText('chatTitle', targetTitle(chats.length ? chats[0].id : grant.chatId));
+    return;
+  }
+  const select = $('target');
+  if (select.options.length === 0) {
+    for (const chat of chats) {
+      const option = document.createElement('option');
+      option.value = chat.id;
+      option.textContent = chat.title || chat.id;
+      select.appendChild(option);
+    }
+    select.value = grant.chatId || chats[0].id;
+  }
+  setText('targetLabel', T.chooseChat);
+  setText('chatTitle', targetTitle(currentTargetId()));
+  show($('targetBox'));
+}
 async function post(path, body, withGrant = true) {
   const headers = { 'Content-Type': 'application/json' };
   if (withGrant) headers['X-Companion-Grant'] = secret;
@@ -314,13 +400,14 @@ function tickExpiry() {
 }
 
 function applyGrant() {
+  setText('subtitle', grant.mode === 'deposit' ? T.depositTitle : T.title);
   setText('chatLabel', T.chat);
-  setText('chatTitle', grant.chatTitle || grant.chatId);
   setText('codeLabel', T.code);
   setText('code', grant.code || codeFromQr || '—');
   setText('codeHint', T.codeHint);
   hide($('loading'));
   show($('content'));
+  applyTarget();
   applyLimits();
   tickExpiry();
   setInterval(tickExpiry, 1000);
@@ -330,20 +417,32 @@ function applyLimits() {
   const attachments = $('attachmentsBox');
   const text = $('textBox');
   const left = grant.attachmentsLeft ?? 0;
+  const deposit = grant.mode === 'deposit';
   setText('photoTitle', T.attachments);
   setText('photoLabel', T.photo);
   setText('fileLabel', T.file);
   setText('left', T.attachmentsLeft + ': ' + left);
   setText('dictateLabel', T.dictate);
-  setText('addTextLabel', T.addText);
+  setText('pasteLabel', T.paste);
+  setText('addTextLabel', deposit ? T.addContext : T.addText);
   setText('doneLabel', T.done);
-  $('text').placeholder = T.textPlaceholder;
+  $('text').placeholder = deposit ? T.depositPlaceholder : T.textPlaceholder;
+  if (deposit) {
+    setText('depositHint', T.depositHint);
+    show($('depositHint'));
+  } else {
+    hide($('depositHint'));
+  }
   if (!grant.allowAttachments || left <= 0) {
     hide(attachments);
   } else {
     show(attachments);
   }
   if (!grant.allowText) hide(text); else show(text);
+  // Целевой чат без текста и вложений бесполезен: прячем и его.
+  if (!grant.allowText && (!grant.allowAttachments || left <= 0)) {
+    hide($('targetBox'));
+  }
 }
 
 async function claim() {
@@ -426,6 +525,7 @@ async function uploadFile(file) {
       name: prepared.name || file.name || ('upload-' + (++uploadSeq)),
       mimeType: prepared.type || file.type || null,
       bytes: base64,
+      chatId: currentTargetId(),
       clientUploadId: uploadId,
     });
     grant.attachmentsLeft = Math.max(0, (grant.attachmentsLeft ?? 1) - 1);
@@ -442,6 +542,8 @@ async function uploadFile(file) {
       status(T.unsupported, 'error');
     } else if (code === 'companion_limit_reached') {
       status(T.noRoom, 'error');
+    } else if (code === 'companion_chat_not_allowed' || code === 'chat_not_found') {
+      status(T.chatGone, 'error');
     } else {
       status(T.serverError, 'error');
     }
@@ -508,23 +610,47 @@ async function addText() {
   if (!grant.allowText) { status(T.noText, 'error'); return; }
   busy = true;
   const uploadId = newId();
+  const deposit = grant.mode === 'deposit';
   try {
-    await postWithRetry(COMPANION_API + '/text', {
+    await postWithRetry(COMPANION_API + (deposit ? '/deposit' : '/text'), {
       text,
+      kind: deposit ? depositKind(text) : undefined,
+      chatId: currentTargetId(),
       clientUploadId: uploadId,
     });
     $('text').value = '';
-    status(T.textAdded, 'ok');
+    status(deposit ? T.depositAdded : T.textAdded, 'ok');
   } catch (error) {
     const code = error && error.code;
     if (code === 'companion_text_too_large' ||
         code === 'companion_text_limit_reached') {
       status(T.limitChars, 'error');
+    } else if (code === 'companion_chat_not_allowed' || code === 'chat_not_found') {
+      status(T.chatGone, 'error');
     } else {
       status(T.serverError, 'error');
     }
   } finally {
     busy = false;
+  }
+}
+
+async function pasteClipboard() {
+  if (!navigator.clipboard || !navigator.clipboard.readText) {
+    status(T.pasteUnsupported, 'error');
+    return;
+  }
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text.trim()) { status(T.pasteEmpty, 'error'); return; }
+    const field = $('text');
+    const start = field.selectionStart ?? field.value.length;
+    const end = field.selectionEnd ?? field.value.length;
+    field.value = field.value.slice(0, start) + text + field.value.slice(end);
+    field.focus();
+    field.selectionStart = field.selectionEnd = start + text.length;
+  } catch (_) {
+    status(T.pasteUnsupported, 'error');
   }
 }
 
@@ -546,6 +672,11 @@ $('file').addEventListener('change', (event) => {
   if (file) uploadFile(file);
 });
 $('addText').addEventListener('click', addText);
+$('paste').addEventListener('click', pasteClipboard);
+$('target').addEventListener('change', () => {
+  if (!grant) return;
+  setText('chatTitle', targetTitle(currentTargetId()));
+});
 $('done').addEventListener('click', complete);
 setText('subtitle', T.title);
 setText('checking', T.checking);

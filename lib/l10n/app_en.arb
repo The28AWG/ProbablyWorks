@@ -692,6 +692,52 @@
   "@companionHint": {
     "description": "Instructions in the phone upload dialog."
   },
+  "companionDepositTitle": "Context from phone",
+  "@companionDepositTitle": {
+    "description": "Title of the dialog that deposits phone context into a chosen chat."
+  },
+  "companionDepositHint": "The context appears in the draft as a quote. Check it and send from this computer.",
+  "@companionDepositHint": {
+    "description": "Explains that phone context is only a draft until the user sends it."
+  },
+  "companionChooseChats": "Chats for the phone",
+  "@companionChooseChats": {
+    "description": "Label above the list of chats that the phone may write to."
+  },
+  "companionChooseChatsHint": "The current chat is always included. The phone can add context only to the selected chats.",
+  "@companionChooseChatsHint": {
+    "description": "Explains that the current chat is mandatory and the rest of the link scope."
+  },
+  "companionDepositUnavailable": "This daemon cannot choose a chat on the phone yet: the context will go to the current chat.",
+  "@companionDepositUnavailable": {
+    "description": "Warns that an older daemon ignored the selected chats and fell back to the current chat."
+  },
+  "companionTargets": "The phone can add to: {chats}",
+  "@companionTargets": {
+    "description": "Shows which chats the phone link allows.",
+    "placeholders": {
+      "chats": {
+        "type": "String"
+      }
+    }
+  },
+  "companionReceived": "Added to {chat}",
+  "@companionReceived": {
+    "description": "Confirms which chat received the phone context.",
+    "placeholders": {
+      "chat": {
+        "type": "String"
+      }
+    }
+  },
+  "companionShowQr": "Show QR",
+  "@companionShowQr": {
+    "description": "Creates the phone link for the selected chats."
+  },
+  "companionChangeChats": "Change chats",
+  "@companionChangeChats": {
+    "description": "Returns to chat selection and revokes the current phone link."
+  },
   "companionCode": "Code",
   "@companionCode": {
     "description": "Label of the short code that the phone shows for visual comparison."

@@ -660,6 +660,8 @@ class RemoteAgentApi
   var _supportsDeviceRequests = false;
 
   final _closedGrants = StreamController<CompanionGrantClosed>.broadcast();
+  final _receivedUploads =
+      StreamController<CompanionUploadReceived>.broadcast();
 
   final _guestHandoffChanges = StreamController<GuestHandoffUpdate>.broadcast();
 
@@ -1405,12 +1407,20 @@ class RemoteAgentApi
   /// публичный адрес (`baseUrl`), он важнее: за SSH-туннелем локальный
   /// `127.0.0.1` телефону недоступен.
   @override
-  Future<CompanionUploadGrant> createCompanionGrant(String chatId) async {
+  Future<CompanionUploadGrant> createCompanionGrant(
+    String chatId, {
+    List<String>? chatIds,
+    bool deposit = false,
+  }) async {
     try {
       final json = await _send(
         'POST',
         '/client/companion/grants',
-        body: {'chatId': chatId},
+        body: {
+          'chatId': chatId,
+          if (deposit) 'deposit': true,
+          'chatIds': ?chatIds,
+        },
       );
       _supportsCompanionUpload = true;
       final map = _asMap(json);
@@ -1442,6 +1452,10 @@ class RemoteAgentApi
         maxAttachments: _int(map, 'maxAttachments'),
         allowText: map['allowText'] == true,
         allowAttachments: map['allowAttachments'] == true,
+        mode: map['mode'] == CompanionUploadMode.deposit.name
+            ? CompanionUploadMode.deposit
+            : CompanionUploadMode.draft,
+        chats: _companionChats(map['chats']),
       );
     } on AgentApiException catch (error) {
       if (_isMissingHandoffRoute(error)) _supportsCompanionUpload = false;
@@ -1537,6 +1551,10 @@ class RemoteAgentApi
 
   @override
   Stream<CompanionGrantClosed> get closedGrants => _closedGrants.stream;
+
+  @override
+  Stream<CompanionUploadReceived> get receivedUploads =>
+      _receivedUploads.stream;
 
   /// Читает снимок handoff.
   ///
@@ -2474,6 +2492,7 @@ class RemoteAgentApi
     await _handoffChanges.close();
     await _deviceRequestChanges.close();
     await _closedGrants.close();
+    await _receivedUploads.close();
     await _guestHandoffChanges.close();
     await _agentOverviewChanges.close();
     await _attentionChanges.close();
@@ -5069,6 +5088,18 @@ class RemoteAgentApi
         if (!_draftChanges.isClosed) {
           _draftChanges.add(_string(json, 'chatId'));
         }
+      case 'companionUploadReceived':
+        if (!_receivedUploads.isClosed) {
+          _receivedUploads.add(
+            CompanionUploadReceived(
+              grantId: _string(json, 'grantId'),
+              chatId: _string(json, 'chatId'),
+              kind: _string(json, 'kind'),
+              name: json['name'] is String ? json['name'] as String : null,
+              chars: _int(json, 'chars'),
+            ),
+          );
+        }
       case 'companionGrantClosed':
         if (!_closedGrants.isClosed) {
           _closedGrants.add(
@@ -6264,6 +6295,19 @@ EditFileChangesRequest _editChangesRequest(Map<String, dynamic> json) =>
     );
 
 String _string(Map<String, dynamic> json, String key) => '${json[key] ?? ''}';
+
+/// Разбирает список чатов, разрешённых окну загрузки.
+///
+/// Старый демон поля не присылает: пустой список означает «только чат окна»,
+/// и экран не должен показывать несуществующий выбор.
+List<CompanionUploadChat> _companionChats(Object? value) {
+  if (value is! List) return const [];
+  return [
+    for (final item in value)
+      if (item is Map)
+        CompanionUploadChat.fromJson(Map<String, dynamic>.from(item)),
+  ];
+}
 
 int _int(Map<String, dynamic> json, String key) {
   final value = json[key];

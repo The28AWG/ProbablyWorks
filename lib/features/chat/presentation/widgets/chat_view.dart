@@ -1010,36 +1010,73 @@ class _ChatBodyState extends State<ChatBody> {
 
   Future<void> _pickFiles() => _pickInto(intoEdit: false);
 
-  /// Открывает QR-окно для фото, файла или диктовки с телефона.
+  /// Открывает QR-окно для контекста с телефона.
   ///
-  /// Ссылка строится на клиенте и указывает на тот же агент. Если телефон не
-  /// может открыть этот адрес (loopback без туннеля), диалог всё равно
-  /// показывает URL — это объясняет, что именно нужно сделать.
+  /// Список чатов берётся из уже загруженного списка: диалог не читает историю
+  /// и не даёт телефону угадать чужой чат. Ссылка строится на клиенте и
+  /// указывает на тот же агент. Если телефон не может открыть этот адрес
+  /// (loopback без туннеля), диалог всё равно показывает URL — это объясняет,
+  /// что именно нужно сделать.
+  ///
+  /// Сервер открывает deposit только для основных чатов. Боковая ветка и
+  /// скрытый субагент сохраняют прежний режим одного черновика: иначе создание
+  /// окна падало бы на проверке `companion_target_not_main`.
   Future<void> _openCompanionUpload(ChatBloc bloc) async {
     final l10n = AppLocalizations.of(context);
-    final CompanionUploadGrant? grant;
-    try {
-      grant = await bloc.createCompanionGrant();
-    } on Object {
-      if (!mounted) return;
-      AppSnackBar.show(context, l10n.companionFailed);
-      return;
-    }
-    if (!mounted) return;
-    if (grant == null) {
+    final currentChatId = bloc.state.chatId;
+    if (currentChatId == null) {
       AppSnackBar.show(context, l10n.companionUnsupported);
       return;
     }
+    final current = bloc.state.chat;
+    final deposit = current != null && current.kind == ChatKind.main;
+    final listState = context.read<ChatListCubit>().state;
+    // Чат, которым управляет другой экран, сервер отклонит проверкой
+    // владельца: один такой id не должен ломать создание всего окна.
+    bool available(Chat chat) {
+      final owner = listState.handoffOwnerOf(chat.id);
+      return owner == null || owner.ownedByCurrent;
+    }
+
+    final targets = <CompanionUploadChat>[
+      CompanionUploadChat(
+        id: currentChatId,
+        title: current == null || current.title.isEmpty
+            ? l10n.chatsNew
+            : current.title,
+      ),
+      if (deposit)
+        // Сервер принимает не больше 20 целей: список на экране не должен
+        // позволять выбрать то, что всё равно получит отказ.
+        for (final chat
+            in listState.chats
+                .where(
+                  (chat) =>
+                      chat.id != currentChatId &&
+                      chat.kind == ChatKind.main &&
+                      available(chat),
+                )
+                .take(19))
+          CompanionUploadChat(
+            id: chat.id,
+            title: chat.title.isEmpty ? l10n.chatsNew : chat.title,
+          ),
+    ];
     await showDialog<void>(
       context: context,
       builder: (_) => CompanionUploadDialog(
-        grant: grant!,
+        currentChatId: currentChatId,
+        targets: targets,
+        deposit: deposit,
+        create: (chatIds) => bloc.createCompanionGrant(
+          chatIds: deposit ? chatIds : null,
+          deposit: deposit,
+        ),
+        revoke: bloc.revokeCompanionGrant,
         closedGrants: bloc.closedCompanionGrants,
+        receivedUploads: bloc.companionUploads,
       ),
     );
-    // Окно короткое, но закрытие диалога должно освобождать его сразу:
-    // телефон, который ещё не открыл ссылку, не получит доступ после этого.
-    await bloc.revokeCompanionGrant(grant.id);
   }
 
   /// Открывает QR для показа чата на неавторизованном устройстве.

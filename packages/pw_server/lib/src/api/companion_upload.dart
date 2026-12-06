@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/core/security/file_permissions.dart';
 import 'package:pw_server/src/api/api_token.dart';
 
@@ -16,9 +17,10 @@ const _companionCodeAlphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 /// Открытое окно «Добавить с телефона».
 ///
-/// Секрет хранится только в виде хеша. [code] нужен для визуальной сверки, а
-/// [chatId] ограничивает окно одним черновиком: даже украденная ссылка не
-/// открывает остальные чаты.
+/// Секрет хранится только в виде хеша. [code] нужен для визуальной сверки.
+/// [targets] ограничивает область записи: в режиме [CompanionUploadMode.draft]
+/// это один черновик, в [CompanionUploadMode.deposit] — выбранные на рабочем
+/// экране основные чаты. Даже украденная ссылка не открывает остальную историю.
 final class CompanionUploadWindow {
   CompanionUploadWindow({
     required this.id,
@@ -33,8 +35,10 @@ final class CompanionUploadWindow {
     required this.maxAttachments,
     required this.allowText,
     required this.allowAttachments,
+    this.mode = CompanionUploadMode.draft,
+    List<CompanionUploadChat>? targets,
     this.attachmentsUsed = 0,
-  });
+  }) : targets = targets ?? [CompanionUploadChat(id: chatId, title: chatTitle)];
 
   final String id;
 
@@ -64,6 +68,14 @@ final class CompanionUploadWindow {
   final bool allowText;
   final bool allowAttachments;
 
+  /// Режим окна. `deposit` разрешает выбрать чат из [targets] и кладёт текст
+  /// цитатой, а не дописывает его в единственный черновик.
+  final CompanionUploadMode mode;
+
+  /// Чаты, в которые разрешено писать. Первый — цель по умолчанию; окно без
+  /// целей закрывается, чтобы не остаться ссылкой в никуда.
+  List<CompanionUploadChat> targets;
+
   /// Сколько вложений уже принято.
   late int attachmentsUsed;
 
@@ -83,10 +95,32 @@ final class CompanionUploadWindow {
   /// Сколько вложений ещё поместится.
   int get attachmentsLeft => max(0, maxAttachments - attachmentsUsed);
 
+  /// Есть ли [chatId] среди разрешённых целей.
+  bool allowsChat(String chatId) =>
+      targets.any((target) => target.id == chatId);
+
+  /// Цель по умолчанию: первый разрешённый чат.
+  CompanionUploadChat? get defaultTarget =>
+      targets.isEmpty ? null : targets.first;
+
+  /// Ключ идемпотентности с учётом чата.
+  ///
+  /// Один и тот же `clientUploadId` может относиться к разным целям: телефон
+  /// не должен получить чужой результат только потому, что повторил id.
+  static String receiptKey(String chatId, String clientUploadId) =>
+      '$chatId\u0000$clientUploadId';
+
   /// Запоминает результат загрузки для идемпотентного повтора.
-  void rememberUpload(String clientUploadId, String attachmentId) {
+  void rememberUpload(
+    String clientUploadId,
+    String attachmentId, {
+    String? chatId,
+  }) {
     if (clientUploadId.isEmpty) return;
-    recentUploads[clientUploadId] = attachmentId;
+    final key = chatId == null
+        ? clientUploadId
+        : receiptKey(chatId, clientUploadId);
+    recentUploads[key] = attachmentId;
     // Окно короткое, а память процесса не должна расти от долгой сессии.
     while (recentUploads.length > 32) {
       recentUploads.remove(recentUploads.keys.first);
@@ -146,6 +180,8 @@ final class CompanionUploadRegistry {
     required int maxAttachments,
     required bool allowText,
     required bool allowAttachments,
+    CompanionUploadMode mode = CompanionUploadMode.draft,
+    List<CompanionUploadChat>? targets,
     int initialAttachments = 0,
   }) {
     sweep();
@@ -164,6 +200,8 @@ final class CompanionUploadRegistry {
       maxAttachments: maxAttachments,
       allowText: allowText,
       allowAttachments: allowAttachments,
+      mode: mode,
+      targets: targets,
       attachmentsUsed: initialAttachments,
     );
     _windows[window.id] = window;
@@ -232,13 +270,25 @@ final class CompanionUploadRegistry {
     return removed;
   }
 
-  /// Убирает окна удалённого чата.
+  /// Убирает удалённый чат из целей окна.
+  ///
+  /// Окно с одной целью закрывается целиком: писать больше некуда. Окно с
+  /// несколькими целями продолжает работать, а удалённый чат исчезает из
+  /// [CompanionUploadWindow.targets]: следующий `claim` уже не покажет мёртвую
+  /// цель. Уже открытая страница телефона получит `chat_not_found`, пока не
+  /// перезагрузится, — поток в браузер без запроса не идёт.
   List<CompanionUploadWindow> cleanupChat(String chatId) {
     final removed = <CompanionUploadWindow>[];
     for (final entry in [..._windows.entries]) {
-      if (entry.value.chatId != chatId) continue;
+      final window = entry.value;
+      if (!window.allowsChat(chatId)) continue;
+      window.targets = [
+        for (final target in window.targets)
+          if (target.id != chatId) target,
+      ];
+      if (window.targets.isNotEmpty) continue;
       _windows.remove(entry.key);
-      removed.add(entry.value);
+      removed.add(window);
     }
     return removed;
   }
