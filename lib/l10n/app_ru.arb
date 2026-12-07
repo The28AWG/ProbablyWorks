@@ -508,6 +508,14 @@
       }
     }
   },
+  "inboxProblemInterruptedTitle": "Ход был прерван",
+  "@inboxProblemInterruptedTitle": {
+    "description": "Заголовок карточки входящих, когда демон остановился посреди хода."
+  },
+  "inboxProblemInterruptedBody": "Приложение закрылось, пока агент работал. Откройте чат, чтобы продолжить ход или отказаться от него.",
+  "@inboxProblemInterruptedBody": {
+    "description": "Пояснение карточки входящих для хода, прерванного перезапуском демона."
+  },
   "inboxProblemFailedTitle": "Ход завершился ошибкой",
   "@inboxProblemFailedTitle": {
     "description": "Заголовок карточки входящих, когда ход завершился ошибкой."
@@ -2430,6 +2438,49 @@
   "queueKindQueue": "Следующий ход",
   "@queueKindQueue": {
     "description": "Пометка элемента очереди, который ждёт завершения текущего хода."
+  },
+  "chatRecoveryTitle": "Ход прерван",
+  "@chatRecoveryTitle": {
+    "description": "Заголовок плашки в чате с сохранённым ходом после перезапуска демона."
+  },
+  "chatRecoveryBody": "Приложение закрылось, пока агент работал. Выполненное сохранено; действия, которые могли выполниться, не повторяются автоматически.",
+  "@chatRecoveryBody": {
+    "description": "Пояснение, что прерванный ход можно безопасно продолжить."
+  },
+  "chatRecoveryPendingQueue": "Сообщений в очереди: {count}",
+  "@chatRecoveryPendingQueue": {
+    "description": "Сколько сообщений осталось в очереди сохранённого хода.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatRecoveryPendingApprovals": "Ожидают подтверждения: {count}",
+  "@chatRecoveryPendingApprovals": {
+    "description": "Сколько подтверждений ждёт в сохранённом ходе.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatRecoveryPendingQuestions": "Ожидают ответа: {count}",
+  "@chatRecoveryPendingQuestions": {
+    "description": "Сколько вопросов ждёт в сохранённом ходе.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatRecoveryContinue": "Продолжить",
+  "@chatRecoveryContinue": {
+    "description": "Кнопка продолжения хода, сохранённого после перезапуска демона."
+  },
+  "chatRecoveryDismiss": "Отказаться",
+  "@chatRecoveryDismiss": {
+    "description": "Кнопка отказа от продолжения прерванного хода."
   },
   "chatPaused": "Агент на паузе на границе шага. Выполненное сохранено.",
   "@chatPaused": {

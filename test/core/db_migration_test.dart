@@ -1328,6 +1328,43 @@ void main() {
     expect(rows.last.read<int>('approval_policy_revision'), 1);
   });
 
+  test('v41 → v42 creates the durable turn tables', () async {
+    final db = _openAtVersion(41);
+    addTearDown(db.close);
+
+    final tables = await db
+        .customSelect(
+          "SELECT name FROM sqlite_master WHERE type = 'table' "
+          "AND name IN ('turn_checkpoints', 'turn_tool_intents')",
+        )
+        .map((row) => row.read<String>('name'))
+        .get();
+    expect(tables, containsAll(['turn_checkpoints', 'turn_tool_intents']));
+    final index = await db
+        .customSelect(
+          'SELECT name FROM sqlite_master '
+          "WHERE type = 'index' AND name = 'turn_tool_intents_turn'",
+        )
+        .getSingle();
+    expect(index.read<String>('name'), 'turn_tool_intents_turn');
+
+    // Чекпоинт и намерение действительно пишутся: это не пустые таблицы.
+    await db.customStatement(
+      'INSERT INTO chats (id, host_id, title, created_at, updated_at) '
+      "VALUES ('c1', 'local', 'chat', 0, 0)",
+    );
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await db.customStatement(
+      'INSERT INTO turn_checkpoints '
+      '(chat_id, status, started_at, updated_at) VALUES (?, ?, ?, ?)',
+      ['c1', 'interrupted', now, now],
+    );
+    final row = await db
+        .customSelect('SELECT status FROM turn_checkpoints')
+        .getSingle();
+    expect(row.read<String>('status'), 'interrupted');
+  });
+
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
     final db = _openSharedV26();
     addTearDown(db.close);

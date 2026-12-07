@@ -129,6 +129,7 @@ PUT    /api/v1/chats/{id}/presence   зарегистрировать карто
 PUT    /api/v1/chats/{id}/turn       продолжить ход после лимита шагов или паузы
 DELETE /api/v1/chats/{id}/turn       остановить текущий ход
 POST   /api/v1/chats/{id}/turn/pause поставить ход на паузу на границе шага
+DELETE /api/v1/chats/{id}/turn/recovery отказаться от хода после падения демона
 POST   /api/v1/chats/{id}/forks      форк чата
 GET    /api/v1/chats/{id}/side-chats список боковых веток
 POST   /api/v1/chats/{id}/side-chats {"messageId": "...", "title": "..."}
@@ -186,6 +187,14 @@ GET    /api/v1/chats/{id}/events     Server-Sent Events по чату
 пауза без хода безопасны. `PUT /chats/{id}/turn` продолжает и паузу, и лимит
 шагов без нового сообщения. `GET /chats/{id}/session` отдаёт `paused` и
 `pauseRequested`, а `turnSnapshot` — те же поля.
+
+После падения демона незавершённый ход не запускается сам: в `turnSnapshot`
+появляется `recovery` со статусом `interrupted`, счётчиками очереди и
+ожидающих карточек и подписью источника. `PUT /chats/{id}/turn` в этом
+состоянии продолжает ход: завершённые результаты инструментов берутся из
+журнала намерений, а начатые опасные вызовы не повторяются. `DELETE
+/chats/{id}/turn/recovery` закрывает незавершённые вызовы как невыполненные,
+удаляет чекпоинт и снимает проблему из входящих.
 
 Терминал запуска — общий ресурс со своим lease. `GET .../claim` и поле `claim`
 в `GET /chats/{id}/runs` отдают `runId`, `kind`, `generation`, владельца,

@@ -18,6 +18,7 @@ import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -49,6 +50,7 @@ import 'package:pw_agent/agent/tools/tool_catalog.dart';
 import 'package:pw_agent/agent/tools/tool_executor.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_service.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_store.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/agent/workspace/workspace_context_loader.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/data/chat_repository.dart';
@@ -1733,6 +1735,10 @@ void main() {
     expect(session.turnSnapshot.paused, isTrue);
     // Очередь следующего хода пережила паузу и не влилась в завершённый шаг.
     expect([for (final item in session.queue) item.text], ['later']);
+    // Пауза записана в durable-чекпоинт: её можно показать после перезапуска.
+    final pausedCheckpoint = await hub.chats.turnCheckpoint(chatId);
+    expect(pausedCheckpoint?.status, TurnCheckpointStatus.paused);
+    expect(pausedCheckpoint?.queue.map((item) => item.text), ['later']);
 
     final resumed = session.events.firstWhere(
       (event) => event is AgentTurnFinished,
@@ -3708,7 +3714,11 @@ void main() {
       final session = hub.session(chatId);
 
       await session.restoreUnanswered();
+      expect(session.turnSnapshot.recovery?.isInterrupted, isTrue);
+      expect(broker.pendingQuestions(chatId), isEmpty);
 
+      await session.continueAfterStepLimit();
+      await waitUntil(() => broker.pendingQuestions(chatId).isNotEmpty);
       final question = broker.pendingQuestions(chatId).single;
       expect(question.text, 'Which color?');
       expect(session.isRunning, isTrue);
@@ -3718,7 +3728,7 @@ void main() {
       broker.answer(question.id, 'blue');
       await finished;
 
-      expect(broker.pendingQuestions(chatId), isEmpty);
+      expect(broker.pendingQuestions(chatId), hasLength(0));
       final runs = await hub.chats.toolRunsForChat(chatId);
       expect(runs.single.status, ToolRunStatus.done);
       final tool = (await hub.chats.messages(chatId))
@@ -3755,13 +3765,16 @@ void main() {
       );
       final session = hub.session(chatId);
       await session.restoreUnanswered();
+      expect(broker.pendingQuestions(chatId), isEmpty);
+      await session.continueAfterStepLimit();
+      await waitUntil(() => broker.pendingQuestions(chatId).isNotEmpty);
       expect(broker.pendingQuestions(chatId), hasLength(1));
 
       final finished = session.events.firstWhere((e) => e is AgentTurnFinished);
       await session.stop();
       await finished;
 
-      expect(broker.pendingQuestions(chatId), isEmpty);
+      expect(broker.pendingQuestions(chatId), hasLength(0));
       expect(llm.requests, isEmpty);
       final runs = await hub.chats.toolRunsForChat(chatId);
       expect(runs.single.status, ToolRunStatus.done);
@@ -3791,6 +3804,9 @@ void main() {
     );
     final session = hub.session(chatId);
     await session.restoreUnanswered();
+    expect(broker.pendingApprovals(chatId), isEmpty);
+    await session.continueAfterStepLimit();
+    await waitUntil(() => broker.pendingApprovals(chatId).isNotEmpty);
     final request = broker.pendingApprovals(chatId).single;
     expect(request.summary, 'printf approved');
     expect(request.reason, 'needs approval');
@@ -3803,7 +3819,7 @@ void main() {
     broker.resolveApproval(request.id, const ApprovalDecision.allowOnce());
     await finished;
 
-    expect(broker.pendingApprovals(chatId), isEmpty);
+    expect(broker.pendingApprovals(chatId), hasLength(0));
     final runs = await hub.chats.toolRunsForChat(chatId);
     expect(runs, hasLength(1));
     expect(runs.single.status, ToolRunStatus.done);
@@ -3877,6 +3893,9 @@ void main() {
     );
     final session = hub.session(chatId);
     await session.restoreUnanswered();
+    expect(broker.pendingApprovals(chatId), isEmpty);
+    await session.continueAfterStepLimit();
+    await waitUntil(() => broker.pendingApprovals(chatId).isNotEmpty);
     final request = broker.pendingApprovals(chatId).single;
 
     llm.script.add([const LlmTextDelta('stopped'), const LlmCompleted()]);
@@ -3884,7 +3903,7 @@ void main() {
     broker.resolveApproval(request.id, const ApprovalDecision.deny());
     await finished;
 
-    expect(broker.pendingApprovals(chatId), isEmpty);
+    expect(broker.pendingApprovals(chatId), hasLength(0));
     final tool = (await hub.chats.messages(chatId))
         .firstWhere((m) => m.role == MessageRole.tool);
     expect(tool.text, contains('rejected'));
@@ -4030,6 +4049,7 @@ void main() {
       addTearDown(questions.cancel);
       final session = hub.session(chatId);
       await session.restoreUnanswered();
+      await session.continueAfterStepLimit();
       await waitUntil(() => seen.contains('third?'));
       expect(broker.pendingQuestions(chatId).map((q) => q.text).toSet(), {
         'second?',
@@ -4168,11 +4188,20 @@ void main() {
 
     await hub.resumeAfterRestart();
 
-    // Старт не показывает карточку и не зовёт модель: запись ещё ждёт открытия чата.
+    // Старт не запускает работу сам: ход предложен, но модель и инструменты
+    // ждут явного продолжения.
     expect(broker.pendingApprovals(chatId), isEmpty);
     expect(broker.pendingQuestions(chatId), isEmpty);
-    expect(hub.runningChatIds, {chatId});
+    expect(hub.runningChatIds, isEmpty);
     expect(llm.requests, isEmpty);
+    final restoredSession = hub.session(chatId);
+    expect(restoredSession.turnSnapshot.recovery?.isInterrupted, isTrue);
+
+    await restoredSession.continueAfterStepLimit();
+    await waitUntil(() => broker.pendingApprovals(chatId).isNotEmpty);
+    expect(broker.pendingApprovals(chatId).map((card) => card.id), [
+      'run-write',
+    ]);
 
     final early = await waitForToolIds(chatId, ['other', 'cmd']);
     expect(early.first.text, contains('present'));
@@ -4193,11 +4222,6 @@ void main() {
       ToolRunStatus.done,
     );
 
-    await hub.session(chatId).restoreUnanswered();
-
-    expect(broker.pendingApprovals(chatId).map((card) => card.id), [
-      'run-write',
-    ]);
     expect(
       (await hub.chats.toolRunsForChat(chatId))
           .where((run) => run.toolCallId == 'note'),
@@ -4230,7 +4254,7 @@ void main() {
     );
     expect(await hub.chats.waitingRuns(chatId), isEmpty);
     expect(llm.requests, hasLength(1));
-    expect(hub.runningChatIds, isEmpty);
+    expect(hub.runningChatIds, hasLength(0));
   });
 
   test('a card alone is not resumed until the chat opens', () async {
@@ -4270,6 +4294,10 @@ void main() {
 
     final session = hub.session(chatId);
     await session.restoreUnanswered();
+    expect(broker.pendingQuestions(chatId), hasLength(0));
+    expect(session.turnSnapshot.recovery?.isInterrupted, isTrue);
+    await session.continueAfterStepLimit();
+    await waitUntil(() => broker.pendingQuestions(chatId).isNotEmpty);
     expect(broker.pendingQuestions(chatId).map((question) => question.id), [
       'run-ask',
     ]);
@@ -4286,6 +4314,371 @@ void main() {
           .status,
       ToolRunStatus.done,
     );
+  });
+
+  test(
+    'durable turn reuses completed results and does not repeat a started write',
+    () async {
+      final chatId = await createChat();
+      final now = DateTime.now();
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: 'user-1',
+          chatId: chatId,
+          seq: 1,
+          role: MessageRole.user,
+          createdAt: now,
+          text: 'do two things',
+        ),
+      );
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: 'assistant-1',
+          chatId: chatId,
+          seq: 2,
+          role: MessageRole.assistant,
+          createdAt: now,
+          toolCalls: const [
+            ToolCallRef(
+              id: 'done',
+              name: 'read_file',
+              arguments: '{"path":"/srv/done.txt"}',
+            ),
+            ToolCallRef(
+              id: 'maybe-ran',
+              name: 'write_file',
+              arguments: '{"path":"/srv/maybe.txt","content":"x"}',
+            ),
+          ],
+        ),
+      );
+      await hub.chats.saveTurnCheckpoint(
+        TurnCheckpoint(
+          chatId: chatId,
+          turnId: 'user-1',
+          status: TurnCheckpointStatus.running,
+          step: 1,
+          currentToolName: 'write_file',
+          queue: const [
+            QueuedPrompt.user(
+              'queued after restart',
+              id: 'q1',
+              clientMessageId: 'client-q1',
+              kind: QueuedPromptKind.queue,
+            ),
+          ],
+          startedAt: now,
+          updatedAt: now,
+        ),
+      );
+      await hub.chats.saveToolIntent(
+        TurnToolIntent(
+          chatId: chatId,
+          turnId: 'user-1',
+          callId: 'done',
+          toolName: 'read_file',
+          status: TurnToolIntentStatus.done,
+          destructive: false,
+          resultText: 'saved read output',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await hub.chats.saveToolIntent(
+        TurnToolIntent(
+          chatId: chatId,
+          turnId: 'user-1',
+          callId: 'maybe-ran',
+          toolName: 'write_file',
+          status: TurnToolIntentStatus.running,
+          destructive: true,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+
+      await hub.resumeAfterRestart();
+
+      // Старт только предлагает продолжение: модель не вызывается, очередь
+      // видна, а прерванный ход попал во входящие.
+      expect(hub.runningChatIds, isEmpty);
+      expect(llm.requests, isEmpty);
+      final session = hub.session(chatId);
+      final recovery = session.turnSnapshot.recovery;
+      expect(recovery?.isInterrupted, isTrue);
+      expect(recovery?.queueLength, 1);
+      expect(
+        hub.attentionSnapshot.items
+            .singleWhere((item) => item.chatId == chatId)
+            .reasons,
+        contains(ChatAttentionReason.interrupted),
+      );
+      expect(
+        (await hub.chats.turnCheckpoint(chatId))?.status,
+        TurnCheckpointStatus.interrupted,
+      );
+
+      llm.script.add([const LlmTextDelta('finished'), const LlmCompleted()]);
+      final finished = session.events.firstWhere(
+        (event) => event is AgentTurnFinished,
+      );
+      await session.continueAfterStepLimit();
+      await finished;
+
+      final messages = await hub.chats.messages(chatId);
+      final tools = {
+        for (final message in messages)
+          if (message.role == MessageRole.tool)
+            message.toolCallId: message.text,
+      };
+      expect(tools['done'], 'saved read output');
+      expect(tools['maybe-ran'], contains('not executed again after restart'));
+      expect(
+        [
+          for (final message in messages)
+            if (message.role == MessageRole.user) message.text,
+        ],
+        ['do two things', 'queued after restart'],
+      );
+      // Завершённый результат не выполнялся заново: модель получила его из
+      // журнала намерений, а не из нового чтения файла.
+      final sent = llm.requests.single.messages;
+      expect(
+        sent.any((message) => message.content.contains('saved read output')),
+        isTrue,
+      );
+      expect(
+        sent.any(
+          (message) =>
+              message.content.contains('not executed again after restart'),
+        ),
+        isTrue,
+      );
+      expect(await hub.chats.turnCheckpoint(chatId), isNull);
+    },
+  );
+
+  test(
+    'dismissing a recovered turn closes calls and clears the inbox',
+    () async {
+      final chatId = await createChat();
+      final now = DateTime.now();
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: 'user-1',
+          chatId: chatId,
+          seq: 1,
+          role: MessageRole.user,
+          createdAt: now,
+          text: 'start',
+        ),
+      );
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: 'assistant-1',
+          chatId: chatId,
+          seq: 2,
+          role: MessageRole.assistant,
+          createdAt: now,
+          toolCalls: const [
+            ToolCallRef(
+              id: 'cmd',
+              name: 'run_command',
+              arguments: '{"command":"printf x"}',
+            ),
+          ],
+        ),
+      );
+      await hub.chats.saveTurnCheckpoint(
+        TurnCheckpoint(
+          chatId: chatId,
+          turnId: 'user-1',
+          status: TurnCheckpointStatus.running,
+          startedAt: now,
+          updatedAt: now,
+        ),
+      );
+      await hub.resumeAfterRestart();
+      final session = hub.session(chatId);
+      expect(session.turnSnapshot.recovery?.isInterrupted, isTrue);
+
+      await session.dismissRecovery();
+
+      expect(session.turnSnapshot.recovery, isNull);
+      expect(await hub.chats.turnCheckpoint(chatId), isNull);
+      await waitUntil(
+        () => hub.attentionSnapshot.items
+            .where((item) => item.chatId == chatId)
+            .every(
+              (item) => !item.reasons.contains(ChatAttentionReason.interrupted),
+            ),
+      );
+      expect(llm.requests, isEmpty);
+      final tool = (await hub.chats.messages(chatId))
+          .singleWhere((message) => message.role == MessageRole.tool);
+      expect(tool.text, contains('dismissed'));
+    },
+  );
+
+  test(
+    'recovered finish does not duplicate an already written result',
+    () async {
+      final chatId = await createChat();
+      final now = DateTime.now();
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: 'user-1',
+          chatId: chatId,
+          seq: 1,
+          role: MessageRole.user,
+          createdAt: now,
+          text: 'do two things',
+        ),
+      );
+      await hub.chats.insertMessage(
+        ChatMessage(
+          id: 'assistant-1',
+          chatId: chatId,
+          seq: 2,
+          role: MessageRole.assistant,
+          createdAt: now,
+          toolCalls: const [
+            ToolCallRef(
+              id: 'read',
+              name: ToolNames.readFile,
+              arguments: '{"path":"/srv/a.txt"}',
+            ),
+            ToolCallRef(
+              id: 'finish',
+              name: ToolNames.finish,
+              arguments: '{"summary":"done"}',
+            ),
+          ],
+        ),
+      );
+      await hub.chats.saveTurnCheckpoint(
+        TurnCheckpoint(
+          chatId: chatId,
+          turnId: 'user-1',
+          status: TurnCheckpointStatus.running,
+          step: 1,
+          startedAt: now,
+          updatedAt: now,
+        ),
+      );
+      await hub.chats.saveToolIntent(
+        TurnToolIntent(
+          chatId: chatId,
+          turnId: 'user-1',
+          callId: 'read',
+          toolName: ToolNames.readFile,
+          status: TurnToolIntentStatus.done,
+          destructive: false,
+          resultText: 'saved read output',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      await hub.chats.saveToolIntent(
+        TurnToolIntent(
+          chatId: chatId,
+          turnId: 'user-1',
+          callId: 'finish',
+          toolName: ToolNames.finish,
+          status: TurnToolIntentStatus.done,
+          destructive: false,
+          resultText: 'done',
+          resultFinish: true,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+
+      await hub.resumeAfterRestart();
+      final session = hub.session(chatId);
+      final finished = session.events.firstWhere(
+        (event) => event is AgentTurnFinished,
+      );
+      await session.continueAfterStepLimit();
+      await finished;
+
+      final tools = [
+        for (final message in await hub.chats.messages(chatId))
+          if (message.role == MessageRole.tool) message,
+      ];
+      expect(
+        tools.where((message) => message.toolCallId == 'read'),
+        hasLength(1),
+      );
+      expect(
+        tools.where((message) => message.toolCallId == 'finish'),
+        hasLength(1),
+      );
+      expect(await hub.chats.turnCheckpoint(chatId), isNull);
+    },
+  );
+
+  test('restored queue does not insert the same message twice', () async {
+    final chatId = await createChat();
+    final now = DateTime.now();
+    await hub.chats.insertMessage(
+      ChatMessage(
+        id: 'user-1',
+        chatId: chatId,
+        seq: 1,
+        role: MessageRole.user,
+        createdAt: now,
+        text: 'start',
+      ),
+    );
+    // Сообщение из очереди уже успело записаться до падения.
+    await hub.chats.insertMessage(
+      ChatMessage(
+        id: 'user-2',
+        chatId: chatId,
+        seq: 2,
+        role: MessageRole.user,
+        createdAt: now,
+        text: 'queued once',
+        clientMessageId: 'client-q1',
+      ),
+    );
+    await hub.chats.saveTurnCheckpoint(
+      TurnCheckpoint(
+        chatId: chatId,
+        turnId: 'user-1',
+        status: TurnCheckpointStatus.interrupted,
+        queue: const [
+          QueuedPrompt.user(
+            'queued once',
+            id: 'q1',
+            clientMessageId: 'client-q1',
+            kind: QueuedPromptKind.queue,
+          ),
+        ],
+        interruptedAt: now,
+        interruption: 'test',
+        startedAt: now,
+        updatedAt: now,
+      ),
+    );
+
+    final session = hub.session(chatId);
+    await session.restoreUnanswered();
+    llm.script.add([const LlmTextDelta('ok'), const LlmCompleted()]);
+    final finished = session.events.firstWhere(
+      (event) => event is AgentTurnFinished,
+    );
+    await session.continueAfterStepLimit();
+    await finished;
+
+    final users = [
+      for (final message in await hub.chats.messages(chatId))
+        if (message.role == MessageRole.user &&
+            message.clientMessageId == 'client-q1')
+          message,
+    ];
+    expect(users, hasLength(1));
   });
 
   test(
@@ -4337,10 +4730,15 @@ void main() {
         hub.settings,
       ).run(closedText: 'closed');
       await hub.resumeAfterRestart();
-      await waitForToolIds(chatId, ['other']);
+      expect(hub.runningChatIds, isEmpty);
       expect(broker.pendingQuestions(chatId), isEmpty);
 
       final session = hub.session(chatId);
+      await session.continueAfterStepLimit();
+      await waitForToolIds(chatId, ['other']);
+      await waitUntil(() => broker.pendingQuestions(chatId).isNotEmpty);
+      expect(broker.pendingQuestions(chatId), hasLength(1));
+
       final finished = session.events.firstWhere(
         (event) => event is AgentTurnFinished,
       );
@@ -4444,11 +4842,15 @@ void main() {
         (event) => event is AgentTurnFinished,
       );
       await hub.resumeAfterRestart();
+      expect(hub.runningChatIds, isEmpty);
 
-      final denied = await waitForToolIds(chatId, ['echo']);
-      expect(denied.single.text, contains('denied by policy'));
+      await session.continueAfterStepLimit();
+      await waitUntil(() => broker.pendingApprovals(chatId).isNotEmpty);
+      // Старая лента не знает, успела ли команда выполниться. Опасный вызов
+      // не повторяется автоматически, даже если политика его бы отклонила.
+      final skipped = await waitForToolIds(chatId, ['echo']);
+      expect(skipped.single.text, contains('not executed again after restart'));
 
-      await session.restoreUnanswered();
       expect(broker.pendingApprovals(chatId).map((card) => card.id), [
         'run-settings',
       ]);

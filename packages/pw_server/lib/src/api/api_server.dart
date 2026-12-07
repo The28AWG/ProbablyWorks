@@ -6725,6 +6725,12 @@ final class ApiServer {
               request.method == 'POST') {
             return _pauseTurn(request, chatId);
           }
+          if (rest.length == 3 &&
+              rest[2] == 'recovery' &&
+              request.method == 'DELETE') {
+            await _session(chatId).dismissRecovery();
+            return _json(request.response, HttpStatus.noContent, {});
+          }
         case 'scheduled-tasks':
           if (rest.length == 2 && request.method == 'GET') {
             return _scheduledTaskCount(request, chatId);
@@ -10281,6 +10287,7 @@ Map<String, Object?> _turnSnapshotJson(TurnSnapshot snapshot) => {
   'isRunning': snapshot.isRunning,
   'paused': snapshot.paused,
   'pauseRequested': snapshot.pauseRequested,
+  if (snapshot.recovery != null) 'recovery': snapshot.recovery!.toJson(),
 };
 
 Map<String, Object?> _undoJson(ActionUndo action) => {
@@ -10590,6 +10597,7 @@ bool _requestedBySession(
       'isRunning': value.isRunning,
       'paused': value.paused,
       'pauseRequested': value.pauseRequested,
+      if (value.recovery != null) 'recovery': value.recovery!.toJson(),
     },
   ),
   AgentRunChanged value => (

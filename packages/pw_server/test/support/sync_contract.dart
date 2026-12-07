@@ -570,6 +570,15 @@ const mutatingRoutes = <MutatingRouteContract>[
     note: 'Завершение шага приходит turnFinished с end=paused.',
   ),
   MutatingRouteContract(
+    'DELETE',
+    '/api/v1/chats/{id}/turn/recovery',
+    'event:turnSnapshot',
+    handler: '_routeChats',
+    note:
+        'Отказ от прерванного хода снимает recovery в turnSnapshot и '
+        'закрывает незавершённые вызовы.',
+  ),
+  MutatingRouteContract(
     'POST',
     '/api/v1/chats/{id}/forks',
     'area:chats',
@@ -1108,7 +1117,7 @@ const mutatingBranchBudget = <String, int>{
   '_route': 46,
   '_routeActions': 1,
   '_routeAttention': 5,
-  '_routeChats': 26,
+  '_routeChats': 27,
   '_routeClient': 32,
   '_routeCompanion': 5,
   '_routeDevicePush': 3,

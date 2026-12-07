@@ -611,18 +611,21 @@ class _ProblemInboxCard extends StatelessWidget {
       orElse: () => ChatAttentionReason.failed,
     );
     final title = switch (reason) {
+      ChatAttentionReason.interrupted => l10n.inboxProblemInterruptedTitle,
       ChatAttentionReason.stepLimit => l10n.notifyStepLimitTitle,
       ChatAttentionReason.budget => l10n.notifyBudgetTitle,
       ChatAttentionReason.stalled => l10n.notifyStalledTitle,
       _ => l10n.inboxProblemFailedTitle,
     };
     final message = switch (reason) {
+      ChatAttentionReason.interrupted => l10n.inboxProblemInterruptedBody,
       ChatAttentionReason.stepLimit => l10n.stepLimitReached,
       ChatAttentionReason.budget => l10n.turnBudgetReached,
       ChatAttentionReason.stalled => l10n.progressStalled,
       _ => l10n.inboxProblemFailedBody,
     };
     final canContinue = reason != ChatAttentionReason.failed;
+    final interrupted = reason == ChatAttentionReason.interrupted;
     final label = _InboxBody._chatLabel(
       item,
       host,
@@ -631,8 +634,8 @@ class _ProblemInboxCard extends StatelessWidget {
     final snoozeSupported = cubit.state.snoozeSupported;
     return ActionCard(
       title: title,
-      icon: Icons.error_outline,
-      tone: AppTone.danger,
+      icon: interrupted ? Icons.restore : Icons.error_outline,
+      tone: interrupted ? AppTone.warning : AppTone.danger,
       actions: [
         TextButton(
           onPressed: () => openChat(context, item.chatId),

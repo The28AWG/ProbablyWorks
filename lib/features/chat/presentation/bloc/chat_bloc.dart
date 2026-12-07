@@ -30,6 +30,7 @@ import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/data/host_repository.dart';
@@ -110,6 +111,12 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       (event, emit) => _applyHandoffOwner(event.owner, emit),
     );
     on<ChatContinued>((_, _) async => _session?.continueAfterStepLimit());
+    on<ChatRecoveryDismissed>((_, emit) async {
+      await _session?.dismissRecovery();
+      if (isClosed) return;
+      emit(state.copyWith(clearRecovery: true, paused: false));
+      await _reload(emit);
+    });
     on<ChatRegenerateRequested>((_, _) async {
       await _session?.regenerateLast();
     });
@@ -450,6 +457,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         isRunning: _session?.isRunning ?? false,
         paused: _session?.turnSnapshot.paused ?? false,
         pauseRequested: _session?.turnSnapshot.pauseRequested ?? false,
+        recovery: _session?.turnSnapshot.recovery,
         queue: _visibleQueueItems(chatId: event.chatId),
         pendingActions: _outboxActions(event.chatId),
         approvals: _hub.broker.pendingApprovals(event.chatId),
@@ -534,6 +542,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       isRunning: session.isRunning,
       paused: session.turnSnapshot.paused,
       pauseRequested: session.turnSnapshot.pauseRequested,
+      recovery: session.turnSnapshot.recovery,
       queue: session.queue,
       draft: draft.text,
       attachments: draft.attachments,
@@ -835,6 +844,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       isRunning: _session?.isRunning ?? false,
       paused: _session?.turnSnapshot.paused ?? false,
       pauseRequested: _session?.turnSnapshot.pauseRequested ?? false,
+      recovery: _session?.turnSnapshot.recovery,
       queue: _visibleQueueItems(chatId: event.chatId),
       pendingActions: _outboxActions(event.chatId),
       loading: false,
@@ -2814,6 +2824,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             stalledReached: false,
             paused: false,
             pauseRequested: false,
+            clearRecovery: true,
             clearFailure: true,
           ),
         );
@@ -2842,6 +2853,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             stalledReached: end == TurnEnd.stalled,
             paused: end == TurnEnd.paused,
             pauseRequested: false,
+            clearRecovery: true,
             queue: _visibleQueueItems(),
             actionNotices: notices,
           ),
@@ -2856,6 +2868,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
         :final isRunning,
         :final paused,
         :final pauseRequested,
+        :final recovery,
       ):
         _stream.value = _stream.value.copyWith(
           text: text,
@@ -2866,6 +2879,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             isRunning: isRunning,
             paused: paused,
             pauseRequested: pauseRequested,
+            recovery: recovery,
+            clearRecovery: recovery == null,
           ),
         );
       case AgentTextDelta(:final text, :final reset):

@@ -313,6 +313,86 @@ class ChatAttentionSnoozes extends Table {
   Set<Column<Object>> get primaryKey => {chatId};
 }
 
+/// Сохранённый ход агента, который должен пережить падение демона.
+///
+/// Одна строка на чат: одновременно выполняется не больше одного хода. Здесь
+/// лежит то, чего нет в сообщениях — очередь, ожидающие карточки, шаг и
+/// подпись источника. Результаты инструментов остаются в [ToolRuns], а
+/// намерения перед их выполнением — в [TurnToolIntents].
+@DataClassName('TurnCheckpointRow')
+class TurnCheckpoints extends Table {
+  TextColumn get chatId =>
+      text().references(Chats, #id, onDelete: KeyAction.cascade)();
+
+  /// Пользовательское сообщение, которым открыт ход. Null у старого
+  /// чекпоинта, созданного из ленты без явной связи.
+  TextColumn get turnId => text().nullable()();
+
+  /// `running`, `paused` или `interrupted`.
+  TextColumn get status => text()();
+
+  IntColumn get step => integer().withDefault(const Constant(0))();
+  TextColumn get currentToolName => text().nullable()();
+
+  /// JSON-список [QueuedPrompt], ещё не влитых в историю.
+  TextColumn get queue => text().withDefault(const Constant('[]'))();
+
+  /// JSON-список id запусков, которые ждут подтверждения или ответа.
+  TextColumn get pendingRunIds => text().withDefault(const Constant('[]'))();
+
+  DateTimeColumn get interruptedAt => dateTime().nullable()();
+
+  /// Причина прерывания для интерфейса. Техническая строка, не перевод.
+  TextColumn get interruption => text().nullable()();
+
+  /// Подпись источника ([ActionOrigin.toJson]) в виде JSON.
+  TextColumn get origin => text().nullable()();
+
+  /// Все ли вызовы хода записаны в [TurnToolIntents]. false — чекпоинт
+  /// собран из старой ленты после обновления, и опасный вызов без записи
+  /// нельзя повторять автоматически.
+  BoolColumn get writeAhead => boolean().withDefault(const Constant(false))();
+
+  DateTimeColumn get startedAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {chatId};
+}
+
+/// Write-ahead журнал вызовов инструментов одного хода.
+///
+/// Запись появляется до выполнения и обновляется после. По ней после падения
+/// можно понять, что результат уже получен, а какой опасный вызов начался, но
+/// не доказал завершение. Такой вызов не повторяется без нового решения
+/// пользователя.
+@DataClassName('TurnToolIntentRow')
+@TableIndex(name: 'turn_tool_intents_turn', columns: {#chatId, #turnId})
+class TurnToolIntents extends Table {
+  TextColumn get chatId =>
+      text().references(Chats, #id, onDelete: KeyAction.cascade)();
+  TextColumn get turnId => text()();
+  TextColumn get callId => text()();
+  TextColumn get toolName => text()();
+
+  /// `pending`, `running`, `done` или `skipped`.
+  TextColumn get status => text()();
+
+  /// Вызов может изменить Host, настройки или отложенные задачи.
+  BoolColumn get destructive => boolean().withDefault(const Constant(false))();
+
+  TextColumn get runId => text().nullable()();
+  TextColumn get resultText => text().nullable()();
+  BoolColumn get resultError => boolean().withDefault(const Constant(false))();
+  BoolColumn get resultFinish => boolean().withDefault(const Constant(false))();
+
+  DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {chatId, turnId, callId};
+}
+
 /// Общая пауза уведомлений («тихие часы»).
 ///
 /// Одна строка на агента, а не на чат: пауза выключает уведомления сразу на

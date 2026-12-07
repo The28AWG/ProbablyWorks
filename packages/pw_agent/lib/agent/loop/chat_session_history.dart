@@ -14,6 +14,19 @@ extension _ChatSessionHistory on ChatSession {
       _persistingClientMessages.add(clientMessageId);
     }
     try {
+      // Восстановленная очередь могла успеть записать сообщение до падения:
+      // повторная вставка упёрлась бы в уникальный индекс и оборвала
+      // продолжение хода.
+      if (clientMessageId != null) {
+        final existing = await _hub.chats.clientMessage(
+          chatId,
+          clientMessageId,
+        );
+        if (existing != null) {
+          _turnId ??= existing.id;
+          return;
+        }
+      }
       final chat = await _hub.chats.chat(chatId);
       if (chat == null) return;
       // Заметка идёт отдельным событием: текст пользователя остаётся тем, что
@@ -21,6 +34,10 @@ extension _ChatSessionHistory on ChatSession {
       final note = prompt.note;
       if (note != null) await _append(MessageRole.event, text: note);
       final messageId = ChatSession._uuid.v4();
+      // Первое пользовательское сообщение хода связывает чекпоинт с
+      // намерениями инструментов. Очередь может добавить ещё сообщения, но
+      // ход остаётся тем же.
+      _turnId ??= messageId;
       final revisions = await _hub.state.onUserMessage(chat, messageId);
       await _append(
         MessageRole.user,

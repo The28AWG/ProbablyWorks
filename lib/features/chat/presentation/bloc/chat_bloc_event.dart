@@ -124,6 +124,14 @@ final class ChatContinued extends ChatEvent {
   const ChatContinued();
 }
 
+/// Отказаться от сохранённого хода после падения демона.
+///
+/// Незавершённые вызовы закрываются как невыполненные, а следующий ход
+/// начинается с новой истории.
+final class ChatRecoveryDismissed extends ChatEvent {
+  const ChatRecoveryDismissed();
+}
+
 final class ChatRegenerateRequested extends ChatEvent {
   const ChatRegenerateRequested();
 }

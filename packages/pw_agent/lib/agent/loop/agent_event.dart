@@ -4,6 +4,7 @@ import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/turn/turn_changeset.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 
@@ -82,11 +83,15 @@ final class AgentTurnSnapshot extends AgentEvent {
     this.isRunning = true,
     this.paused = false,
     this.pauseRequested = false,
+    this.recovery,
   });
 
   final String text;
   final String reasoning;
   final bool isRunning;
+
+  /// Сохранённый ход, который ждёт явного продолжения. Null — такого хода нет.
+  final TurnRecovery? recovery;
 
   /// Ход остановлен паузой и ждёт продолжения.
   final bool paused;

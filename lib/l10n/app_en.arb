@@ -508,6 +508,14 @@
       }
     }
   },
+  "inboxProblemInterruptedTitle": "The turn was interrupted",
+  "@inboxProblemInterruptedTitle": {
+    "description": "Inbox card title when the daemon stopped in the middle of a turn."
+  },
+  "inboxProblemInterruptedBody": "The application closed while the agent was working. Open the chat to continue the turn or dismiss it.",
+  "@inboxProblemInterruptedBody": {
+    "description": "Inbox card explanation for a turn interrupted by a daemon restart."
+  },
   "inboxProblemFailedTitle": "The turn failed",
   "@inboxProblemFailedTitle": {
     "description": "Inbox card title when a turn ended with an error."
@@ -2430,6 +2438,49 @@
   "queueKindQueue": "Next turn",
   "@queueKindQueue": {
     "description": "Badge on a queued message that waits for the running turn to finish."
+  },
+  "chatRecoveryTitle": "Turn interrupted",
+  "@chatRecoveryTitle": {
+    "description": "Banner title in a chat that has a turn saved after a daemon restart."
+  },
+  "chatRecoveryBody": "The application closed while the agent was working. Completed work is saved; actions that may have run are not repeated automatically.",
+  "@chatRecoveryBody": {
+    "description": "Banner explaining that an interrupted turn can be continued safely."
+  },
+  "chatRecoveryPendingQueue": "Queued messages: {count}",
+  "@chatRecoveryPendingQueue": {
+    "description": "How many messages are still in the saved turn queue.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatRecoveryPendingApprovals": "Pending approvals: {count}",
+  "@chatRecoveryPendingApprovals": {
+    "description": "How many approvals are still waiting in the saved turn.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatRecoveryPendingQuestions": "Pending questions: {count}",
+  "@chatRecoveryPendingQuestions": {
+    "description": "How many questions are still waiting in the saved turn.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "chatRecoveryContinue": "Continue",
+  "@chatRecoveryContinue": {
+    "description": "Button that resumes a turn saved after a daemon restart."
+  },
+  "chatRecoveryDismiss": "Dismiss",
+  "@chatRecoveryDismiss": {
+    "description": "Button that refuses to resume an interrupted turn."
   },
   "chatPaused": "The agent is paused at a step boundary. Completed work is kept.",
   "@chatPaused": {

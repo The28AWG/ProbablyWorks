@@ -37,12 +37,14 @@ part 'app_database.g.dart';
     DeviceTrustConfigs,
     DevicePushRegistrations,
     ActionJournalEntries,
+    TurnCheckpoints,
+    TurnToolIntents,
   ],
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 41;
+  static const currentSchemaVersion = 42;
 
   static const _uuid = Uuid();
 
@@ -60,6 +62,7 @@ class AppDatabase extends _$AppDatabase {
       await _createScheduledTasksIndex();
       await _createActionJournalIndex();
       await _createToolRunsStatusIndex();
+      await _createTurnToolIntentsIndex();
     },
     onUpgrade: (m, from, to) async {
       // v2: таймаут подключения и результат последней проверки Host.
@@ -342,6 +345,14 @@ class AppDatabase extends _$AppDatabase {
           'approval_policy_revision = 1 WHERE trusted = 0',
         );
       }
+      // Версия 42: durable turn. Чекпоинт хода и журнал намерений
+      // инструментов переживают падение демона. Ход после старта не
+      // запускается сам: он превращается в предложение «продолжить».
+      if (from < 42) {
+        await m.createTable(turnCheckpoints);
+        await m.createTable(turnToolIntents);
+        await _createTurnToolIntentsIndex();
+      }
     },
   );
 
@@ -388,6 +399,13 @@ class AppDatabase extends _$AppDatabase {
       'ON action_journal_entries (expires_at)',
     );
   }
+
+  /// Индекс журнала намерений по ходу. Нужен восстановлению: оно читает
+  /// только вызовы незавершённого хода, а не всю историю инструментов.
+  Future<void> _createTurnToolIntentsIndex() => customStatement(
+    'CREATE INDEX IF NOT EXISTS turn_tool_intents_turn '
+    'ON turn_tool_intents (chat_id, turn_id)',
+  );
 
   /// Индекс по статусу запусков инструментов.
   ///

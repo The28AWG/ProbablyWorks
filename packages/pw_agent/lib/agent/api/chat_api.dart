@@ -10,6 +10,7 @@ import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/domain/chat_usage.dart';
 import 'package:pw_agent/core/domain/host.dart';
@@ -27,6 +28,7 @@ final class TurnSnapshot {
     this.isRunning = false,
     this.paused = false,
     this.pauseRequested = false,
+    this.recovery,
   });
 
   final String text;
@@ -38,6 +40,11 @@ final class TurnSnapshot {
 
   /// Пауза запрошена и ждёт границы шага.
   final bool pauseRequested;
+
+  /// Сохранённый ход, который можно продолжить. Null — незавершённого хода
+  /// нет. После падения демона ход не запускается сам: экран показывает это
+  /// предложение до явного действия пользователя.
+  final TurnRecovery? recovery;
 
   bool get isEmpty => text.isEmpty && reasoning.isEmpty;
 }
@@ -356,6 +363,14 @@ abstract interface class ChatSessionApi {
   Future<void> pause({ActionOrigin? origin});
 
   Future<void> continueAfterStepLimit();
+
+  /// Отказывается от сохранённого хода после падения демона.
+  ///
+  /// Незавершённые вызовы закрываются как невыполненные, чекпоинт и журнал
+  /// намерений удаляются, проблема снимается из входящих. Следующий ход
+  /// начинается с новой истории, а не продолжает оборванный шаг.
+  Future<void> dismissRecovery();
+
   Future<bool> regenerateLast();
 
   /// Отправить элемент очереди сейчас. false — действие не применено:

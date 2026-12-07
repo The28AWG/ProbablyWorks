@@ -80,6 +80,7 @@ class ChatState extends Equatable {
     this.stalledReached = false,
     this.paused = false,
     this.pauseRequested = false,
+    this.recovery,
     this.failure,
     this.failureModelMissing = false,
     this.failureNewChatOffline = false,
@@ -343,6 +344,14 @@ class ChatState extends Equatable {
   /// Пауза запрошена и ждёт ближайшей границы шага.
   final bool pauseRequested;
 
+  /// Сохранённый ход, который можно продолжить после падения демона.
+  ///
+  /// Пока поле не null, док показывает предложение «продолжить» и объясняет,
+  /// что уже выполненное сохранено, а опасные действия не повторятся сами.
+  final TurnRecovery? recovery;
+
+  bool get hasRecovery => recovery != null;
+
   final String? failure;
 
   /// Последняя ошибка — модель не найдена на сервере (см. [failureIsModelMissing]).
@@ -450,6 +459,8 @@ class ChatState extends Equatable {
     bool? stalledReached,
     bool? paused,
     bool? pauseRequested,
+    TurnRecovery? recovery,
+    bool clearRecovery = false,
     String? failure,
     bool? failureModelMissing,
     bool? failureNewChatOffline,
@@ -519,6 +530,7 @@ class ChatState extends Equatable {
     stalledReached: stalledReached ?? this.stalledReached,
     paused: paused ?? this.paused,
     pauseRequested: pauseRequested ?? this.pauseRequested,
+    recovery: clearRecovery ? null : (recovery ?? this.recovery),
     failure: clearFailure ? null : (failure ?? this.failure),
     failureModelMissing: failureModelMissing ?? this.failureModelMissing,
     failureNewChatOffline: failureNewChatOffline ?? this.failureNewChatOffline,
@@ -605,6 +617,7 @@ class ChatState extends Equatable {
     stalledReached,
     paused,
     pauseRequested,
+    recovery?.signature,
     failure,
     failureModelMissing,
     failureNewChatOffline,

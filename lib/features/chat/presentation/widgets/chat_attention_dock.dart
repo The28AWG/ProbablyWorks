@@ -303,6 +303,45 @@ class _DockBody extends StatelessWidget {
             ),
           ),
         ),
+      if (state.recovery case final recovery?)
+        _DockItem(
+          'turn-recovery',
+          AppBanner(
+            title: l10n.chatRecoveryTitle,
+            message: [
+              l10n.chatRecoveryBody,
+              if (recovery.queueLength > 0)
+                l10n.chatRecoveryPendingQueue(recovery.queueLength),
+              if (recovery.pendingApprovals > 0)
+                l10n.chatRecoveryPendingApprovals(recovery.pendingApprovals),
+              if (recovery.pendingQuestions > 0)
+                l10n.chatRecoveryPendingQuestions(recovery.pendingQuestions),
+            ].join('\n'),
+            icon: Icons.restore,
+            tone: AppTone.warning,
+            action: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: readOnly
+                      ? null
+                      : () => context.read<ChatBloc>().add(
+                          const ChatRecoveryDismissed(),
+                        ),
+                  child: Text(l10n.chatRecoveryDismiss),
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                FilledButton(
+                  onPressed: readOnly
+                      ? null
+                      : () =>
+                            context.read<ChatBloc>().add(const ChatContinued()),
+                  child: Text(l10n.chatRecoveryContinue),
+                ),
+              ],
+            ),
+          ),
+        ),
       if (state.pauseRequested)
         _DockItem(
           'pause-requested',

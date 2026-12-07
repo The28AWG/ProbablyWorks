@@ -16,6 +16,10 @@ extension _ChatSessionRuntime on ChatSession {
         ? _queue.drain()
         : _queue.drainWhere((item) => item.kind == QueuedPromptKind.steer);
     if (items.isEmpty) return;
+    // Пока элементы не стали сообщениями, они остаются частью чекпоинта.
+    // Иначе падение в этом окне потеряло бы ввод, который пользователь уже
+    // отправил и увидел в очереди.
+    _persistingQueue = items;
     _emitQueue();
     // Очередь снимается целиком до первой записи. Пока пишется первый элемент,
     // остальные уже не в очереди, но их сообщения ещё нет в БД: без этого
@@ -37,12 +41,15 @@ extension _ChatSessionRuntime on ChatSession {
     } finally {
       // `_persistPrompt` уже снимает свой id; повторное удаление безопасно.
       _persistingClientMessages.removeAll(clientMessageIds);
+      _persistingQueue = const [];
+      unawaited(_saveCheckpoint());
     }
   }
 
   void _emitQueue() {
     _queueRevision++;
     _emit(AgentQueueChanged(chatId, _queue.items, revision: _queueRevision));
+    unawaited(_saveCheckpoint());
   }
 
   // ---- background --------------------------------------------------------
@@ -88,8 +95,11 @@ extension _ChatSessionRuntime on ChatSession {
       _emitQueue();
       return;
     }
+    await _abandonCheckpointForNewTurn();
     _beginTurn();
+    _turnId = null;
     await _append(MessageRole.event, text: text);
+    await _saveCheckpoint();
     unawaited(_runTurn());
   }
 

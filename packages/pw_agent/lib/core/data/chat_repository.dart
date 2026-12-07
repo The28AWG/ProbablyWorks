@@ -4,11 +4,14 @@ import 'package:drift/drift.dart';
 import 'package:injectable/injectable.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/draft_persistence.dart';
+import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/session_state.dart';
+import 'package:pw_agent/agent/loop/prompt_queue.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/core/db/app_database.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
 
@@ -31,6 +34,8 @@ class ChatRepository implements DraftPersistence {
   $ChatAttentionStatesTable get _attentionTable => _db.chatAttentionStates;
   $ChatAttentionSnoozesTable get _snoozeTable => _db.chatAttentionSnoozes;
   $NotificationPausesTable get _pauseTable => _db.notificationPauses;
+  $TurnCheckpointsTable get _turnCheckpointsTable => _db.turnCheckpoints;
+  $TurnToolIntentsTable get _turnToolIntentsTable => _db.turnToolIntents;
   $MessagesTable get _messagesTable => _db.messages;
   $ToolRunsTable get _toolRunsTable => _db.toolRuns;
   $SessionRevisionsTable get _sessionRevisionsTable => _db.sessionRevisions;
@@ -490,6 +495,25 @@ class ChatRepository implements DraftPersistence {
             ))
             .getSingleOrNull();
     return row != null;
+  }
+
+  /// Сообщение, уже записанное с этим клиентским id. Null — отправки ещё нет.
+  ///
+  /// Нужно восстановлению очереди: элемент, который успел стать сообщением до
+  /// падения, не должен вставляться второй раз (уникальный индекс отверг бы
+  /// запись и уронил продолжение хода).
+  Future<ChatMessage?> clientMessage(
+    String chatId,
+    String clientMessageId,
+  ) async {
+    final row =
+        await (_db.select(_messagesTable)..where(
+              (t) =>
+                  t.chatId.equals(chatId) &
+                  t.clientMessageId.equals(clientMessageId),
+            ))
+            .getSingleOrNull();
+    return row == null ? null : _message(row);
   }
 
   Future<int> nextSeq(String chatId) async {
@@ -961,6 +985,176 @@ class ChatRepository implements DraftPersistence {
   /// разобрал его во входящих.
   Future<void> clearAttention(String chatId) =>
       (_db.delete(_attentionTable)..where((t) => t.chatId.equals(chatId))).go();
+
+  // ---- durable turn ------------------------------------------------------
+
+  /// Все сохранённые ходы на момент чтения. После старта демона по ним
+  /// строится предложение «продолжить», а не автоматический запуск работы.
+  Future<List<TurnCheckpoint>> turnCheckpoints() async =>
+      (await _db.select(_turnCheckpointsTable).get())
+          .map(_turnCheckpoint)
+          .toList();
+
+  /// Сохранённый ход чата. Null — ход завершён или ещё не начинался.
+  Future<TurnCheckpoint?> turnCheckpoint(String chatId) async {
+    final row = await (_db.select(
+      _turnCheckpointsTable,
+    )..where((t) => t.chatId.equals(chatId))).getSingleOrNull();
+    return row == null ? null : _turnCheckpoint(row);
+  }
+
+  /// Сохраняет чекпоинт. Пишет только одна сессия чата, поэтому конфликт двух
+  /// форм здесь не ожидается: запись идёт поверх единственной строки чата.
+  Future<void> saveTurnCheckpoint(TurnCheckpoint checkpoint) => _db
+      .into(_turnCheckpointsTable)
+      .insertOnConflictUpdate(
+        TurnCheckpointsCompanion.insert(
+          chatId: checkpoint.chatId,
+          turnId: Value(checkpoint.turnId),
+          status: checkpoint.status.name,
+          step: Value(checkpoint.step),
+          currentToolName: Value(checkpoint.currentToolName),
+          queue: Value(
+            jsonEncode([for (final item in checkpoint.queue) item.toJson()]),
+          ),
+          pendingRunIds: Value(jsonEncode(checkpoint.pendingRunIds)),
+          interruptedAt: Value(checkpoint.interruptedAt),
+          interruption: Value(checkpoint.interruption),
+          origin: Value(
+            checkpoint.origin == null
+                ? null
+                : jsonEncode(checkpoint.origin!.toJson()),
+          ),
+          writeAhead: Value(checkpoint.writeAhead),
+          startedAt: checkpoint.startedAt,
+          updatedAt: checkpoint.updatedAt,
+        ),
+      );
+
+  /// Удаляет чекпоинт и журнал намерений чата.
+  ///
+  /// Обе таблицы живут одним ходом: если чекпоинта больше нет, намерения
+  /// прошлого хода не должны участвовать в следующем восстановлении.
+  Future<void> clearTurnCheckpoint(String chatId) => _db.transaction(() async {
+    await (_db.delete(
+      _turnToolIntentsTable,
+    )..where((t) => t.chatId.equals(chatId))).go();
+    await (_db.delete(
+      _turnCheckpointsTable,
+    )..where((t) => t.chatId.equals(chatId))).go();
+  });
+
+  /// Намерения инструментов одного хода в порядке появления.
+  Future<List<TurnToolIntent>> toolIntents(
+    String chatId,
+    String turnId,
+  ) async =>
+      (await (_db.select(_turnToolIntentsTable)
+                ..where(
+                  (t) => t.chatId.equals(chatId) & t.turnId.equals(turnId),
+                )
+                ..orderBy([(t) => OrderingTerm.asc(t.createdAt)]))
+              .get())
+          .map(_toolIntent)
+          .toList();
+
+  /// Записывает намерение до выполнения. Повтор с тем же ключом обновляет
+  /// строку: это тот же вызов, а не второй.
+  Future<void> saveToolIntent(TurnToolIntent intent) => _db
+      .into(_turnToolIntentsTable)
+      .insertOnConflictUpdate(
+        TurnToolIntentsCompanion.insert(
+          chatId: intent.chatId,
+          turnId: intent.turnId,
+          callId: intent.callId,
+          toolName: intent.toolName,
+          status: intent.status.name,
+          destructive: Value(intent.destructive),
+          runId: Value(intent.runId),
+          resultText: Value(intent.resultText),
+          resultError: Value(intent.resultError),
+          resultFinish: Value(intent.resultFinish),
+          createdAt: intent.createdAt,
+          updatedAt: intent.updatedAt,
+        ),
+      );
+
+  static TurnCheckpoint _turnCheckpoint(TurnCheckpointRow row) =>
+      TurnCheckpoint(
+        chatId: row.chatId,
+        turnId: row.turnId,
+        status: TurnCheckpointStatus.fromStorage(row.status),
+        step: row.step,
+        currentToolName: row.currentToolName,
+        queue: _queueFromJson(row.queue),
+        pendingRunIds: _stringsFromJson(row.pendingRunIds),
+        interruptedAt: row.interruptedAt,
+        interruption: row.interruption,
+        origin: _originFromJson(row.origin),
+        writeAhead: row.writeAhead,
+        startedAt: row.startedAt,
+        updatedAt: row.updatedAt,
+      );
+
+  static TurnToolIntent _toolIntent(TurnToolIntentRow row) => TurnToolIntent(
+    chatId: row.chatId,
+    turnId: row.turnId,
+    callId: row.callId,
+    toolName: row.toolName,
+    status: TurnToolIntentStatus.fromStorage(row.status),
+    destructive: row.destructive,
+    runId: row.runId,
+    resultText: row.resultText,
+    resultError: row.resultError,
+    resultFinish: row.resultFinish,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  );
+
+  /// Очередь из JSON. Битые записи пропускаются по одной: один повреждённый
+  /// элемент не должен стирать остальную очередь.
+  static List<QueuedPrompt> _queueFromJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return [for (final item in decoded) ?_queuedPromptOrNull(item)];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  /// Один элемент очереди. Null — запись повреждена и пропускается.
+  static QueuedPrompt? _queuedPromptOrNull(Object? item) {
+    if (item is! Map) return null;
+    try {
+      return QueuedPrompt.fromJson(Map<String, dynamic>.from(item));
+    } on Object {
+      // Один битый элемент не должен стирать всю очередь.
+      return null;
+    }
+  }
+
+  static List<String> _stringsFromJson(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return [
+        for (final item in decoded)
+          if (item is String && item.isNotEmpty) item,
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  static ActionOrigin? _originFromJson(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return ActionOrigin.fromJson(jsonDecode(raw));
+    } on FormatException {
+      return null;
+    }
+  }
 
   // ---- snooze ------------------------------------------------------------
 

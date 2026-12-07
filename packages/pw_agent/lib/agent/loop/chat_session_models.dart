@@ -24,17 +24,6 @@ Set<String> _toolResultIds(List<ChatMessage> messages) => {
       message.toolCallId!,
 };
 
-/// Подтверждение или вопрос, который старт приложения не кладёт в брокер.
-class _ParkedCard {
-  _ParkedCard(this.run) : decision = Completer<WaitingDecision>();
-
-  final ToolRun run;
-  final Completer<WaitingDecision> decision;
-
-  /// Уже передана в брокер. Повторное открытие чата карточку не регистрирует снова.
-  var shown = false;
-}
-
 class _Prepared {
   const _Prepared({
     required this.chat,

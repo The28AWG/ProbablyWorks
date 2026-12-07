@@ -9,6 +9,7 @@ import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/context/utility_model.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/exec/command_executor.dart';
@@ -27,8 +28,10 @@ import 'package:pw_agent/agent/schedule/scheduled_task.dart';
 import 'package:pw_agent/agent/schedule/scheduled_task_repository.dart';
 import 'package:pw_agent/agent/subagent/subagent_manager.dart';
 import 'package:pw_agent/agent/tools/tool_catalog.dart';
+import 'package:pw_agent/agent/tools/tool_effect.dart';
 import 'package:pw_agent/agent/tools/tool_executor.dart';
 import 'package:pw_agent/agent/turn/turn_changeset_logic.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/agent/workspace/workspace_context_loader.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/chat_repository.dart';
@@ -53,6 +56,7 @@ part 'chat_session_turn.dart';
 part 'chat_session_context.dart';
 part 'chat_session_runtime.dart';
 part 'chat_session_history.dart';
+part 'chat_session_checkpoint.dart';
 
 part 'chat_session_models.dart';
 
@@ -118,6 +122,13 @@ class ChatSession {
   final _events = StreamController<AgentEvent>.broadcast();
   final PromptQueue _queue = PromptQueue();
 
+  /// Элементы, уже вынутые из очереди, но ещё не записанные сообщениями.
+  ///
+  /// Чекпоинт считает их частью очереди, пока запись не завершилась: падение
+  /// между опустошением очереди и вставкой сообщения не должно потерять ввод.
+  /// Повтор защищён `clientMessageId`.
+  List<QueuedPrompt> _persistingQueue = const [];
+
   /// Бинарные файлы сообщений, которые ещё не ушли модели (id сообщения → файлы).
   /// Байты не хранятся в БД: живут здесь до успешного ответа модели на первый запрос хода.
   final Map<String, List<LlmFilePart>> _inlineFiles = {};
@@ -178,6 +189,39 @@ class ChatSession {
   /// Устройство, с которого запросили паузу: попадает в `turnFinished`.
   ActionOrigin? _pauseOrigin;
 
+  /// Пользовательское сообщение текущего хода. Связывает чекпоинт с ходом,
+  /// к которому относятся намерения инструментов.
+  String? _turnId;
+
+  /// Устройство, с которого пришёл первый ввод текущего хода.
+  ActionOrigin? _turnOrigin;
+
+  /// Сохранённый ход, который ещё не завершён.
+  ///
+  /// После падения демона он читается из базы и превращается в предложение
+  /// «продолжить». Начатый в этом процессе ход тоже пишется сюда, чтобы
+  /// падение не потеряло очередь и ожидающие карточки.
+  TurnCheckpoint? _checkpoint;
+
+  /// Короткое описание сохранённого хода для экрана. Null — предлагать
+  /// продолжение нечего.
+  TurnRecovery? _recovery;
+
+  /// Шаг модели, который уже закончился. Попадает в чекпоинт.
+  int _checkpointStep = 0;
+
+  /// Инструмент, который выполняется сейчас или ждал решения.
+  String? _currentToolName;
+
+  /// Записи чекпоинта идут последовательно: очередь и шаг меняются из разных
+  /// мест, и более старый снимок не должен лечь поверх нового.
+  Future<void> _checkpointChain = Future<void>.value();
+
+  /// Повторный вход в открытие чата ждёт ту же загрузку предложения,
+  /// а не создаёт вторую: иначе гонка двух открытий дважды пишет
+  /// проблему и событие о прерванном ходе.
+  Future<void>? _restoreInFlight;
+
   CancelToken? _turnCancel;
   CancelToken? _stepCancel;
 
@@ -205,13 +249,6 @@ class ChatSession {
   final Set<String> _exactUsageModels = {};
 
   late final StreamSubscription _changesetSub;
-
-  /// Повторный вход в открытие чата ждёт ту же регистрацию карточек, а не вторую.
-  Future<void>? _restoreInFlight;
-
-  /// Карточки, которые ход уже ждёт, но в брокер ещё не положил.
-  /// Открытие чата их показывает. До этого зависимый вызов стоит, а независимый идёт.
-  final Map<String, _ParkedCard> _parked = {};
 
   /// Выполняющиеся отправки по `clientMessageId`.
   ///
@@ -297,6 +334,7 @@ class ChatSession {
     isRunning: _running,
     paused: _paused,
     pauseRequested: _pauseRequested,
+    recovery: _recovery,
   );
 
   /// Есть ли подписчик на события этой сессии (локальный UI или API-адаптер).
@@ -310,11 +348,11 @@ class ChatSession {
       // Пауза — наблюдаемое состояние: вытеснение потеряло бы кнопку
       // «Продолжить» до нового сообщения, хотя история уже сохранена.
       !_paused &&
+      _recovery == null &&
+      _restoreInFlight == null &&
       !hasEventListeners &&
       _queue.isEmpty &&
-      _parked.isEmpty &&
       _inlineFiles.isEmpty &&
-      _restoreInFlight == null &&
       _hub.registry.forChat(chatId).isEmpty &&
       !_hub.broker.waitingChatIds.contains(chatId) &&
       _hub.subagents.activeFor(chatId).isEmpty;
@@ -453,8 +491,14 @@ class ChatSession {
     // снимаем паузу, иначе баннер «Продолжить» остался бы висеть.
     _paused = false;
     if (!_running) {
+      // Сохранённый прерванный ход закрывается как невыполненный: новый ввод
+      // — это отказ от продолжения, а не ещё одна попытка тех же вызовов.
+      await _abandonCheckpointForNewTurn();
       _beginTurn();
+      _turnId = null;
+      _turnOrigin = origin;
       await _persistPrompt(prompt);
+      await _saveCheckpoint();
       unawaited(_runTurn());
       return;
     }
@@ -485,7 +529,10 @@ class ChatSession {
     if (_running) {
       _stepCancel?.cancel();
     } else {
+      await _abandonCheckpointForNewTurn();
       _beginTurn();
+      _turnId = null;
+      await _saveCheckpoint();
       unawaited(_runTurn());
     }
     return true;
@@ -555,8 +602,6 @@ class ChatSession {
     _pauseOrigin = null;
     _turnCancel?.cancel();
     _stepCancel?.cancel();
-    // Карточка ещё не в брокере: cancelChat её не видит, а планировщик ждёт это будущее.
-    _releaseParked();
     _hub.broker.cancelChat(chatId, origin: origin);
     await _hub.registry.stopChat(chatId);
     await _hub.subagents.stopChildren(chatId);
@@ -585,47 +630,30 @@ class ChatSession {
     _emit(AgentPauseChanged(chatId, requested: true));
   }
 
-  /// Показывает неотвеченные карточки этого чата и продолжает ход с места ожидания.
+  /// Готовит сохранённый ход к показу, но не запускает его.
   ///
-  /// Читает только этот чат: закрытые чаты не трогаем. Возвращается, когда карточки
-  /// уже в брокере, и не ждёт ответ. Повторный вызов во время того же хода ничего не делает.
-  /// Явный ответ, отказ и Stop записывают статус и больше не восстанавливаются.
-  ///
-  /// Карточки одного сообщения регистрируются все сразу. Планировщик доигрывает
-  /// остальные вызовы, не дожидаясь чужих ответов, и держит порядок только там,
-  /// где вызовы конфликтуют по ресурсам. Уже отвеченные повторно не открываются.
-  ///
-  /// Если ход уже продолжен после старта приложения, второй не запускается:
-  /// здесь только появляются карточки, которые старт сознательно не показывал.
+  /// Открытие чата загружает чекпоинт; карточки и незавершённые вызовы
+  /// появятся только после явного «продолжить», чтобы после падения демона
+  /// опасное действие не выполнилось за спиной пользователя.
   Future<void> restoreUnanswered() async {
     // Во время переноса ход начнётся после него: сейчас дерево копируется.
     if (_hub.isHandoffInProgress(chatId)) return;
-    if (_running) {
-      await _showParkedCards();
-      return;
-    }
+    if (_running) return;
+    await _restoreOnce(_loadCheckpointOffer);
+  }
+
+  /// Выполняет восстановление один раз: параллельные открытия и старт демона
+  /// ждут общий результат, а не пишут вторую проблему и событие.
+  Future<void> _restoreOnce(Future<void> Function() action) async {
     final inflight = _restoreInFlight;
     if (inflight != null) {
       await inflight;
-      // Ход уже идёт: карточки, отложенные стартом, пора показать.
-      // Ход не стартовал (в шаге были только карточки) — идём обычным путём ниже.
-      if (_running) {
-        await _showParkedCards();
-        return;
-      }
+      return;
     }
     final gate = Completer<void>();
     _restoreInFlight = gate.future;
     try {
-      final runs = await _hub.chats.waitingRuns(chatId);
-      if (runs.isEmpty || _running) return;
-      _beginTurn();
-      final turn = _turnCancel = CancelToken();
-      final reopened = <ReopenedWait>[];
-      for (final run in runs) {
-        reopened.add(await _hub.tools.reopenWaiting(run));
-      }
-      unawaited(_finishTurn(() => _resumeThenLoop(reopened, turn)));
+      await action();
     } finally {
       if (!gate.isCompleted) gate.complete();
       if (identical(_restoreInFlight, gate.future)) _restoreInFlight = null;
@@ -644,124 +672,12 @@ class ChatSession {
     return _unfinishedAssistant(messages) != null;
   }
 
-  /// Продолжает незакрытый шаг после старта приложения, не показывая карточки.
+  /// Принимает ход, оставшийся от прошлого процесса, и предлагает продолжить.
   ///
-  /// Процесс, который прервало закрытие, в ленту возвращается готовым результатом
-  /// и заново не запускается. Вызов без карточки стартует, как только закрыты его
-  /// зависимости, даже если чат никто не открыл. Вопрос и подтверждение ждут
-  /// открытия: до этого их нет в брокере, и зависимый вызов стоит вместе с ними.
-  /// Если выполнять больше нечего, ход не стартует: иначе чат выглядел бы занятым
-  /// из-за карточки, которой на экране ещё нет.
-  Future<void> resumeAfterRestart() async {
-    if (_running) return;
-    final inflight = _restoreInFlight;
-    if (inflight != null) {
-      await inflight;
-      if (_running) return;
-    }
-    final gate = Completer<void>();
-    _restoreInFlight = gate.future;
-    try {
-      if (_running) return;
-      final messages = await _messages();
-      final assistant = _unfinishedAssistant(messages);
-      if (assistant == null) return;
-      final answered = _toolResultIds(messages);
-      final runs = await _hub.chats.toolRunsForMessages([assistant.id]);
-      final recovered = <String, Future<ToolResult> Function()>{};
-      final parked = <ReopenedWait>[];
-      final parkedCalls = <String>{};
-      for (final run in runs) {
-        final callId = await _callIdFor(run);
-        if (answered.contains(callId)) continue;
-        if (run.status == ToolRunStatus.waitingApproval ||
-            run.status == ToolRunStatus.waitingUser) {
-          final card = _ParkedCard(run);
-          _parked[run.id] = card;
-          parkedCalls.add(callId);
-          parked.add(ReopenedWait(run, card.decision.future));
-          continue;
-        }
-        // Живого процесса уже нет: StartupRecovery перевёл его в interrupted
-        // либо запуск успел завершиться до записи в ленту. Повторно Host не трогаем.
-        recovered[callId] = () async => _recoveredResult(run);
-      }
-      // Одни карточки — не работа. Ход поднимет открытие чата и сразу покажет их.
-      // Иначе список чатов крутил бы спиннер у вопроса, которого ещё не видно.
-      var executable = false;
-      for (final call in assistant.toolCalls) {
-        if (answered.contains(call.id) || parkedCalls.contains(call.id)) {
-          continue;
-        }
-        executable = true;
-        break;
-      }
-      if (!executable) {
-        _parked.clear();
-        return;
-      }
-      _beginTurn();
-      final turn = _turnCancel = CancelToken();
-      unawaited(
-        _finishTurn(() async {
-          final end = await _resumeMessage(
-            assistant.id,
-            parked,
-            turn,
-            recovered: recovered,
-          );
-          if (end != null) return end;
-          return _loop(turn);
-        }),
-      );
-    } finally {
-      if (!gate.isCompleted) gate.complete();
-      if (identical(_restoreInFlight, gate.future)) _restoreInFlight = null;
-    }
-  }
-
-  /// Кладёт отложенные карточки в брокер. Регистрация синхронная: открытие чата
-  /// сразу читает список, не дожидаясь ответа. Повторный вызов карточки не двоит.
-  Future<void> _showParkedCards() async {
-    for (final card in _parked.values) {
-      if (card.shown) continue;
-      card.shown = true;
-      await _showParkedCard(card);
-    }
-  }
-
-  Future<void> _showParkedCard(_ParkedCard card) async {
-    final reopened = await _hub.tools.reopenWaiting(card.run);
-    unawaited(_forwardDecision(reopened.decision, card.decision));
-  }
-
-  /// Ответ брокера завершает будущее, которого планировщик ждёт с момента старта.
-  Future<void> _forwardDecision(
-    Future<WaitingDecision> from,
-    Completer<WaitingDecision> to,
-  ) async {
-    try {
-      final decision = await from;
-      if (!to.isCompleted) to.complete(decision);
-    } on Object catch (error, stack) {
-      if (!to.isCompleted) to.completeError(error, stack);
-    }
-  }
-
-  /// Карточки, которые ещё не показаны, получают отказ или пустой ответ.
-  /// Показанные закрывает [InteractionBroker.cancelChat]: он же завершит будущее.
-  void _releaseParked() {
-    for (final card in _parked.values) {
-      if (card.shown || card.decision.isCompleted) continue;
-      if (card.run.status == ToolRunStatus.waitingUser) {
-        card.decision.complete(const WaitingDecision.question(null));
-      } else {
-        card.decision.complete(
-          const WaitingDecision.approval(ApprovalDecision.deny()),
-        );
-      }
-    }
-  }
+  /// Ход не выполняется сам: инструменты и очередь ждут явного действия
+  /// пользователя. Прерванный ход попадает во «Входящие» как проблема, а его
+  /// чекпоинт остаётся в базе до продолжения или отказа.
+  Future<void> resumeAfterRestart() => _restoreOnce(recoverAfterRestart);
 
   /// Текст уже закончившегося запуска. Ошибка — всё, кроме обычного done
   /// без ошибки результата: прерванный процесс или неудачный ответ инструмента
@@ -782,20 +698,17 @@ class ChatSession {
     );
   }
 
-  /// Продолжить после лимита шагов, бюджета или паузы.
+  /// Продолжить после лимита шагов, бюджета, паузы или падения демона.
   ///
   /// Все случаи завершают ход одинаково, поэтому кнопка одна: новый ход
   /// получает свежий счётчик шагов и свежий бюджет и не требует нового
-  /// сообщения. Отложенная очередь следующего хода вливается до первого
-  /// запроса: иначе модель получила бы вопрос без новых данных.
+  /// сообщения. Если есть чекпоинт, он восстанавливает очередь, ожидающие
+  /// карточки и незавершённые вызовы: завершённые результаты не повторяются,
+  /// а начатые опасные действия ждут нового решения.
   Future<void> continueAfterStepLimit() async {
     _throwIfHandingOff();
     if (_running) return;
-    _pauseRequested = false;
-    _pauseOrigin = null;
-    _beginTurn();
-    if (_queue.isNotEmpty) await _drainQueue(includeQueued: true);
-    unawaited(_runTurn());
+    await _continueFromRecoveryOrStart();
   }
 
   /// Edit N: восстанавливает состояние «ДО» N, удаляет N и всё после, отправляет новый текст.
@@ -850,8 +763,11 @@ class ChatSession {
     )) {
       return false;
     }
+    await _abandonCheckpointForNewTurn();
     await _truncate(user, fromSelf: false, restoreBefore: false);
     _beginTurn();
+    _turnId = null;
+    await _saveCheckpoint();
     unawaited(_runTurn());
     return true;
   }

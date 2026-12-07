@@ -56,11 +56,54 @@ void main() {
   });
 }
 
-ProcessResult _run(List<String> args) => Process.runSync(
-  Platform.resolvedExecutable,
-  ['run', 'bin/api_log.dart', ...args],
-  workingDirectory: Directory.current.path,
-);
+ProcessResult _run(List<String> args) => Process.runSync(_dartExecutable(), [
+  'run',
+  'bin/api_log.dart',
+  ...args,
+], workingDirectory: _packageDirectory().path);
+
+/// Каталог пакета `pw_server`, из которого запускается `bin/api_log.dart`.
+///
+/// При `dart test` из каталога пакета это текущий каталог. При
+/// `flutter test packages/pw_server/test` из корня репозитория текущим
+/// остаётся корень, поэтому ищем пакет рядом с ним.
+Directory _packageDirectory() {
+  var directory = Directory.current;
+  while (true) {
+    if (File(p.join(directory.path, 'bin', 'api_log.dart')).existsSync()) {
+      return directory;
+    }
+    final nested = Directory(p.join(directory.path, 'packages', 'pw_server'));
+    if (File(p.join(nested.path, 'bin', 'api_log.dart')).existsSync()) {
+      return nested;
+    }
+    final parent = directory.parent;
+    if (parent.path == directory.path) return Directory.current;
+    directory = parent;
+  }
+}
+
+/// Dart VM, а не `flutter_tester`.
+///
+/// Под `flutter test` [Platform.resolvedExecutable] указывает на
+/// `flutter_tester`: запуск `flutter_tester run bin/api_log.dart` поднимает
+/// тестовый раннер и ждёт ввода, из-за чего тест зависает. CLI-тесту нужен
+/// настоящий `dart`; ищем его в SDK рядом с Flutter, а при обычном `dart test`
+/// сразу используем текущий исполняемый файл.
+String _dartExecutable() {
+  final resolved = Platform.resolvedExecutable;
+  if (p.basenameWithoutExtension(resolved) != 'flutter_tester') return resolved;
+  final name = Platform.isWindows ? 'dart.exe' : 'dart';
+  var directory = Directory(p.dirname(resolved));
+  while (true) {
+    final candidate = File(p.join(directory.path, 'bin', name));
+    if (candidate.existsSync()) return candidate.path;
+    final parent = directory.parent;
+    if (parent.path == directory.path) break;
+    directory = parent;
+  }
+  return name;
+}
 
 Map<String, Object?> _entry({
   required int status,

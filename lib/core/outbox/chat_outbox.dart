@@ -352,15 +352,63 @@ final class ChatOutbox {
       await _cancel(action, PendingCancelReason.cardGone);
       return false;
     }
-    final pending = api.broker
-        .pendingApprovals(action.chatId)
-        .any((request) => request.id == requestId);
+    final session = api.session(action.chatId);
+    var pending = _hasApproval(api, action.chatId, requestId);
+    if (!pending) {
+      // После перезапуска демона карточка ещё не в брокере: ход ждёт
+      // явного продолжения. Решение уже принято пользователем, поэтому
+      // будим ход и ждём появления карточки, а не отменяем действие.
+      final snapshot = session.turnSnapshot;
+      if (snapshot.recovery != null || snapshot.paused) {
+        pending = await _waitForApproval(
+          api,
+          action.chatId,
+          requestId,
+          session.continueAfterStepLimit,
+        );
+      }
+    }
     if (!pending) {
       await _cancel(action, PendingCancelReason.cardGone);
       return false;
     }
     await api.broker.resolveApproval(requestId, action.decision);
     return true;
+  }
+
+  static bool _hasApproval(ChatApi api, String chatId, String requestId) => api
+      .broker
+      .pendingApprovals(chatId)
+      .any((request) => request.id == requestId);
+
+  /// Будит ход и ждёт карточку, которую он регистрирует.
+  ///
+  /// Подписка создана до [start]: иначе событие, пришедшее сразу после
+  /// возврата, было бы потеряно. Таймаут ограничивает ожидание, а отсутствие
+  /// карточки затем отменяет действие.
+  Future<bool> _waitForApproval(
+    ChatApi api,
+    String chatId,
+    String requestId,
+    Future<void> Function() start,
+  ) async {
+    final result = Completer<bool>();
+    final sub = api.broker.approvalRequests
+        .where((request) => request.chatId == chatId && request.id == requestId)
+        .listen((_) {
+          if (!result.isCompleted) result.complete(true);
+        });
+    try {
+      await start();
+      await api.broker.refresh(chatId);
+      if (_hasApproval(api, chatId, requestId)) return true;
+      return await result.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => false,
+      );
+    } finally {
+      await sub.cancel();
+    }
   }
 
   /// Причина, по которой повтор уже не имеет смысла.

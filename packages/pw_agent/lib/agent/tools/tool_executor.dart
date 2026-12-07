@@ -224,6 +224,11 @@ class ToolExecutor {
     ToolNames.settingsUpdate: _resumeSelf,
   };
 
+  /// Встроенный ли инструмент. Внешний источник может менять что угодно,
+  /// поэтому восстановление хода считает его опасным до доказательства
+  /// обратного.
+  bool isBuiltinTool(String name) => _handlers.containsKey(name);
+
   /// Описания всех доступных инструментов: встроенные и внешние источники.
   List<LlmToolSpec> get specs => _registry.specs;
 

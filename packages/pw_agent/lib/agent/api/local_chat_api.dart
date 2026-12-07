@@ -31,6 +31,7 @@ import 'package:pw_agent/agent/exec/active_exec_registry.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_agent/agent/loop/chat_session.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
@@ -274,6 +275,13 @@ class LocalChatApi
   @override
   Future<void> dismissAttention(String chatId, {ActionOrigin? origin}) async {
     final record = await _hub.chats.attentionRecord(chatId);
+    // Проблема прерванного хода неотделима от чекпоинта: скрыть её в
+    // «Входящих» и оставить продолжение в чате значило бы показать два разных
+    // состояния одного хода. Отказ закрывает вызовы и снимает чекпоинт.
+    if (record?.turn == ChatAttentionTurn.interrupted) {
+      await _hub.session(chatId).dismissRecovery();
+      return;
+    }
     final title = (await _hub.chats.chat(chatId))?.title ?? '';
     await _hub.dismissAttention(chatId);
     if (record != null) {
@@ -1253,6 +1261,9 @@ final class _LocalChatSession implements ChatSessionApi {
 
   @override
   Future<void> continueAfterStepLimit() => _session.continueAfterStepLimit();
+
+  @override
+  Future<void> dismissRecovery() => _session.dismissRecovery();
 
   @override
   Future<bool> regenerateLast() => _session.regenerateLast();

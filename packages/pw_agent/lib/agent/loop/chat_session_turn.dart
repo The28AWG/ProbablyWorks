@@ -14,6 +14,9 @@ extension _ChatSessionTurn on ChatSession {
 
   Future<void> _runTurn() async {
     final turn = _turnCancel = CancelToken();
+    // Ход записан до первого шага модели: падение даже на первом запросе не
+    // должно оставить чат без предложения продолжить.
+    await _saveCheckpoint();
     await _finishTurn(() => _loop(turn));
   }
 
@@ -92,8 +95,6 @@ extension _ChatSessionTurn on ChatSession {
       _stepCancel = null;
       _historyWarm = false;
       _turnHistory = null;
-      // Решение уже записано в запуск. Следующее открытие читает базу, а не эту карту.
-      _parked.clear();
       // Источник остановки или паузы относится только к завершившемуся ходу:
       // следующий Stop без устройства не должен унаследовать чужую подпись.
       final stopOrigin = switch (end) {
@@ -108,6 +109,29 @@ extension _ChatSessionTurn on ChatSession {
       // Пауза — единственный конец, после которого ход можно продолжить без
       // нового сообщения. Все остальные завершения снимают это состояние.
       _paused = end == TurnEnd.paused;
+      if (end == TurnEnd.paused) {
+        // Пауза тоже должна пережить падение демона: очередь и незакрытые
+        // шаги остаются, а продолжение — явным действием пользователя.
+        // Подпись паузы уже снята с поля, поэтому возвращаем её в чекпоинт.
+        _turnOrigin = stopOrigin ?? _turnOrigin;
+        await _saveCheckpoint(status: TurnCheckpointStatus.paused);
+      } else {
+        // Обычный конец хода не предлагает восстановление: история уже
+        // содержит всё, что нужно следующему ходу. Ошибка очистки не должна
+        // превращать завершённый ход в сбой: устаревший чекпоинт безопаснее
+        // потерять, чем показать ложную ошибку.
+        try {
+          await _hub.chats.clearTurnCheckpoint(chatId);
+        } on Object catch (error) {
+          _log.warning('turn checkpoint cleanup skipped: $error');
+        }
+        _checkpoint = null;
+        _recovery = null;
+      }
+      _turnId = null;
+      _turnOrigin = null;
+      _currentToolName = null;
+      _checkpointStep = 0;
       if (hadPauseRequest && end != TurnEnd.paused) {
         // Запрос пришёл слишком поздно: ход успел завершиться сам. Остальные
         // окна должны убрать «Пауза запрошена», а не ждать её вечно.
@@ -143,38 +167,7 @@ extension _ChatSessionTurn on ChatSession {
     }
   }
 
-  /// Дожидается карточек вместе с остальными вызовами того же сообщения,
-  /// затем продолжает обычный цикл модели.
-  Future<TurnEnd> _resumeThenLoop(
-    List<ReopenedWait> items,
-    CancelToken turn,
-  ) async {
-    final order = <String>[];
-    final groups = <String, List<ReopenedWait>>{};
-    for (final item in items) {
-      groups
-          .putIfAbsent(item.run.messageId, () {
-            order.add(item.run.messageId);
-            return [];
-          })
-          .add(item);
-    }
-    for (final messageId in order) {
-      if (turn.isCancelled) {
-        await _closeUnanswered(
-          messageId,
-          await _answeredToolCallIds(),
-          'cancelled by the user',
-        );
-        return TurnEnd.stopped;
-      }
-      final end = await _resumeMessage(messageId, groups[messageId]!, turn);
-      if (end != null) return end;
-    }
-    return _loop(turn);
-  }
-
-  /// Карточки [items] либо уже в брокере, либо отложены до открытия чата.
+  /// Карточки [items] уже в брокере: продолжение показывает их и ждёт ответа.
   /// [recovered] — запуски, которые после перезапуска живыми не являются:
   /// их результат пишется в ленту, Host повторно не вызывается.
   /// Остальные вызовы сообщения идут по плану, не дожидаясь чужого ответа.
@@ -183,6 +176,7 @@ extension _ChatSessionTurn on ChatSession {
     List<ReopenedWait> items,
     CancelToken turn, {
     Map<String, Future<ToolResult> Function()> recovered = const {},
+    Map<String, Future<ToolResult> Function()> resumed = const {},
   }) async {
     final message = await _find(messageId);
     final calls = [
@@ -191,7 +185,7 @@ extension _ChatSessionTurn on ChatSession {
           LlmToolCall(id: call.id, name: call.name, arguments: call.arguments),
     ];
     final known = {for (final call in calls) call.id};
-    final resumed = <String, Future<ToolResult> Function()>{};
+    final waitingResumed = <String, Future<ToolResult> Function()>{};
     for (final item in items) {
       final callId = await _callIdFor(item.run);
       if (!known.contains(callId)) {
@@ -200,17 +194,19 @@ extension _ChatSessionTurn on ChatSession {
         if (result.finish) return TurnEnd.completed;
         continue;
       }
-      resumed[callId] = () => _completeReopened(item);
+      waitingResumed[callId] = () => _completeReopened(item);
     }
     for (final entry in recovered.entries) {
-      resumed.putIfAbsent(entry.key, () => entry.value);
+      waitingResumed.putIfAbsent(entry.key, () => entry.value);
+    }
+    for (final entry in resumed.entries) {
+      waitingResumed.putIfAbsent(entry.key, () => entry.value);
     }
     if (calls.isEmpty) return null;
     final ctx = await _toolContext(messageId);
     if (ctx == null) {
-      // Иначе отложенная карточка держит ход: показать её некому, хоста нет.
-      _releaseParked();
-      for (final entry in resumed.entries) {
+      // Иначе карточка держит ход: показать её некому, хоста нет.
+      for (final entry in waitingResumed.entries) {
         await _appendTool(entry.key, await entry.value());
       }
       await _closeUnanswered(
@@ -225,7 +221,7 @@ extension _ChatSessionTurn on ChatSession {
       ctx,
       turn,
       alreadyAnswered: await _answeredToolCallIds(),
-      resumed: resumed,
+      resumed: waitingResumed,
     );
   }
 
@@ -454,6 +450,10 @@ extension _ChatSessionTurn on ChatSession {
       // Пауза действует до нового шага: текущий уже доигран. Очередь и
       // steering остаются, продолжение заберёт их из того же места.
       if (_pauseRequested) return TurnEnd.paused;
+      // Шаг и очередь фиксируются до следующего запроса к модели. Падение
+      // во время ответа оставит понятный чекпоинт, а не «ход без шага».
+      _checkpointStep = steps;
+      await _saveCheckpoint();
       await _drainQueue();
 
       var prepared = await _prepare(limits);
@@ -651,9 +651,13 @@ extension _ChatSessionTurn on ChatSession {
           _canonicalToolPath(ctx.runtime, path, cwd: workspace),
       alreadyAnswered: alreadyAnswered,
       resumed: resumed,
-      execute: (call) => _hub.tools.execute(call, ctx),
+      execute: (call) => _executeToolWithIntent(call, ctx),
       commit: (call, result) async {
         await _appendTool(call.id, result);
+        // Результат мог прийти из уже подтверждённой карточки или из
+        // планировщика, который закрыл вызов без выполнения. Журнал
+        // намерений должен знать итог в любом случае.
+        await _markIntentDone(call, ctx, result);
         // Инструмент мог изменить AGENTS.md или skills: снимок workspace
         // перечитается на следующем шаге, а не останется устаревшим.
         if (_mayChangeWorkspace(call.name)) {

@@ -14,6 +14,7 @@ enum ChatAttentionReason {
   approval(priority: 0, decision: true),
   question(priority: 0, decision: true),
   editFiles(priority: 0, decision: true),
+  interrupted(priority: 1, problem: true),
   failed(priority: 1, problem: true),
   stepLimit(priority: 2, problem: true),
   budget(priority: 2, problem: true),
@@ -42,6 +43,8 @@ enum ChatAttentionReason {
 /// исчезать после перезапуска приложения. Курсор прочтения его не снимает:
 /// пользователь мог прочитать сообщение, но не продолжить работу.
 enum ChatAttentionTurn {
+  /// Демон упал посреди хода. Продолжение — явное действие пользователя.
+  interrupted,
   failed,
   stepLimit,
   budget,
@@ -57,6 +60,7 @@ enum ChatAttentionTurn {
   }
 
   ChatAttentionReason get reason => switch (this) {
+    ChatAttentionTurn.interrupted => ChatAttentionReason.interrupted,
     ChatAttentionTurn.failed => ChatAttentionReason.failed,
     ChatAttentionTurn.stepLimit => ChatAttentionReason.stepLimit,
     ChatAttentionTurn.budget => ChatAttentionReason.budget,

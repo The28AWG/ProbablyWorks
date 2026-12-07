@@ -56,6 +56,7 @@ import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/mcp/mcp_types.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/agent/turn/turn_file_kind.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
@@ -4931,6 +4932,7 @@ class RemoteAgentApi
             isRunning: snapshot.isRunning,
             paused: snapshot.paused,
             pauseRequested: snapshot.pauseRequested,
+            recovery: snapshot.recovery,
           ),
         );
       case 'pauseChanged':
@@ -4944,6 +4946,7 @@ class RemoteAgentApi
             isRunning: snapshot.isRunning,
             paused: snapshot.paused,
             pauseRequested: requested,
+            recovery: snapshot.recovery,
           );
         }
         _events.add(AgentPauseChanged(chatId, requested: requested));
@@ -5895,12 +5898,14 @@ TurnSnapshot _turnSnapshot(
   Map<String, dynamic> json, {
   bool paused = false,
   bool pauseRequested = false,
+  TurnRecovery? recovery,
 }) => TurnSnapshot(
   text: '${json['text'] ?? ''}',
   reasoning: '${json['reasoning'] ?? ''}',
   isRunning: json['isRunning'] != false,
   paused: json['paused'] == true || paused,
   pauseRequested: json['pauseRequested'] == true || pauseRequested,
+  recovery: recovery ?? TurnRecovery.fromJson(json['recovery']),
 );
 
 /// Конец хода из `turnFinished`.
@@ -7431,6 +7436,13 @@ final class _RemoteChatSession implements ChatSessionApi {
   @override
   Future<void> continueAfterStepLimit() async {
     await _api.sendJson('PUT', '/chats/$_chatId/turn');
+    await _api._trySyncSession(_chatId);
+  }
+
+  @override
+  Future<void> dismissRecovery() async {
+    await _api.sendJson('DELETE', '/chats/$_chatId/turn/recovery');
+    await _api._trySyncSession(_chatId);
   }
 
   @override

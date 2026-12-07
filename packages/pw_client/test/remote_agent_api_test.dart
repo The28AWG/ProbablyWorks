@@ -52,6 +52,7 @@ import 'package:pw_agent/agent/mcp/mcp_service.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/domain/host.dart';
@@ -1326,6 +1327,45 @@ void main() {
     );
     expect(session.isRunning, isFalse);
     expect(session.turnSnapshot.paused, isTrue);
+  });
+
+  test('keeps a durable turn recovery offer from SSE', () async {
+    await remote.startEvents();
+    await remote.eventsReady;
+    final session = remote.session('c1');
+    final seen = Completer<AgentTurnSnapshot>();
+    final sub = session.events.listen((event) {
+      if (event is AgentTurnSnapshot && !seen.isCompleted) {
+        seen.complete(event);
+      }
+    });
+    addTearDown(sub.cancel);
+    await remote.syncChatSubscriptions();
+
+    backend.emit(
+      const AgentTurnSnapshot(
+        'c1',
+        isRunning: false,
+        recovery: TurnRecovery(
+          chatId: 'c1',
+          status: TurnCheckpointStatus.interrupted,
+          step: 2,
+          currentToolName: 'run_command',
+          queueLength: 1,
+          pendingApprovals: 1,
+          pendingQuestions: 0,
+        ),
+      ),
+    );
+    await seen.future.timeout(const Duration(seconds: 3));
+
+    final recovery = session.turnSnapshot.recovery;
+    expect(recovery?.isInterrupted, isTrue);
+    expect(recovery?.step, 2);
+    expect(recovery?.currentToolName, 'run_command');
+    expect(recovery?.queueLength, 1);
+    expect(recovery?.pendingApprovals, 1);
+    expect(session.isRunning, isFalse);
   });
 
   test('keeps action origins from SSE on queue, cards and stop', () async {
