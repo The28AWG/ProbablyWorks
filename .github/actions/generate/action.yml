@@ -9,7 +9,7 @@ runs:
       run: flutter pub get
     - name: Generate localization
       shell: bash
-      run: flutter gen-l10n
+      run: tool/ci/gen_l10n.sh
     - name: Generate DI and routes
       shell: bash
       run: dart run build_runner build --delete-conflicting-outputs

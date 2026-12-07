@@ -6455,7 +6455,7 @@ final class _RemoteChatStore
         ChatStore,
         DraftRefreshSource,
         DraftCrdtPersistence,
-        DraftCollaborationApi {
+        DraftCollaborationPersistence {
   _RemoteChatStore(this._api);
 
   final RemoteAgentApi _api;

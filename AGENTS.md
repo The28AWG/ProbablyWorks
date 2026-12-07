@@ -39,9 +39,10 @@
    `dart run build_runner build --delete-conflicting-outputs`.
 6. Если приложение запущено через `flutter run`, после правок Dart-кода выполните hot reload или hot restart.
 
-Пакеты `packages/pw_agent`, `packages/pw_client`, `packages/pw_server`, `packages/virtual_host` и `packages/virtual_git` этими командами не покрываются.
-Каждый проверяют отдельно, из каталога пакета: `dart format lib test`, `dart analyze`,
-`dcm analyze lib test`, `dart test`.
+Пакеты `packages/*` проверяются `tool/ci/check_local.sh` и
+`tool/ci/test_packages.sh` целиком: `dart format ... packages`, `dart analyze`,
+`dcm analyze lib test` и тесты пакета. Отдельный запуск из каталога пакета нужен
+при отладке одного пакета; полный список команд приведён в README.
 
 Полная локальная проверка: `tool/ci/check_local.sh`; быстрый режим без тестов —
 `tool/ci/check_local.sh --quick`. Необязательный pre-push hook с DCM включается
@@ -72,7 +73,10 @@
 
 - Любая строка для пользователя добавляется сразу в `lib/l10n/app_en.arb` и `lib/l10n/app_ru.arb`.
   Тест `test/l10n/arb_parity_test.dart` проверяет совпадение ключей.
-- Dart-файлы переводов генерируются через `flutter gen-l10n`, руками их не правят.
+- У пакетов плагинов свои `lib/l10n/app_en.arb` и `app_ru.arb`; их ключи тоже
+  проверяет `arb_parity_test.dart`.
+- Dart-файлы переводов генерируются через `tool/ci/gen_l10n.sh` (корень и
+  пакеты), руками их не правят.
 - Технические значения (адрес хоста, имя модели, команда) можно не переводить.
 
 ## UI

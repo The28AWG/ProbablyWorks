@@ -413,16 +413,63 @@ void main() {
 
     expect((await tasks.byId(task.id))!.status, ScheduledTaskStatus.dispatched);
     final messages = await hub.chats.messages(chatId);
-    expect(
-      messages.any((m) => m.role == MessageRole.user && m.text == 'run later'),
-      isTrue,
-    );
+    final prompt = messages.singleWhere((m) => m.role == MessageRole.user);
+    expect(prompt.text, 'run later');
+    // Ключ идемпотентности позволяет повторить доставку после падения, не
+    // создавая второе сообщение.
+    expect(prompt.clientMessageId, 'scheduled:${task.id}');
     expect(
       messages.any((m) => m.role == MessageRole.assistant && m.text == 'done'),
       isTrue,
     );
     // Опоздание на минуту — обычная задержка тика, заметки быть не должно.
     expect(messages.where((m) => m.role == MessageRole.event), isEmpty);
+  });
+
+  test('a scheduled task answers a prompt persisted before a crash', () async {
+    final chatId = await createChat();
+    final tasks = ScheduledTaskRepository(db);
+    final task = await tasks.create(
+      chatId: chatId,
+      prompt: 'run later',
+      dueAt: DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+    );
+    // Имитируем падение после записи промпта и до `markDispatched`: сообщение
+    // уже в истории, а задача осталась `pending`. Повторный тик должен найти
+    // сообщение по clientMessageId, не вставить дубль, закрыть задачу и
+    // довести промпт до ответа агента.
+    await hub.chats.insertMessage(
+      ChatMessage(
+        id: 'persisted-before-crash',
+        chatId: chatId,
+        clientMessageId: 'scheduled:${task.id}',
+        seq: await hub.chats.nextSeq(chatId),
+        role: MessageRole.user,
+        createdAt: DateTime.now(),
+        text: 'run later',
+      ),
+    );
+    llm.script.add([const LlmTextDelta('done'), const LlmCompleted()]);
+
+    await TaskScheduler(hub, tasks).tick(awaitTurns: true);
+
+    expect((await tasks.byId(task.id))!.status, ScheduledTaskStatus.dispatched);
+    final messages = await hub.chats.messages(chatId);
+    final users = messages.where((m) => m.role == MessageRole.user).toList();
+    expect(users.single.id, 'persisted-before-crash');
+    final answers = messages
+        .where((m) => m.role == MessageRole.assistant)
+        .toList();
+    expect(answers, hasLength(1));
+    expect(answers.single.text, 'done');
+    // Повторный вызов ничего не запускает: последнее сообщение — уже ответ
+    // агента, а не промпт задачи.
+    expect(
+      await hub
+          .session(chatId)
+          .startTurnForPersistedPrompt('scheduled:${task.id}'),
+      isFalse,
+    );
   });
 
   test('a long overdue task notes how late it started', () async {

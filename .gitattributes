@@ -1,0 +1,3 @@
+# Скрипты запускаются в том числе на Windows-раннере: CRLF ломает shebang
+# и разбор bash, а git на Windows чекаутит текстовые файлы с core.autocrlf.
+*.sh text eol=lf

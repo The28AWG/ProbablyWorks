@@ -17,7 +17,7 @@ if [[ "$mode" != "full" && "$mode" != "--quick" ]]; then
 fi
 
 dart format --output=none --set-exit-if-changed lib test tool packages
-flutter gen-l10n
+tool/ci/gen_l10n.sh
 flutter analyze
 
 if ! command -v dcm >/dev/null 2>&1; then

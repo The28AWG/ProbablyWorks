@@ -222,11 +222,11 @@ class ChatDraftStore {
   }
 
   void _subscribeCollaboration(DraftPersistence backend) {
-    // ChatStore и DraftCollaborationApi — независимые контракты: старый
-    // backend не обязан уметь живые курсоры, а новый реализует оба.
-    final dynamic candidate = backend;
-    if (candidate is! DraftCollaborationApi) return;
-    final collaboration = candidate;
+    // Живые курсоры — отдельный маркер DraftCollaborationPersistence:
+    // старый backend не обязан их уметь, а удалённый реализует оба контракта
+    // и потому проходит проверку `is` без `dynamic`.
+    if (backend is! DraftCollaborationPersistence) return;
+    final collaboration = backend;
     _collaboration = collaboration;
     _crdtChangesSub = collaboration.draftCrdtChanges.listen(_applyRemoteCrdt);
     _presenceSub = collaboration.draftPresenceChanges.listen(_applyPresence);
@@ -502,7 +502,7 @@ class ChatDraftStore {
 
   bool get _supportsCrdt {
     if (_crdtUnsupported) return false;
-    final dynamic backend = _chats;
+    final backend = _chats;
     return backend is DraftCrdtPersistence;
   }
 
@@ -683,8 +683,7 @@ class ChatDraftStore {
       return false;
     }
     final doc = _crdt[id];
-    final dynamic candidate = backend;
-    if (doc == null || candidate is! DraftCrdtPersistence) {
+    if (doc == null || backend is! DraftCrdtPersistence) {
       // Backend без CRDT: текст сохранит обычный снимок. Таймер нужен, если
       // документ исчез между постановкой в очередь и этой записью.
       _dirty.add(id);
@@ -699,7 +698,7 @@ class ChatDraftStore {
       _dirty.add(id);
       return false;
     }
-    final crdt = candidate;
+    final crdt = backend;
     final version = doc.localVersion;
     // Что именно ушло на сервер. При подтверждённом слиянии это граница
     // применённого: если ответ ещё и сжал историю, переносить нужно только
@@ -829,8 +828,7 @@ class ChatDraftStore {
       return false;
     } on AgentApiException catch (error) {
       if (error.code == 'draft_conflict') {
-        final dynamic candidate = backend;
-        if (!_crdtUnsupported && candidate is DraftCrdtPersistence) {
+        if (!_crdtUnsupported && backend is DraftCrdtPersistence) {
           return _mergeDraftConflict(id, backend);
         }
         return _rememberConflict(id, backend, DraftConflictKind.draft);

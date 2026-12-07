@@ -588,7 +588,7 @@ void main() {
 }
 
 final class _CrdtBackend
-    implements DraftPersistence, DraftCrdtPersistence, DraftCollaborationApi {
+    implements DraftCrdtPersistence, DraftCollaborationPersistence {
   _CrdtBackend(this.now);
 
   final DateTime now;

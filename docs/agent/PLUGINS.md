@@ -68,11 +68,13 @@ plugin_api_ui   ← Flutter, зависит от plugin_api
 ## Локализация
 
 У пакета представления свои `lib/l10n/app_en.arb`, `app_ru.arb` и `l10n.yaml`.
-После изменения ARB выполните в каталоге пакета:
+После изменения ARB выполните из корня репозитория:
 
 ```bash
-flutter gen-l10n
+tool/ci/gen_l10n.sh
 ```
+
+Скрипт обновляет корневую локализацию и все пакеты с `l10n.yaml`.
 
 Делегат представления регистрируется в `lib/app/locale/app_localization_delegates.dart`.
 Строки в UI берутся по контексту:

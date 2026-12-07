@@ -11,6 +11,23 @@ Set<String> _messageKeys(Map<String, dynamic> arb) => {
     if (!key.startsWith('@')) key,
 };
 
+/// ARB-пары пакетов представлений: у них свои `l10n.yaml` и делегаты.
+///
+/// Корневой `flutter gen-l10n` их не обновляет, поэтому расхождение ключей
+/// нужно ловить тестом, а не глазами в ревью.
+List<(String, Map<String, dynamic>, Map<String, dynamic>)> _pluginArbs() {
+  final result = <(String, Map<String, dynamic>, Map<String, dynamic>)>[];
+  for (final package in Directory(
+    'packages',
+  ).listSync().whereType<Directory>()) {
+    final enFile = File('${package.path}/lib/l10n/app_en.arb');
+    final ruFile = File('${package.path}/lib/l10n/app_ru.arb');
+    if (!enFile.existsSync() || !ruFile.existsSync()) continue;
+    result.add((package.path, _readArb(enFile.path), _readArb(ruFile.path)));
+  }
+  return result;
+}
+
 /// Исходники, где ищутся обращения к строкам. Генерация локализации
 /// исключена: в ней есть геттер для каждого ключа, и проверка теряет смысл.
 String _applicationCode() {
@@ -77,4 +94,40 @@ void main() {
     ];
     expect(unused, isEmpty, reason: 'unused l10n keys: ${unused.join(', ')}');
   });
+
+  for (final (path, pluginEn, pluginRu) in _pluginArbs()) {
+    test('$path: ru and en contain the same message keys', () {
+      expect(_messageKeys(pluginRu), _messageKeys(pluginEn));
+    });
+
+    test('$path: every message has a description in both locales', () {
+      for (final (locale, arb) in [('en', pluginEn), ('ru', pluginRu)]) {
+        final missing = [
+          for (final key in _messageKeys(arb))
+            if (!(arb['@$key'] is Map &&
+                (arb['@$key'] as Map)['description'] is String))
+              key,
+        ];
+        expect(
+          missing,
+          isEmpty,
+          reason: '$path: missing @key.description in app_$locale.arb',
+        );
+      }
+    });
+
+    test('$path: placeholders declared in en exist in ru', () {
+      for (final key in _messageKeys(pluginEn)) {
+        final meta = pluginEn['@$key'];
+        if (meta is! Map || meta['placeholders'] is! Map) continue;
+        for (final name in (meta['placeholders'] as Map).keys) {
+          expect(
+            (pluginRu[key] as String).contains('{$name}'),
+            isTrue,
+            reason: '$path: $key lacks placeholder {$name} in ru',
+          );
+        }
+      }
+    });
+  }
 }

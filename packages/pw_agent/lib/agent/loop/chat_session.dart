@@ -772,6 +772,38 @@ class ChatSession {
     return true;
   }
 
+  /// Запускает ход для промпта, который уже записан, но ход после него не
+  /// начинался.
+  ///
+  /// Нужен повторной доставке отложенной задачи: [submit] с тем же
+  /// `clientMessageId` возвращает исход первой попытки и второй ход не
+  /// запускает. Если процесс упал между записью промпта и стартом хода,
+  /// сообщение осталось последним и без ответа, и только этот метод доводит
+  /// его до ответа.
+  ///
+  /// false — ход уже идёт, последнее сообщение не принадлежит запрошенной
+  /// отправке или ход по нему восстанавливается отдельно.
+  Future<bool> startTurnForPersistedPrompt(String clientMessageId) async {
+    _throwIfHandingOff();
+    if (_running) return false;
+    final messages = await _messages();
+    final last = messages.isEmpty ? null : messages.last;
+    if (last == null ||
+        last.role != MessageRole.user ||
+        last.clientMessageId != clientMessageId) {
+      return false;
+    }
+    // Незавершённый ход восстанавливает пользователь: новый ход поверх него
+    // потерял бы журнал вызовов и уже сделанную работу.
+    if (_unfinishedAssistant(messages) != null) return false;
+    await _abandonCheckpointForNewTurn();
+    _beginTurn();
+    _turnId = null;
+    await _saveCheckpoint();
+    unawaited(_runTurn());
+    return true;
+  }
+
   /// Delete-after N: оставляет N, удаляет всё после, состояние — как после N.
   Future<void> deleteAfter(String messageId) async {
     if (_running) throw StateError('cannot delete while the agent is running');

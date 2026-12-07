@@ -32,7 +32,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.50.0
+          flutter-version: 3.50.2
           channel: stable
           cache: true
 
@@ -47,7 +47,7 @@ jobs:
         run: flutter pub get
 
       - name: Generate localization
-        run: flutter gen-l10n
+        run: tool/ci/gen_l10n.sh
 
       - name: Generate DI and routes
         run: dart run build_runner build --delete-conflicting-outputs
@@ -55,6 +55,19 @@ jobs:
       - name: Generate agent DI
         working-directory: packages/pw_agent
         run: dart run build_runner build --delete-conflicting-outputs
+
+      # Сгенерированные DI и локализация плагинов хранятся в репозитории:
+      # проверяем, что после генерации они не изменились. Иначе исходники и
+      # закоммиченный код разъедутся, и сборка возьмёт старую конфигурацию.
+      - name: Check generated sources are up to date
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- \
+            lib/app/di/injection_native.config.dart \
+            packages/pw_agent/lib/agent_di.config.dart \
+            packages/plugin_declarative_commands/lib/l10n/generated \
+            packages/plugin_declarative_http/lib/l10n/generated \
+            packages/plugin_web/lib/l10n/generated
 
       - name: Check formatting
         run: dart format --output=none --set-exit-if-changed lib test tool packages
@@ -97,7 +110,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: 3.50.0
+          flutter-version: 3.50.2
           channel: stable
           cache: true
 

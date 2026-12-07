@@ -53,6 +53,14 @@ final class RemoteVoiceActions implements VoiceRemoteActions {
     // Вторая неудача — настоящий конфликт, и пульт честно сообщает об ошибке,
     // а не затирает чужой текст.
     final store = _chat.chatStore;
+    // Приводим backend к базовому DraftPersistence: его реализует ChatStore,
+    // поэтому проверка `is DraftCollaborationPersistence` ниже связана с ним
+    // и не выглядит для DCM проверкой заведомо чужих типов.
+    final DraftPersistence draftStore = store;
+    final collaboration = draftStore is DraftCollaborationPersistence
+        ? draftStore
+        : null;
+    final sessionId = collaboration?.currentSessionId;
     for (var attempt = 0; attempt < 2; attempt++) {
       // Для удалённого клиента `chatForDraft` читает только запись чата, без
       // каталога моделей, расхода и проекта. Пульту нужен черновик и ревизия.
@@ -64,19 +72,14 @@ final class RemoteVoiceActions implements VoiceRemoteActions {
       }
       final existing = chat.draft.text.trimRight();
       final next = existing.isEmpty ? text : '$existing\n$text';
-      // ChatStore и DraftCrdtPersistence — независимые контракты: старый
-      // backend не обязан уметь CRDT, а новый реализует оба.
-      // ignore: avoid-unrelated-type-assertions
-      if (!_crdtUnsupported && store is DraftCrdtPersistence) {
+      // ChatStore и DraftCrdtPersistence связаны через DraftPersistence:
+      // старый backend не обязан уметь CRDT, а новый реализует оба.
+      if (!_crdtUnsupported && draftStore is DraftCrdtPersistence) {
         // Слияние не конфликтует с набором на десктопе: продиктованный
         // фрагмент становится обычными символами, а чужие остаются. Сайт
         // уникален для команды: два пульта или два одновременных вызова с
         // одинаковым счётчиком не должны получить одинаковые id и потерять
         // часть текста.
-        final dynamic candidate = store;
-        final sessionId = candidate is DraftCollaborationApi
-            ? candidate.currentSessionId
-            : null;
         final siteId = sessionId == null || sessionId.isEmpty
             ? 'voice-${const Uuid().v4()}'
             : '$sessionId/${const Uuid().v4()}';
@@ -90,10 +93,7 @@ final class RemoteVoiceActions implements VoiceRemoteActions {
             ..applyText(desired);
           final DraftCrdtMergeResult result;
           try {
-            result = await (store as DraftCrdtPersistence).mergeDraftCrdt(
-              chatId,
-              document.state,
-            );
+            result = await draftStore.mergeDraftCrdt(chatId, document.state);
           } on AgentApiException catch (error) {
             // Старый демон без маршрута CRDT: дописываем полным снимком, как
             // раньше. Остальные ошибки (сеть, конфликт) не маскируем.

@@ -910,6 +910,13 @@ void main() {
     expect(editsRevision, 2);
   });
 
+  test('remote chat store advertises draft collaboration', () {
+    // ChatDraftStore подписывается на живые обновления только у backend'а,
+    // реализующего маркер: без него курсоры и CRDT-потоки молча пропадут.
+    expect(remote.chatStore, isA<DraftCollaborationPersistence>());
+    expect(remote.chatStore, isA<DraftCrdtPersistence>());
+  });
+
   test('loads and merges CRDT draft state over HTTP', () async {
     final state = DraftCrdtState.fromText('hello')
         .editText('hello', 'hello!', siteId: 'phone');

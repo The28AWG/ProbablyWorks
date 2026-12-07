@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:injectable/injectable.dart';
 import 'package:logging/logging.dart';
+import 'package:pw_agent/agent/loop/chat_session.dart';
 import 'package:pw_agent/agent/schedule/scheduled_task.dart';
 import 'package:pw_agent/agent/schedule/scheduled_task_repository.dart';
 import 'package:pw_agent/core/util/elapsed_format.dart';
@@ -63,18 +64,56 @@ class TaskScheduler {
       final now = DateTime.now();
       final due = await _tasks.due(now);
       for (final task in due) {
-        await _tasks.markDispatched(task.id);
+        var submitted = false;
+        ChatSession? session;
         try {
-          final session = _hub.session(task.chatId);
-          await session.submit(task.prompt, note: _lateNote(task, now));
-          if (awaitTurns) await session.whenIdle;
+          final target = _hub.session(task.chatId);
+          session = target;
+          final clientMessageId = 'scheduled:${task.id}';
+          // `clientMessageId` делает доставку идемпотентной: повтор после
+          // падения не создаёт второе сообщение.
+          await target.submit(
+            task.prompt,
+            note: _lateNote(task, now),
+            clientMessageId: clientMessageId,
+          );
+          submitted = true;
+          // Прошлый процесс мог упасть после записи промпта, но до старта
+          // хода. Тогда `submit` по тому же id вернёт исход первой попытки и
+          // ход не запустит, поэтому сообщение без ответа доводим отдельно:
+          // иначе задача закроется, а напоминание останется без реакции
+          // агента.
+          await target.startTurnForPersistedPrompt(clientMessageId);
+          // Отмечаем только после успешной передачи сессии. Раньше задача
+          // помечалась выполненной до записи, и падение в этом окне теряло
+          // напоминание навсегда: `due()` выбирает лишь `pending`.
+          await _tasks.markDispatched(task.id);
         } on Object catch (error, stack) {
           _log.warning(
             'scheduled task ${task.id} failed: $error',
             error,
             stack,
           );
-          await _tasks.markFailed(task.id, '$error');
+          // Промпт уже принят сессией: оставляем задачу `pending`, чтобы
+          // повторная попытка отметила её, а `clientMessageId` не дал
+          // продублировать сообщение. Ошибку записи нельзя выдавать за отказ
+          // доставки.
+          if (!submitted) await _tasks.markFailed(task.id, '$error');
+        } finally {
+          // Ход мог начаться ещё до `markDispatched`. Фоновому запускателю
+          // нельзя возвращать управление, пока агент не ответил: он закроет
+          // базу вместе с незавершённым ходом.
+          if (submitted && awaitTurns && session != null) {
+            try {
+              await session.whenIdle;
+            } on Object catch (error, stack) {
+              _log.warning(
+                'scheduled task ${task.id} wait failed: $error',
+                error,
+                stack,
+              );
+            }
+          }
         }
       }
     } on Object catch (error, stack) {

@@ -29,7 +29,7 @@ Kotlin и pub-зависимости, не превращая случайную
 
 ## Текущее состояние
 
-Проверено на Flutter 3.50.0 / Dart 3.14.0:
+Проверено на Flutter 3.50.2 / Dart 3.14.0:
 
 | Компонент | Версия | Источник |
 |---|---|---|
@@ -118,7 +118,7 @@ grep -E 'template(DefaultGradle|AndroidGradlePlugin|KotlinGradlePlugin)Version' 
 | Пакет | Нужная версия | Что блокирует | Когда вернуться |
 |---|---|---|---|
 | `desktop_drop` | 0.9.2 | требует `cross_file ^0.4`, а `file_selector` и его платформенные пакеты ещё на `cross_file ^0.3`; кроме того, нужна миграция API | после обновления `file_selector` |
-| `build_runner` | 2.17.1 | требует `build ^5`, а `injectable_generator ^3.1.3` требует `build ^4` | после обновления генераторов |
+| `build_runner` | 2.17.1 | требует `build ^5`, а `injectable_generator ^3.1.4` требует `build ^4` | после обновления генераторов |
 | `test` | 1.33.0 | версия закреплена Flutter SDK | вместе со следующим Flutter |
 
 `desktop_drop 0.9` — не только смена версии: у него переименованы callbacks
@@ -147,7 +147,7 @@ Flutter и терминальных сценариев. Замена потре�
 
 ## equatable 3 и dependency_overrides
 
-`xterm2 5.5.0` объявляет `equatable ^2.0.3`, но нигде его не импортирует. Чтобы
+`xterm2 5.6.0` объявляет `equatable ^2.0.3`, но нигде его не импортирует. Чтобы
 использовать `equatable 3.0.0`, в корневом `pubspec.yaml` стоит
 `dependency_overrides`, а обычные ограничения подняты до `^3.0.0`.
 
@@ -185,13 +185,20 @@ upstream.
 
 ## Автоматизация
 
-Сейчас обновления проверяются вручную. Android не входит в релизные платформы,
-поэтому в `platforms.yml` нет job-а сборки APK: его нужно проверять локально
-командами из шага 6. Если Android станет целевой платформой, добавить туда
-`flutter build apk --debug` и `--release`.
+Dependabot настроен в `.github/dependabot.yml` для pub и GitHub Actions:
+обновления приходят отдельными PR, но закреплённую комбинацию
+Flutter + AGP + Kotlin и `dependency_overrides` всё равно проверяет человек.
+DCM в CI не запускается из-за лицензии, поэтому перед push нужен
+`tool/ci/check_local.sh --quick`.
 
-Если понадобится бот, для Gradle и GitHub Actions подходит Dependabot, а для
-публикаций pub и версии Flutter в workflow — Renovate с regex-правилами.
-Перед включением бота нужно убедиться, что он умеет работать с Flutter
-workspace и не предлагает версии, которые ломают закреплённую комбинацию
-Flutter + AGP + Kotlin.
+Android не входит в `platforms.yml`: APK не собирается на каждый PR. В
+`release.yml` отдельная job собирает подписанный APK только при наличии
+секретов; без них релиз выходит без Android. Локально сборка проверяется
+командами из шага 6. Если Android станет целевой платформой для каждого
+изменения, добавить в `platforms.yml` `flutter build apk --debug` и
+`--release`.
+
+Если понадобится больше автоматизации для Gradle и версии Flutter, подойдёт
+Renovate с regex-правилами. Перед включением нужно убедиться, что он умеет
+работать с Flutter workspace и не предлагает версии, которые ломают
+закреплённую комбинацию Flutter + AGP + Kotlin.

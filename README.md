@@ -135,7 +135,7 @@
 
 ## Требования
 
-- Flutter SDK 3.50 или новее (Dart `sdk: ^3.14.0` из `pubspec.yaml`).
+- Flutter SDK 3.50.2 или новее (Dart `sdk: ^3.14.0` из `pubspec.yaml`).
 - Для сборки под Linux: набор зависимостей Flutter desktop (GTK 3, cmake, ninja и т.д.).
   Команда `flutter doctor` покажет, что не хватает.
 - Для уведомлений на Linux: `notify-send` (пакет `libnotify-bin`).
@@ -166,7 +166,7 @@
 
 ```bash
 flutter pub get
-flutter gen-l10n   # обычно выполняется сам при сборке
+tool/ci/gen_l10n.sh   # корень и локализация пакетов плагинов
 dart run build_runner build --delete-conflicting-outputs
 (cd packages/pw_agent && dart run build_runner build --delete-conflicting-outputs)
 PROBABLY_WORKS_NO_DAEMON=1 flutter run -d linux
@@ -181,7 +181,9 @@ GUI ищет или запускает демон; после правок в `p
 После изменения аннотаций или таблиц его нужно запустить заново.
 
 Локализация: строки хранятся в `lib/l10n/app_en.arb` (шаблон) и `lib/l10n/app_ru.arb`.
-Dart-файлы с переводами генерируются командой `flutter gen-l10n`, руками их не правят.
+Dart-файлы с переводами генерируются командой `tool/ci/gen_l10n.sh`: она
+обновляет и корневую локализацию, и отдельные `l10n.yaml` пакетов плагинов.
+Руками сгенерированные файлы не правят.
 
 ## Первый запуск
 
@@ -204,6 +206,15 @@ Dart-файлы с переводами генерируются командо�
 
 ```
 packages/
+  app_ui/        # общие виджеты, тема и токены интерфейса
+  plugin_api/    # интерфейсы плагинов без Flutter
+  plugin_api_ui/ # UI-интерфейсы встроенных плагинов
+  plugin_declarative_commands/       # представление плагина декларативных команд
+  plugin_declarative_commands_core/  # ядро плагина декларативных команд
+  plugin_declarative_http/           # представление плагина HTTP-запросов
+  plugin_declarative_http_core/      # ядро плагина HTTP-запросов
+  plugin_web/         # представление плагина веб-поиска и сбора данных
+  plugin_web_core/    # ядро плагина веб-поиска и сбора данных
   pw_agent/      # агент, БД, Host и провайдеры без Flutter
   pw_client/     # HTTP/SSE клиент AgentApi для удалённых профилей
   pw_server/     # HTTP API и headless-запуск поверх pw_agent
@@ -257,6 +268,14 @@ packages/pw_agent/lib/
 
 ```bash
 flutter test
+tool/ci/test_packages.sh   # dart analyze и тесты всех пакетов workspace
+```
+
+`test_packages.sh` сам определяет, чем запускать тесты пакета: `flutter test`
+для Flutter-пакетов и `dart test` для чистых Dart. Отдельный запуск по
+каталогам нужен только при отладке одного пакета:
+
+```bash
 (cd packages/pw_agent && dart test)
 (cd packages/pw_client && dart test)
 (cd packages/pw_server && dart test)
@@ -376,11 +395,16 @@ Bundled-дистрибутив содержит отдельно `server/` и `w
 Релизы собираются в GitHub Actions по тегу `v<version>`: GUI для Linux x64,
 Windows x64 и macOS arm64/x64, отдельные архивы headless-сервера для тех же
 платформ, отдельный web-архив, дистрибутив «сервер + web» и Snap amd64.
-Артефакты и `SHA256SUMS.txt` автоматически прикрепляются к GitHub Release,
-Snap публикуется в канал `edge`.
+Подписанный Android APK входит в релиз только при заданных секретах подписи;
+без них релиз выходит без Android. Артефакты и `SHA256SUMS.txt`
+автоматически прикрепляются к GitHub Release, Snap публикуется в канал
+`edge`.
 
-Приложение нацелено на настольные платформы (Linux, macOS, Windows); остальные папки платформ в проекте
-созданы стандартным шаблоном Flutter.
+Основные целевые платформы — Linux, macOS и Windows. Android и iOS собираются
+как клиент к демону и частично поддерживают локальные возможности (Android —
+через сервис выполнения, iOS — без локального Host); их платформенные каталоги
+содержат не только шаблон Flutter. Релизные сборки для мобильных платформ
+описаны в [docs/agent/PACKAGING.md](docs/agent/PACKAGING.md).
 
 ## Коммиты
 

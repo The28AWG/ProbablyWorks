@@ -35,12 +35,17 @@ import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/loop/chat_session.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
+import 'package:pw_agent/agent/project/project_lifecycle.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
 import 'package:pw_agent/agent/undo/action_undo_service.dart';
 import 'package:pw_agent/agent/workspace/host_handoff_service.dart';
 import 'package:pw_agent/agent/workspace/mention_search_service.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
+import 'package:pw_agent/core/data/chat_repository.dart';
+import 'package:pw_agent/core/data/host_repository.dart';
+import 'package:pw_agent/core/data/project_repository.dart';
+import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/domain/chat_usage.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
@@ -807,7 +812,7 @@ class LocalChatApi
 final class _LocalChatStore implements ChatStore, DraftCrdtPersistence {
   _LocalChatStore(this._chats, this._changes);
 
-  final dynamic _chats;
+  final ChatRepository _chats;
   final DomainChangeBus? _changes;
 
   @override
@@ -912,7 +917,7 @@ final class _LocalChatStore implements ChatStore, DraftCrdtPersistence {
 final class _LocalSettings implements SettingsStore {
   _LocalSettings(this._settings);
 
-  final dynamic _settings;
+  final SettingsRepository _settings;
 
   @override
   Stream<String?> watch(String key) => _settings.watch(key);
@@ -977,7 +982,7 @@ final class _LocalSettings implements SettingsStore {
 final class _LocalProjectStore implements ProjectStore {
   _LocalProjectStore(this._projects);
 
-  final dynamic _projects;
+  final ProjectRepository _projects;
 
   @override
   Future<Project?> forChat(String chatId) => _projects.forChat(chatId);
@@ -989,7 +994,7 @@ final class _LocalProjectStore implements ProjectStore {
 final class _LocalProjects implements ProjectsStore {
   _LocalProjects(this._projects, this._mentions);
 
-  final dynamic _projects;
+  final ProjectLifecycleService _projects;
   final MentionSearchService _mentions;
 
   @override
@@ -1061,7 +1066,7 @@ final class _LocalModels implements ModelStore {
 final class _LocalHosts implements HostStore {
   _LocalHosts(this._hosts);
 
-  final dynamic _hosts;
+  final HostRepository _hosts;
 
   @override
   Future<List<Host>> all() => _hosts.all();
@@ -1073,7 +1078,7 @@ final class _LocalHosts implements HostStore {
 final class _LocalExec implements ExecStore {
   _LocalExec(this._registry);
 
-  final dynamic _registry;
+  final ActiveExecRegistry _registry;
 
   @override
   ActiveExec? find(String runId) => _registry.find(runId);
@@ -1233,7 +1238,7 @@ final class _LocalInteractions implements InteractionsStore {
 final class _LocalChatSession implements ChatSessionApi {
   _LocalChatSession(this._session, this._chatId, this._undo);
 
-  final dynamic _session;
+  final ChatSession _session;
   final String _chatId;
   final ActionUndoService? _undo;
 

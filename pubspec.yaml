@@ -40,6 +40,9 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_bloc: ^9.1.1
+  # Версия закреплена точечно: 23.0.3 меняет расчёт календаря на iOS/macOS,
+  # а 23.0.4 исправляет регрессию 23.0.3, но требует проверки на устройствах.
+  # Обновление проверяется отдельно от обычного `flutter pub upgrade`.
   flutter_local_notifications: 23.0.2
   flutter_localizations:
     sdk: flutter
@@ -53,7 +56,7 @@ dependencies:
   http: ^1.5.0
   injectable: ^3.0.0
   intl: ^0.20.3
-  llamadart: ^0.19.10
+  llamadart: ^0.26.0
   logging: ^1.3.0
   markdown: ^7.3.1
   markdown_widget: ^2.3.2+8

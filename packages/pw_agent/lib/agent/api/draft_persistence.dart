@@ -87,10 +87,11 @@ final class DraftCrdtMergeResult {
 
 /// Backend, который умеет хранить текст черновика как CRDT.
 ///
-/// Отдельный контракт, а не методы [DraftPersistence]: старые фейки и
-/// серверы без CRDT не обязаны его реализовывать. Если backend его не
-/// реализует, [ChatDraftStore] продолжает работать по ревизиям.
-abstract interface class DraftCrdtPersistence {
+/// Расширяет [DraftPersistence], чтобы проверку `is` можно было писать по
+/// любому из двух контрактов без `dynamic`. Сам CRDT остаётся необязательным:
+/// старые фейки и серверы без CRDT не обязаны реализовывать этот интерфейс, и
+/// тогда [ChatDraftStore] продолжает работать по ревизиям.
+abstract interface class DraftCrdtPersistence implements DraftPersistence {
   /// Текущее состояние черновика. Для чата без CRDT оно строится из
   /// сохранённого текста с каноническими `base:N`.
   Future<DraftCrdtSnapshot> loadDraftCrdt(String chatId);
@@ -106,6 +107,10 @@ abstract interface class DraftCrdtPersistence {
 ///
 /// Отдельно от [DraftCrdtPersistence]: потоки нужны клиенту с подпиской, а
 /// локальному backend'у в одном процессе они не нужны.
+///
+/// Чтобы [ChatDraftStore] подписался на потоки, backend обязан реализовать и
+/// [DraftCollaborationPersistence]: одного этого интерфейса для проверки `is`
+/// недостаточно, потому что он не связан с [DraftPersistence].
 abstract interface class DraftCollaborationApi {
   /// Id текущего соединения. Нужен вызывающему как стабильный идентификатор
   /// окна (например, для сайта CRDT), а не для различения своего курсора:
@@ -134,3 +139,11 @@ abstract interface class DraftCollaborationApi {
   /// Убирает курсор окна из чата, например при закрытии экрана.
   Future<void> clearDraftPresence(String chatId);
 }
+
+/// Backend, который сохраняет черновик и получает живые обновления.
+///
+/// Маркер нужен, чтобы [ChatDraftStore] мог проверить оба контракта одним
+/// `is` без `dynamic`: `DraftPersistence` и `DraftCollaborationApi` сами по
+/// себе не связаны, а реализующий их backend — связан.
+abstract interface class DraftCollaborationPersistence
+    implements DraftPersistence, DraftCollaborationApi {}

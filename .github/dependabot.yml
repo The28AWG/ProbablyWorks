@@ -13,3 +13,13 @@ updates:
       # Вендоренный форк обновляется вручную вместе с патчами:
       # docs/agent/PTY.md. Фактические версии фиксирует pubspec.lock.
       - dependency-name: "flutter_pty2"
+  # Версии actions тоже устаревают: без этой записи обновления вроде
+  # actions/cache@v4 → v6 приходят только при ручной ревизии workflow.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+      include: "scope"
