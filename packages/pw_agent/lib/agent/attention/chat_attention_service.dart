@@ -510,9 +510,10 @@ final class ChatAttentionService {
   Future<void> _expireSnoozes() async {
     _snoozeTimer = null;
     if (_disposed) return;
+    final probe = _now();
     final List<String> expired;
     try {
-      expired = await _chats.clearExpiredAttentionSnoozes(_now());
+      expired = await _chats.clearExpiredAttentionSnoozes(probe);
     } on Object catch (error, stack) {
       _log.warning('failed to clear expired snoozes', error, stack);
       return;
@@ -520,14 +521,17 @@ final class ChatAttentionService {
     if (_disposed) return;
     if (expired.isEmpty) {
       // Таймер мог сработать раньше срока: база тогда ничего не удалила.
-      // Без нового таймера напоминание потеряется до следующего события.
+      // Повторяем по срокам, которые на момент запроса ещё были в будущем.
+      // Срок, прошедший за время запроса, тоже повторяется и будет удалён
+      // следующим проходом. Уже прошедшие до запроса не берём: если база их
+      // не удалила, снимок просто отстал от неё.
       final now = _now();
       final current = _snoozesSnapshot;
       if (current != null) {
         _scheduleSnoozeTimer(
           [
             for (final snooze in current)
-              if (snooze.isActiveAt(now)) snooze,
+              if (snooze.until.isAfter(probe)) snooze,
           ],
           now,
           retryAfterEarlyFire: true,

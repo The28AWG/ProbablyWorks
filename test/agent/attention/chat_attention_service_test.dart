@@ -62,6 +62,19 @@ void main() {
   ChatAttention item(String chatId) =>
       attention.snapshot.items.firstWhere((item) => item.chatId == chatId);
 
+  /// Ждёт выполнения [done], прокачивая очередь событий.
+  ///
+  /// Фиксированный сон делал тесты с настоящими часами хрупкими: на медленном
+  /// CI поток базы и таймер сервиса могут прийти позже, а снимок обновляется
+  /// только вместе с очередным событием.
+  Future<void> waitUntil(bool Function() done) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (!done() && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue();
+    }
+  }
+
   test(
     'collects unread, approvals and a failed turn into one snapshot',
     () async {
@@ -445,18 +458,14 @@ void main() {
     await pumpEventQueue();
     expect(attention.snapshot.items, isEmpty);
 
-    // Ждём срок с запасом: под нагрузкой параллельных тестов таймер может
-    // сработать заметно позже самого срока.
-    final deadline = DateTime.now().add(const Duration(seconds: 8));
-    while (attention.snapshot.snoozed.isNotEmpty &&
-        DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    }
+    // Ждём само напоминание, а не фиксированный срок: под нагрузкой
+    // параллельных тестов поток базы и таймер могут прийти позже.
+    await waitUntil(() => due.isNotEmpty);
     await pumpEventQueue();
 
+    expect(due, ['c1']);
     expect(attention.snapshot.snoozed, isEmpty);
     expect(attention.snapshot.items.single.chatId, 'c1');
-    expect(due, ['c1']);
     expect(notifier.kinds, [AgentNoticeKind.snoozeDue]);
     expect(await chats.watchAttentionSnoozes().first, isEmpty);
   });
@@ -496,11 +505,7 @@ void main() {
     expect(await chats.watchAttentionSnoozes().first, hasLength(1));
 
     clock = until.add(const Duration(seconds: 1));
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (due.isEmpty && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      await pumpEventQueue();
-    }
+    await waitUntil(() => due.isNotEmpty);
 
     expect(due, ['c1']);
     expect(attention.snapshot.snoozed, isEmpty);
@@ -624,16 +629,12 @@ void main() {
     await attention.pauseNotifications(
       DateTime.now().add(const Duration(milliseconds: 1200)),
     );
-    await pumpEventQueue();
+    await waitUntil(() => attention.isNotificationsPaused);
     expect(attention.isNotificationsPaused, isTrue);
 
     // Ждём сам дайджест, а не фиксированный срок: под нагрузкой параллельных
     // тестов таймер может сработать позже, а системные часы — разойтись с ним.
-    final deadline = DateTime.now().add(const Duration(seconds: 10));
-    while (digests.isEmpty && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      await pumpEventQueue();
-    }
+    await waitUntil(() => digests.isNotEmpty);
 
     expect(attention.isNotificationsPaused, isFalse);
     expect(digests, hasLength(1));
@@ -683,11 +684,7 @@ void main() {
     expect(await chats.watchNotificationPause().first, isNotNull);
 
     clock = until.add(const Duration(seconds: 1));
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (digests.isEmpty && DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      await pumpEventQueue();
-    }
+    await waitUntil(() => digests.isNotEmpty);
 
     expect(digests, hasLength(1));
     expect(await chats.watchNotificationPause().first, isNull);
