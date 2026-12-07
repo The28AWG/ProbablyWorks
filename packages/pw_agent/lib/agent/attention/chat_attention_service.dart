@@ -376,16 +376,38 @@ final class ChatAttentionService {
   /// Ставит таймер на окончание паузы.
   ///
   /// Таймер один: при изменении срока проще пересоздать его, чем держать
-  /// несколько, которые надо не забыть отменить.
-  void _schedulePauseTimer(NotificationPause? pause, DateTime now) {
+  /// несколько, которые надо не забыть отменить. [retryAfterEarlyFire] задаёт
+  /// повторную проверку, когда таймер уже сработал раньше срока.
+  void _schedulePauseTimer(
+    NotificationPause? pause,
+    DateTime now, {
+    bool retryAfterEarlyFire = false,
+  }) {
     _pauseTimer?.cancel();
     _pauseTimer = null;
     if (pause == null || _disposed) return;
-    final delay = pause.until.difference(now);
-    _pauseTimer = Timer(
-      delay.isNegative ? Duration.zero : delay,
-      () => unawaited(_expirePause()),
-    );
+    var delay = pause.until.difference(now);
+    if (retryAfterEarlyFire) {
+      delay = _retryDelay(delay);
+    }
+    if (delay.isNegative) delay = Duration.zero;
+    _pauseTimer = Timer(delay, () => unawaited(_expirePause()));
+  }
+
+  /// Задержка повторной проверки, если таймер сработал раньше срока.
+  ///
+  /// [Timer] считает по монотонным часам, а сроки сравниваются с системными:
+  /// доли миллисекунды расхождения дают срабатывание «до» срока. Ждём остаток,
+  /// но не меньше 10 мс (нулевой таймер закрутил бы цикл) и не больше секунды,
+  /// чтобы отставшие часы не будили агента чаще раза в секунду.
+  static Duration _retryDelay(Duration remaining) {
+    if (remaining >= const Duration(seconds: 1)) {
+      return const Duration(seconds: 1);
+    }
+    if (remaining <= const Duration(milliseconds: 10)) {
+      return const Duration(milliseconds: 10);
+    }
+    return remaining;
   }
 
   /// Пауза закончилась: убирает запись и отправляет один дайджест.
@@ -396,11 +418,29 @@ final class ChatAttentionService {
     _pauseTimer = null;
     if (_disposed || _expiringPause) return;
     final pause = _pauseSnapshot;
-    if (pause == null || pause.isActiveAt(_now())) return;
+    if (pause == null) return;
+    final now = _now();
+    if (pause.isActiveAt(now)) {
+      // Таймер сработал раньше срока. Без повторного запуска пауза осталась бы
+      // без таймера, и дайджест не ушёл бы до следующего события базы.
+      _schedulePauseTimer(pause, now, retryAfterEarlyFire: true);
+      return;
+    }
     _expiringPause = true;
     try {
       final cleared = await _chats.clearExpiredNotificationPause(_now());
-      if (!cleared || _disposed) return;
+      if (_disposed) return;
+      if (!cleared) {
+        // Удалять было нечего: срок ещё не наступил по часам базы или его уже
+        // сдвинули с другого устройства. Если пауза всё ещё действует, таймер
+        // должен остаться, иначе срок снова окажется без сторожа.
+        final current = _pauseSnapshot;
+        final currentNow = _now();
+        if (current != null && current.isActiveAt(currentNow)) {
+          _schedulePauseTimer(current, currentNow);
+        }
+        return;
+      }
       _pauseSnapshot = null;
       _recompute();
       await _notifyPauseDigest();
@@ -443,7 +483,13 @@ final class ChatAttentionService {
   ///
   /// Таймер один: при изменении списка сроков проще пересоздать его, чем
   /// держать много таймеров, которые надо не забыть отменить.
-  void _scheduleSnoozeTimer(List<ChatSnooze> snoozes, DateTime now) {
+  /// [retryAfterEarlyFire] задаёт повторную проверку, когда таймер уже
+  /// сработал раньше срока.
+  void _scheduleSnoozeTimer(
+    List<ChatSnooze> snoozes,
+    DateTime now, {
+    bool retryAfterEarlyFire = false,
+  }) {
     _snoozeTimer?.cancel();
     _snoozeTimer = null;
     if (snoozes.isEmpty || _disposed) return;
@@ -451,11 +497,12 @@ final class ChatAttentionService {
     for (final snooze in snoozes.skip(1)) {
       if (snooze.until.isBefore(next)) next = snooze.until;
     }
-    final delay = next.difference(now);
-    _snoozeTimer = Timer(
-      delay.isNegative ? Duration.zero : delay,
-      () => unawaited(_expireSnoozes()),
-    );
+    var delay = next.difference(now);
+    if (retryAfterEarlyFire) {
+      delay = _retryDelay(delay);
+    }
+    if (delay.isNegative) delay = Duration.zero;
+    _snoozeTimer = Timer(delay, () => unawaited(_expireSnoozes()));
   }
 
   /// Срок наступил: убирает просроченные записи, возвращает чаты во входящие
@@ -468,10 +515,26 @@ final class ChatAttentionService {
       expired = await _chats.clearExpiredAttentionSnoozes(_now());
     } on Object catch (error, stack) {
       _log.warning('failed to clear expired snoozes', error, stack);
-      // Таймер уже снят: пересчёт поступит следующим снимком базы.
       return;
     }
-    if (_disposed || expired.isEmpty) return;
+    if (_disposed) return;
+    if (expired.isEmpty) {
+      // Таймер мог сработать раньше срока: база тогда ничего не удалила.
+      // Без нового таймера напоминание потеряется до следующего события.
+      final now = _now();
+      final current = _snoozesSnapshot;
+      if (current != null) {
+        _scheduleSnoozeTimer(
+          [
+            for (final snooze in current)
+              if (snooze.isActiveAt(now)) snooze,
+          ],
+          now,
+          retryAfterEarlyFire: true,
+        );
+      }
+      return;
+    }
     // Не ждём поток базы: снимок должен вернуть чат сразу, иначе окно
     // продолжит показывать его отложенным ещё несколько кадров.
     final current = _snoozesSnapshot;

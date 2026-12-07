@@ -461,6 +461,52 @@ void main() {
     expect(await chats.watchAttentionSnoozes().first, isEmpty);
   });
 
+  test('a snooze timer that fires before the deadline retries', () async {
+    // Тот же рассинхрон часов, что и у паузы уведомлений: раннее срабатывание
+    // не должно оставлять срок без таймера, иначе напоминание потеряется.
+    await attention.dispose();
+    final notifier = _RecordingNotifier();
+    final until = DateTime.fromMillisecondsSinceEpoch(
+      (DateTime.now().millisecondsSinceEpoch ~/ 1000 + 2) * 1000,
+    );
+    var clock = until.subtract(const Duration(milliseconds: 60));
+    attention = ChatAttentionService(
+      chats,
+      broker,
+      notifier: notifier,
+      now: () => clock,
+    );
+    await chat('c1');
+    await reply('c1');
+    await pumpEventQueue();
+
+    final due = <String>[];
+    final sub = attention.due.listen(due.add);
+    addTearDown(sub.cancel);
+
+    await attention.snooze('c1', until);
+    await pumpEventQueue();
+    expect(attention.snapshot.snoozed, hasLength(1));
+
+    // Таймер сработает через ~60 мс и увидит отстающие часы. Ждём дольше,
+    // чтобы срабатывание гарантированно случилось до перевода часов.
+    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
+    expect(due, isEmpty);
+    expect(await chats.watchAttentionSnoozes().first, hasLength(1));
+
+    clock = until.add(const Duration(seconds: 1));
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (due.isEmpty && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue();
+    }
+
+    expect(due, ['c1']);
+    expect(attention.snapshot.snoozed, isEmpty);
+    expect(await chats.watchAttentionSnoozes().first, isEmpty);
+  });
+
   test('re-snoozing cancels the previous due reminder', () async {
     await chat('c1');
     await reply('c1');
@@ -581,8 +627,13 @@ void main() {
     await pumpEventQueue();
     expect(attention.isNotificationsPaused, isTrue);
 
-    await Future<void>.delayed(const Duration(milliseconds: 3000));
-    await pumpEventQueue();
+    // Ждём сам дайджест, а не фиксированный срок: под нагрузкой параллельных
+    // тестов таймер может сработать позже, а системные часы — разойтись с ним.
+    final deadline = DateTime.now().add(const Duration(seconds: 10));
+    while (digests.isEmpty && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue();
+    }
 
     expect(attention.isNotificationsPaused, isFalse);
     expect(digests, hasLength(1));
@@ -590,6 +641,55 @@ void main() {
       notifier.kinds.where((kind) => kind == AgentNoticeKind.attentionDigest),
       hasLength(1),
     );
+    expect(await chats.watchNotificationPause().first, isNull);
+  });
+
+  test('a pause timer that fires before the deadline retries', () async {
+    // Таймер считает по монотонным часам, а срок сравнивается с системными.
+    // Если таймер сработал раньше срока, сервис обязан запустить его снова:
+    // иначе пауза останется без сторожа и дайджест потеряется до следующего
+    // события базы.
+    await attention.dispose();
+    final notifier = _RecordingNotifier();
+    // Срок — на границе секунды, потому что база хранит время без дробной
+    // части. Часы отстают от таймера на 60 мс и замирают до перевода вручную.
+    final until = DateTime.fromMillisecondsSinceEpoch(
+      (DateTime.now().millisecondsSinceEpoch ~/ 1000 + 2) * 1000,
+    );
+    var clock = until.subtract(const Duration(milliseconds: 60));
+    attention = ChatAttentionService(
+      chats,
+      broker,
+      notifier: notifier,
+      now: () => clock,
+    );
+    await chat('c1');
+    await reply('c1');
+    await pumpEventQueue();
+
+    final digests = <AttentionDigest>[];
+    final sub = attention.pauseDigest.listen(digests.add);
+    addTearDown(sub.cancel);
+
+    await attention.pauseNotifications(until);
+    await pumpEventQueue();
+    expect(attention.isNotificationsPaused, isTrue);
+
+    // Таймер сработает через ~60 мс и увидит отстающие часы. Ждём дольше,
+    // чтобы срабатывание гарантированно случилось до перевода часов.
+    await Future<void>.delayed(const Duration(seconds: 1));
+    await pumpEventQueue();
+    expect(digests, isEmpty);
+    expect(await chats.watchNotificationPause().first, isNotNull);
+
+    clock = until.add(const Duration(seconds: 1));
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (digests.isEmpty && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await pumpEventQueue();
+    }
+
+    expect(digests, hasLength(1));
     expect(await chats.watchNotificationPause().first, isNull);
   });
 
