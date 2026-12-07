@@ -21,6 +21,7 @@ import 'package:pw_agent/agent/context/context_breakdown.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
@@ -211,9 +212,19 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       );
       _resumeSub = reconnect.resumes.listen((_) {
         // Поток догнал журнал: загруженный чат обновят повторённые события.
-        // Если снимок не успел прийти до обрыва, без перечитывания экран
-        // остался бы пустым — снимок в журнал не попадает.
-        if (!_chatLoaded) add(const _Reconnect());
+        // Снимок чата в журнал не попадает. Если же снимок не успел прийти до
+        // обрыва, без перечитывания экран остался бы пустым.
+        if (!_chatLoaded) {
+          add(const _Reconnect());
+          return;
+        }
+        // Полные CRDT-снимки не журналируются (они слишком тяжёлые и частые),
+        // поэтому открытый черновик перечитываем отдельно: иначе набранное
+        // другим устройством во время короткого обрыва не появилось бы.
+        final chatId = state.chatId;
+        if (chatId != null && !state.unsaved) {
+          unawaited(_refreshDraft(chatId));
+        }
       });
     }
     _outboxSub = outbox?.changes.listen((_) => add(const _OutboxChanged()));
@@ -366,6 +377,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   StreamSubscription<String?>? _defaultModelSub;
   StreamSubscription<String?>? _defaultReasoningSub;
   StreamSubscription<String>? _draftSub;
+  StreamSubscription<String>? _draftTextSub;
+  StreamSubscription<List<DraftCursor>>? _draftCursorSub;
   final Map<String, StringBuffer> _pendingLive = {};
   Timer? _liveTimer;
 
@@ -547,6 +560,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       draft: draft.text,
       attachments: draft.attachments,
       mentions: draft.mentions,
+      draftCursors: drafts.cursorsOf(chat.id),
       loading: true,
     );
   }
@@ -569,6 +583,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _defaultModelSub?.cancel();
     await _defaultReasoningSub?.cancel();
     await _draftSub?.cancel();
+    await _draftTextSub?.cancel();
+    await _draftCursorSub?.cancel();
     await _sessionSub?.cancel();
     await _liveSub?.cancel();
     await _approvalSub?.cancel();
@@ -585,6 +601,8 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _catalogSub?.cancel();
     await _hostsSub?.cancel();
     // Закрытие чата сохраняет его черновик сразу, не дожидаясь задержки записи.
+    final chatId = state.chatId;
+    if (chatId != null) await _drafts.clearCursor(chatId);
     await _drafts.flush();
     _stream.dispose();
     return super.close();
@@ -636,6 +654,39 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _draftSub = _hub.chatStore.watchDraftChanges().listen(
       (chatId) => unawaited(_refreshDraft(chatId)),
     );
+    _draftTextSub = _drafts.textChanges.listen(_onRemoteDraftText);
+    _draftCursorSub = _drafts.cursorChanges.listen(_onDraftCursors);
+  }
+
+  /// Чужой текст уже слит хранилищем. Поле обновляется без `draftId`, чтобы
+  /// не переставить каретку в конец.
+  void _onRemoteDraftText(String chatId) {
+    if (isClosed || state.chatId != chatId) return;
+    final draft = _drafts.of(chatId);
+    if (draft.text == state.draft) return;
+    _composerText = draft.text;
+    _composerMentions = draft.mentions;
+    // ignore: invalid_use_of_visible_for_testing_member, состояние меняет внешний SSE-поток
+    emit(
+      state.copyWith(
+        draft: draft.text,
+        draftRemoteId: state.draftRemoteId + 1,
+        attachments: draft.attachments,
+        mentions: draft.mentions,
+      ),
+    );
+  }
+
+  void _onDraftCursors(List<DraftCursor> cursors) {
+    if (isClosed || state.chatId == null) return;
+    final chatId = state.chatId!;
+    final live = [
+      for (final cursor in cursors)
+        if (cursor.chatId == chatId && !cursor.own) cursor,
+    ];
+    if (listEquals(live, state.draftCursors)) return;
+    // ignore: invalid_use_of_visible_for_testing_member, состояние меняет внешний SSE-поток
+    emit(state.copyWith(draftCursors: live));
   }
 
   Future<void> _refreshDraft(String chatId) async {
@@ -757,6 +808,10 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     // Локальная очередь читается с устройства один раз: отложенное сообщение
     // должно появиться сразу, а не на кадр позже.
     await outbox?.loaded;
+    final previousChatId = state.chatId;
+    if (previousChatId != null && previousChatId != event.chatId) {
+      unawaited(_drafts.clearCursor(previousChatId));
+    }
     await _attach(event.chatId);
     // Смена чата: композер и шапка держат прежние значения до прихода данных нового чата.
     if (state.chatId != event.chatId) {
@@ -826,6 +881,7 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       questions: _hub.broker.pendingQuestions(event.chatId),
       editFileChanges: _hub.broker.pendingEditFileChanges(event.chatId),
       draftConflict: _drafts.conflictFor(event.chatId),
+      draftCursors: _drafts.cursorsOf(event.chatId),
       clientSessions: _sessionsList,
       otherSessions: _otherSessions(event.chatId),
       // Последний точный usage и окно модели доступны до первого запроса:
@@ -1235,6 +1291,15 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
   }
 
   void _onDraftEdited(ChatDraftEdited event, Emitter<ChatState> emit) {
+    final chatId = state.chatId;
+    final offset = event.selectionOffset;
+    if (chatId != null && offset != null) {
+      _drafts.publishCursor(
+        chatId,
+        offset: offset,
+        selectionEnd: event.selectionEnd,
+      );
+    }
     // Поле уведомляет и о смене выделения (например, при получении фокуса).
     // Упоминания могут измениться и без текста: сменился полный путь при том
     // же basename. Сравнение по обоим полям сохраняет это изменение.

@@ -30,13 +30,23 @@ final class ChatOpened extends ChatOpenEvent {
 /// Текст в поле ввода изменился (набор, вставка, очистка). Состояние не меняется, чтобы каждый символ
 /// не перерисовывал экран: блок только запоминает черновик.
 final class ChatDraftEdited extends ChatEvent {
-  const ChatDraftEdited(this.text, {this.mentions = const []});
+  const ChatDraftEdited(
+    this.text, {
+    this.mentions = const [],
+    this.selectionOffset,
+    this.selectionEnd,
+  });
 
   final String text;
   final List<MentionRef> mentions;
 
+  /// Каретка в code units. Нужна присутствию: другим окнам важно, где
+  /// пользователь печатает, а не только итоговый текст.
+  final int? selectionOffset;
+  final int? selectionEnd;
+
   @override
-  List<Object?> get props => [text, mentions];
+  List<Object?> get props => [text, mentions, selectionOffset, selectionEnd];
 }
 
 /// К черновику добавлены вложения (файлы уже прочитаны). Сверх лимита сообщения отбрасываются.

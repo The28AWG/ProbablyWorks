@@ -258,6 +258,7 @@ class _ChatBodyState extends State<ChatBody> {
   final _composerKey = GlobalKey();
   var _dragging = false;
   var _draftId = 0;
+  var _draftRemoteId = 0;
 
   /// Сообщение, пузырь которого сейчас заменён композером. Одно за раз.
   String? _editingId;
@@ -321,7 +322,16 @@ class _ChatBodyState extends State<ChatBody> {
   }
 
   void _onTextChanged() => context.read<ChatBloc>().add(
-    ChatDraftEdited(_composer.text, mentions: _composer.mentions),
+    ChatDraftEdited(
+      _composer.text,
+      mentions: _composer.mentions,
+      selectionOffset: _composer.selection.isValid
+          ? _composer.selection.baseOffset
+          : null,
+      selectionEnd: _composer.selection.isValid
+          ? _composer.selection.extentOffset
+          : null,
+    ),
   );
 
   /// Плотность считается по ширине области чата (без боковой панели), а не по окну: см. [ChatDensity].
@@ -338,6 +348,7 @@ class _ChatBodyState extends State<ChatBody> {
     return BlocConsumer<ChatBloc, ChatState>(
       listenWhen: (previous, current) =>
           previous.draftId != current.draftId ||
+          previous.draftRemoteId != current.draftRemoteId ||
           previous.chatId != current.chatId ||
           previous.project?.id != current.project?.id ||
           previous.chat?.hostId != current.chat?.hostId ||
@@ -778,9 +789,15 @@ class _ChatBodyState extends State<ChatBody> {
   }
 
   void _applyDraft(ChatState state) {
-    if (state.draftId == _draftId) return;
-    _draftId = state.draftId;
-    _composer.resetDraft(state.draft, state.mentions);
+    if (state.draftId != _draftId) {
+      _draftId = state.draftId;
+      _draftRemoteId = state.draftRemoteId;
+      _composer.resetDraft(state.draft, state.mentions);
+      return;
+    }
+    if (state.draftRemoteId == _draftRemoteId) return;
+    _draftRemoteId = state.draftRemoteId;
+    _composer.applyRemoteDraft(state.draft);
   }
 
   /// Сворачивает правку, когда сменился чат, сообщение исчезло или начался другой ход.

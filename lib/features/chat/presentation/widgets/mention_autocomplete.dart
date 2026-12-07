@@ -9,6 +9,7 @@ import 'package:probably_works/features/chat/presentation/widgets/composer_input
 import 'package:probably_works/features/chat/presentation/widgets/mention_query.dart';
 import 'package:probably_works/features/chat/presentation/widgets/mention_text_controller.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/workspace_entry.dart';
 
 const _mentionRowExtent = 52.0;
@@ -33,6 +34,7 @@ class MentionComposerInput extends StatefulWidget {
     this.onFocus,
     this.search,
     this.keybindings,
+    this.remoteCursors = const [],
     super.key,
   });
 
@@ -50,6 +52,9 @@ class MentionComposerInput extends StatefulWidget {
   /// Горячая клавиша открытия списка. Null в тестах и там, где сервис
   /// клавиш не зарегистрирован: обычный набор `@` продолжает работать.
   final KeybindingService? keybindings;
+
+  /// Каретки других окон в этом черновике.
+  final List<DraftCursor> remoteCursors;
 
   @override
   State<MentionComposerInput> createState() => _MentionComposerInputState();
@@ -324,6 +329,7 @@ class _MentionComposerInputState extends State<MentionComposerInput> {
         onSubmit: widget.onSubmit,
         onFocus: widget.onFocus,
         onKeyEvent: _onKey,
+        remoteCursors: widget.remoteCursors,
       ),
     ),
   );

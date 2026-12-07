@@ -186,6 +186,17 @@ class Chats extends Table {
   /// Версия черновика композера. Нужна для разрешения конфликтов между клиентами.
   IntColumn get draftRevision => integer().withDefault(const Constant(0))();
 
+  /// CRDT-состояние текста черновика в компактном JSON.
+  ///
+  /// Текст в [draft] остаётся материализованным: его читают старые клиенты,
+  /// поиск и отправка. CRDT хранит идентификаторы символов и надгробия,
+  /// поэтому одновременный набор не затирает чужой текст.
+  TextColumn get draftCrdt => text().withDefault(const Constant(''))();
+
+  /// Версия CRDT-состояния. Растёт при появлении символов или надгробий.
+  /// Отдельная от [draftRevision]: вложения и текст меняются разными путями.
+  IntColumn get draftCrdtRevision => integer().withDefault(const Constant(0))();
+
   /// Версия неотправленных правок сообщений. Отдельная от [draftRevision].
   IntColumn get messageEditsRevision =>
       integer().withDefault(const Constant(0))();

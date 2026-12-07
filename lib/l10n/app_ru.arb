@@ -1060,6 +1060,22 @@
   "@chatConflictBody": {
     "description": "Draft conflict banner and actions."
   },
+  "chatDraftPartsConflictTitle": "Вложения черновика изменены в другом окне",
+  "@chatDraftPartsConflictTitle": {
+    "description": "Banner for a conflict where the text was already merged."
+  },
+  "chatDraftPartsConflictBody": "Текст уже объединён. Вложения или упоминания не сохранены: оставьте свой вариант или примите другой.",
+  "@chatDraftPartsConflictBody": {
+    "description": "Banner for a conflict where the text was already merged."
+  },
+  "chatEditConflictTitle": "Неотправленная правка сообщения изменена в другом окне",
+  "@chatEditConflictTitle": {
+    "description": "Banner for a conflict in unsent message edits."
+  },
+  "chatEditConflictBody": "Ваша правка не сохранена. Оставьте её или примите версию из другого клиента.",
+  "@chatEditConflictBody": {
+    "description": "Banner for a conflict in unsent message edits."
+  },
   "chatConflictKeep": "Оставить моё",
   "@chatConflictKeep": {
     "description": "Draft conflict banner and actions."

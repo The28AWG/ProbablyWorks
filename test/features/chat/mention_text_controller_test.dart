@@ -95,6 +95,52 @@ void main() {
     expect(value.mentions, isEmpty);
   });
 
+  test('resetDraft updates mentions before notifying listeners', () {
+    final value = controller();
+    List<MentionRef>? seen;
+    value.addListener(() => seen = value.mentions);
+
+    value.resetDraft('новый текст', const []);
+
+    // Экран чата читает mentions в слушателе контроллера. Если обновить их
+    // после value, замена текста диктовкой сохранит старые @-диапазоны.
+    expect(seen, isEmpty);
+  });
+
+  test('applyRemoteDraft shifts the caret and mention after an insertion', () {
+    final value = controller()
+      ..selection = const TextSelection.collapsed(offset: 16)
+      ..applyRemoteDraft('Смотри ещё @app.dart');
+
+    expect(value.text, 'Смотри ещё @app.dart');
+    expect(value.selection, const TextSelection.collapsed(offset: 20));
+    expect(value.mentions.single.start, 11);
+    expect(value.mentions.single.end, 20);
+  });
+
+  test('applyRemoteDraft drops a mention touched by a remote edit', () {
+    final value = controller()
+      ..selection = const TextSelection.collapsed(offset: 15)
+      ..applyRemoteDraft('Смотри @app.dar');
+
+    expect(value.text, 'Смотри @app.dar');
+    expect(value.mentions, isEmpty);
+    // Каретка была внутри замены и встала в её конец, а не в конец текста.
+    expect(value.selection, const TextSelection.collapsed(offset: 15));
+  });
+
+  test('applyRemoteDraft keeps a mention that ends at the insertion point', () {
+    // Другое устройство дописало «!» сразу после упоминания. Диапазон самого
+    // упоминания не должен вобрать чужой символ.
+    final value = controller()
+      ..selection = const TextSelection.collapsed(offset: 16)
+      ..applyRemoteDraft('Смотри @app.dart!');
+
+    expect(value.mentions.single.start, 7);
+    expect(value.mentions.single.end, 16);
+    expect(value.selection, const TextSelection.collapsed(offset: 17));
+  });
+
   test('quoted token is kept when typing after the quote', () {
     final value =
         MentionTextController(

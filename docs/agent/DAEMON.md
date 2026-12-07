@@ -138,6 +138,10 @@ POST   /api/v1/chats/{id}/compactions
 PATCH  /api/v1/chats/{id}/messages/{messageId}
 DELETE /api/v1/chats/{id}/messages/{messageId}/following
 PUT    /api/v1/chats/{id}/draft            {"text": "...", "attachments": [...], "revision": 1}
+GET    /api/v1/chats/{id}/draft/crdt       состояние текста для совместного набора
+PUT    /api/v1/chats/{id}/draft/crdt       {"state": {...}} слияние состояния
+PUT    /api/v1/chats/{id}/draft/presence   {"offset": 12, "selectionEnd": 15}
+DELETE /api/v1/chats/{id}/draft/presence   убрать курсор окна
 PUT    /api/v1/chats/{id}/message-edits    {"edits": {...}, "revision": 1}
 PUT    /api/v1/chats/{id}/read             {"seq": 42, "expectedRevision": 3}
 GET    /api/v1/chats/{id}/session    очередь, ревизия, turnSnapshot и пауза
@@ -951,7 +955,8 @@ SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, 
 `reasoningDelta`, `turnSnapshot`, `runChanged`, `runClaimChanged`,
 `queueChanged`, `failure`,
 `trustNeeded`, `usage`, `stateChanged`, `chatChanged`, `chatDeleted`,
-`chatReadChanged`, `stateAreaChanged`, `draftChanged`, `approval`,
+`chatReadChanged`, `stateAreaChanged`, `draftChanged`, `draftCrdtChanged`,
+`draftPresenceChanged`, `draftPresenceLeft`, `approval`,
 `approvalResolved`, `approvalDraftChanged`, `question`,
 `questionResolved`, `questionDraftChanged`, `editFileChanges`,
 `editFileChangesResolved`,
@@ -1078,6 +1083,44 @@ SSE отдаёт `turnStarted`, `turnFinished`, `pauseChanged`, `messageAdded`, 
 событие отбрасывается по `draft.revision`. Если пользователь в этот момент
 печатает, текст не затирается: клиент показывает выбор между своей и
 серверной версией.
+
+Текст черновика дополнительно хранится как CRDT. `GET
+/chats/{id}/draft/crdt` отдаёт `{revision, draftRevision, state, draft}`, где
+`draft` и `state` прочитаны из одной строки, а `PUT` принимает
+`{"state": {...}}` и возвращает общий `state`, `text`, `revision`,
+`draftRevision`, `stateChanged`, `textChanged` и `accepted`. Поле `accepted`
+говорит, попало ли присланное состояние в ответ: `false` — сервер отклонил
+старую эпоху, и клиент переносит на ответ все несохранённые правки; `true` —
+состояние слито (возможно, сразу после этого история пересобрана), и
+переносить нужно только ввод, появившийся после отправки. Одной эпохи в ответе
+для этого мало: сжатие поднимает её уже после слияния. Слияние коммутативно и
+идемпотентно: устаревшая база не конфликтует, а недостающие символы
+добавляются; повтор того же состояния не двигает ревизию. `state` содержит
+`epoch`: пока эпохи совпадают, состояния сливаются, а при смене эпохи сервер
+не объединяет узлы и возвращает текущее состояние. Клиент переносит на него
+локальную несохранённую правку и повторяет запрос. История сжимается после
+отправки и при накоплении надгробий: новая пересборка поднимает `epoch` и
+обрезает состояние до видимого текста, поэтому запись не растёт со временем.
+Старый `PUT /draft` продолжает работать: сервер превращает присланный текст в
+вставки и удаления относительно текущего состояния, поэтому правка старого
+клиента не затирает чужие символы. `draftCrdtChanged` несёт полное `state` с
+`epoch`, `revision` и `draftRevision`; при изменении видимого текста
+публикуется и привычный `draftChanged`, чтобы списки и старые окна обновили
+ревизию. Клиент, который получил от сервера `404`/`501` на маршрут CRDT,
+больше его не вызывает и сохраняет текст полным снимком через `PUT /draft`.
+Вложения и упоминания остаются на `PUT /draft` с `expectedRevision`: их не
+восстанавливает слияние символов, поэтому конфликт вложений по-прежнему
+требует явного решения.
+
+`draftCrdtChanged` и события курсоров не попадают в журнал повтора SSE:
+после обрыва окно перечитывает снимок чата, где уже есть актуальное
+состояние, а частые курсоры вытесняли бы из журнала сообщения и карточки.
+
+Курсор в общем черновике передаётся `PUT /chats/{id}/draft/presence` с
+`offset` в code units и необязательным `selectionEnd`. Сервер хранит его
+только в памяти, помечает `own` для отправителя и рассылает
+`draftPresenceChanged`; запись без обновления истекает через 20 секунд.
+`DELETE` снимает курсор раньше (уход из чата, закрытие окна).
 
 `PATCH /chats/{id}` принимает `expectedRevision`. При несовпадении сервер
 возвращает `409 chat_conflict`; клиент перечитывает чат и повторяет только

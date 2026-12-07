@@ -204,6 +204,7 @@ class ChatComposer extends StatelessWidget {
                         onFocus: onInputFocus,
                         search: onSearchMentions,
                         keybindings: keybindings,
+                        remoteCursors: editing ? const [] : state.draftCursors,
                       )
                     : ComposerInput(
                         controller: controller,
@@ -213,6 +214,7 @@ class ChatComposer extends StatelessWidget {
                         maxLines: density.composerMaxLines(centered: centered),
                         onSubmit: onSubmit,
                         onFocus: onInputFocus,
+                        remoteCursors: editing ? const [] : state.draftCursors,
                       ),
               ),
               const SizedBox(height: AppSpacing.xs),
@@ -233,7 +235,7 @@ class ChatComposer extends StatelessWidget {
                     onReasoningSelected: onReasoningSelected,
                   ),
                   const SizedBox(width: AppSpacing.xs),
-                  DictationButton(controller: controller),
+                  DictationButton(controller: controller, chatId: state.chatId),
                   Expanded(child: settings),
                   _ActionSlot(
                     controller: controller,

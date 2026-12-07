@@ -18,6 +18,7 @@ import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/device_request_api.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
@@ -40,6 +41,7 @@ import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/dictation_edit.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -743,6 +745,9 @@ class RemoteAgentApi
   final _mcpStateChanges = StreamController<McpServerState>.broadcast();
   final _stateChanges = StreamController<String>.broadcast();
   final _draftChanges = StreamController<String>.broadcast();
+  final _draftCrdtChanges = StreamController<DraftCrdtUpdate>.broadcast();
+  final _draftPresenceChanges = StreamController<DraftCursor>.broadcast();
+  final _draftPresenceLeft = StreamController<DraftPresenceLeft>.broadcast();
 
   /// Области, о которых уже сообщили, но ещё не отдали подписчикам.
   ///
@@ -2510,6 +2515,9 @@ class RemoteAgentApi
     await _mcpStateChanges.close();
     await _stateChanges.close();
     await _draftChanges.close();
+    await _draftCrdtChanges.close();
+    await _draftPresenceChanges.close();
+    await _draftPresenceLeft.close();
     _client.close();
   }
 
@@ -2579,6 +2587,10 @@ class RemoteAgentApi
     try {
       final json = await _get('/chats/$id');
       final map = Map<String, dynamic>.from(json['chat'] as Map);
+      // Состояние CRDT приходит рядом с чатом: в списке оно слишком тяжёлое,
+      // а открытому экрану нужно для продолжения набора без потери чужих
+      // символов.
+      if (json['draftCrdt'] != null) map['draftCrdt'] = json['draftCrdt'];
       final chat = _chat(map);
       _trackChatState(chat.id, map);
       _syncCards(chat.id, json);
@@ -5091,6 +5103,42 @@ class RemoteAgentApi
         if (!_draftChanges.isClosed) {
           _draftChanges.add(_string(json, 'chatId'));
         }
+      case 'draftCrdtChanged':
+        if (!_draftCrdtChanges.isClosed) {
+          _draftCrdtChanges.add(
+            DraftCrdtUpdate(
+              chatId: _string(json, 'chatId'),
+              revision: _int(json, 'revision'),
+              draftRevision: _int(json, 'draftRevision'),
+              state: DraftCrdtState.fromJson(json['state']),
+            ),
+          );
+        }
+      case 'draftPresenceChanged':
+        if (!_draftPresenceChanges.isClosed) {
+          _draftPresenceChanges.add(
+            DraftCursor(
+              chatId: _string(json, 'chatId'),
+              sessionId: _string(json, 'sessionId'),
+              deviceName: _string(json, 'deviceName'),
+              offset: _int(json, 'offset'),
+              selectionEnd: json['selectionEnd'] is num
+                  ? (json['selectionEnd'] as num).toInt()
+                  : null,
+              updatedAt: _time(json, 'updatedAt'),
+              own: json['own'] == true,
+            ),
+          );
+        }
+      case 'draftPresenceLeft':
+        if (!_draftPresenceLeft.isClosed) {
+          _draftPresenceLeft.add(
+            DraftPresenceLeft(
+              chatId: _string(json, 'chatId'),
+              sessionId: _string(json, 'sessionId'),
+            ),
+          );
+        }
       case 'companionUploadReceived':
         if (!_receivedUploads.isClosed) {
           _receivedUploads.add(
@@ -5638,6 +5686,10 @@ Chat _chat(Map<String, dynamic> json) => Chat(
       : ChatDraft.empty,
   messageEdits: decodeMessageEdits('${json['messageEdits'] ?? ''}'),
   draftRevision: _int(json, 'draftRevision'),
+  draftCrdtRevision: _int(json, 'draftCrdtRevision'),
+  draftCrdt: json['draftCrdt'] == null
+      ? null
+      : DraftCrdtState.fromJson(json['draftCrdt']),
   messageEditsRevision: _int(json, 'messageEditsRevision'),
   revision: _int(json, 'revision'),
   lastReadSeq: _int(json, 'lastReadSeq'),
@@ -6398,7 +6450,12 @@ final class _RemotePluginSettings implements plugins.PluginSettings {
   }
 }
 
-final class _RemoteChatStore implements ChatStore, DraftRefreshSource {
+final class _RemoteChatStore
+    implements
+        ChatStore,
+        DraftRefreshSource,
+        DraftCrdtPersistence,
+        DraftCollaborationApi {
   _RemoteChatStore(this._api);
 
   final RemoteAgentApi _api;
@@ -6411,6 +6468,9 @@ final class _RemoteChatStore implements ChatStore, DraftRefreshSource {
     try {
       final json = await _api._get('/chats/$id');
       final map = Map<String, dynamic>.from(json['chat'] as Map);
+      if (json['draftCrdt'] != null) {
+        map['draftCrdt'] = json['draftCrdt'];
+      }
       return _chat(map);
     } on AgentApiException catch (error) {
       if (error.status == 404) return null;
@@ -6529,6 +6589,77 @@ final class _RemoteChatStore implements ChatStore, DraftRefreshSource {
       },
     );
     return _revision(json);
+  }
+
+  @override
+  Future<DraftCrdtSnapshot> loadDraftCrdt(String chatId) async {
+    final json = await _api._get('/chats/$chatId/draft/crdt');
+    final state = DraftCrdtState.fromJson(json['state']);
+    final draft = json['draft'];
+    return DraftCrdtSnapshot(
+      revision: _int(json, 'revision'),
+      draftRevision: _int(json, 'draftRevision'),
+      state: state,
+      draft: draft is Map
+          ? _draft(Map<String, dynamic>.from(draft))
+          : ChatDraft(text: state.text),
+    );
+  }
+
+  @override
+  Future<DraftCrdtMergeResult> mergeDraftCrdt(
+    String chatId,
+    DraftCrdtState state,
+  ) async {
+    final raw = await _api.sendJson(
+      'PUT',
+      '/chats/$chatId/draft/crdt',
+      body: {'state': state.toJson()},
+    );
+    final json = Map<String, dynamic>.from(raw as Map);
+    return DraftCrdtMergeResult(
+      revision: _int(json, 'revision'),
+      draftRevision: _int(json, 'draftRevision'),
+      state: DraftCrdtState.fromJson(json['state']),
+      text: '${json['text'] ?? ''}',
+      stateChanged: json['stateChanged'] == true,
+      textChanged: json['textChanged'] == true,
+      // Старый сервер поля не присылает. Тогда считаем состояние отклонённым:
+      // клиент перенесёт на него правку целиком, а не потеряет её.
+      accepted: json['accepted'] == true,
+    );
+  }
+
+  @override
+  String? get currentSessionId => _api._sessionId;
+
+  @override
+  Stream<DraftCrdtUpdate> get draftCrdtChanges => _api._draftCrdtChanges.stream;
+
+  @override
+  Stream<DraftPresenceUpdate> get draftPresenceChanges =>
+      _api._draftPresenceChanges.stream;
+
+  @override
+  Stream<DraftPresenceLeft> get draftPresenceLeft =>
+      _api._draftPresenceLeft.stream;
+
+  @override
+  Future<void> saveDraftPresence(
+    String chatId, {
+    required int offset,
+    int? selectionEnd,
+  }) async {
+    await _api.sendJson(
+      'PUT',
+      '/chats/$chatId/draft/presence',
+      body: {'offset': offset, 'selectionEnd': ?selectionEnd},
+    );
+  }
+
+  @override
+  Future<void> clearDraftPresence(String chatId) async {
+    await _api.sendJson('DELETE', '/chats/$chatId/draft/presence');
   }
 
   @override

@@ -17,6 +17,7 @@ import 'package:pw_agent/agent/api/client_session_api.dart';
 import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_request_api.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/api/guest_handoff_api.dart' as guest_api;
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
@@ -37,6 +38,7 @@ import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/device_request.dart';
 import 'package:pw_agent/agent/domain/dictation_edit.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -906,6 +908,30 @@ void main() {
       'm1': const ChatDraft(text: 'edited'),
     });
     expect(editsRevision, 2);
+  });
+
+  test('loads and merges CRDT draft state over HTTP', () async {
+    final state = DraftCrdtState.fromText('hello')
+        .editText('hello', 'hello!', siteId: 'phone');
+
+    final store = remote.chatStore as DraftCollaborationApi;
+    final result = await (store as DraftCrdtPersistence).mergeDraftCrdt(
+      'c1',
+      state,
+    );
+    expect(result.text, 'hello!');
+    expect(result.stateChanged, isTrue);
+    expect(result.accepted, isTrue);
+
+    final loaded = await (store as DraftCrdtPersistence).loadDraftCrdt('c1');
+    expect(loaded.state.text, 'hello!');
+    expect(loaded.revision, result.revision);
+
+    final chat = await remote.chatStore.chat('c1');
+    expect(chat!.draftCrdt?.text, 'hello!');
+    expect(chat.draftCrdtRevision, result.revision);
+
+    await store.saveDraftPresence('c1', offset: 3);
   });
 
   test('moves the shared read cursor through the remote chat store', () async {
@@ -4897,8 +4923,10 @@ final class _FakeQueueSession implements ChatSessionApi {
       throw UnsupportedError('only queue methods are used in queue tests');
 }
 
-final class _FakeDraftStore implements ChatStore {
+final class _FakeDraftStore implements ChatStore, DraftCrdtPersistence {
   var revision = 0;
+  var crdtRevision = 0;
+  var crdt = DraftCrdtState.empty();
   ChatDraft? draft;
   String? model;
   Map<String, ChatDraft> edits = {};
@@ -4913,6 +4941,8 @@ final class _FakeDraftStore implements ChatStore {
     draft: draft ?? ChatDraft.empty,
     messageEdits: edits,
     draftRevision: revision,
+    draftCrdtRevision: crdtRevision,
+    draftCrdt: crdt,
     model: model,
   );
 
@@ -4956,6 +4986,37 @@ final class _FakeDraftStore implements ChatStore {
       revision: revision,
       createdAt: DateTime.utc(2026, 11, 11),
       updatedAt: DateTime.utc(2026, 11, 11),
+    );
+  }
+
+  @override
+  Future<DraftCrdtSnapshot> loadDraftCrdt(String chatId) async =>
+      DraftCrdtSnapshot(
+        revision: crdtRevision,
+        draftRevision: revision,
+        state: crdt,
+        draft: draft ?? ChatDraft.empty,
+      );
+
+  @override
+  Future<DraftCrdtMergeResult> mergeDraftCrdt(
+    String chatId,
+    DraftCrdtState state,
+  ) async {
+    final before = crdt;
+    crdt = _mergeServerCrdt(crdt, state);
+    final stateChanged = crdt != before;
+    if (stateChanged) crdtRevision++;
+    draft = ChatDraft(text: crdt.text);
+    revision++;
+    return DraftCrdtMergeResult(
+      revision: crdtRevision,
+      draftRevision: revision,
+      state: crdt,
+      text: crdt.text,
+      stateChanged: stateChanged,
+      textChanged: stateChanged,
+      accepted: state.epoch >= before.epoch,
     );
   }
 
@@ -5568,3 +5629,18 @@ AgentOverview _overviewSnapshot({required int revision}) => AgentOverview(
     ),
   ],
 );
+
+DraftCrdtState _mergeServerCrdt(
+  DraftCrdtState current,
+  DraftCrdtState incoming,
+) {
+  final DraftCrdtState merged;
+  if (incoming.epoch < current.epoch) {
+    merged = current;
+  } else if (incoming.epoch > current.epoch) {
+    merged = incoming;
+  } else {
+    merged = current.merge(incoming);
+  }
+  return merged.needsCompaction(1024) ? merged.compacted() : merged;
+}

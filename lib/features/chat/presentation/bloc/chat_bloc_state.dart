@@ -98,6 +98,8 @@ class ChatState extends Equatable {
     this.mentions = const [],
     this.draft = '',
     this.draftId = 0,
+    this.draftRemoteId = 0,
+    this.draftCursors = const [],
     this.messageEditsId = 0,
     this.unsaved = false,
     this.chatDeleted = false,
@@ -411,6 +413,16 @@ class ChatState extends Equatable {
   final String draft;
   final int draftId;
 
+  /// Номер обновления текста с другого устройства.
+  ///
+  /// Отдельный от [draftId], потому что чужую вставку нельзя применять через
+  /// `resetDraft`: он переставил бы каретку в конец. Поле сдвигает выделение
+  /// относительно прежнего текста.
+  final int draftRemoteId;
+
+  /// Курсоры других окон в этом черновике.
+  final List<DraftCursor> draftCursors;
+
   /// Счётчик обновлений неотправленных правок сообщений. Меняется без
   /// [draftId], чтобы удалённая правка перерисовала ленту, не сбрасывая
   /// курсор в поле ввода.
@@ -482,6 +494,8 @@ class ChatState extends Equatable {
     List<MentionRef>? mentions,
     String? draft,
     int? draftId,
+    int? draftRemoteId,
+    List<DraftCursor>? draftCursors,
     int? messageEditsId,
     bool? unsaved,
     bool? chatDeleted,
@@ -554,6 +568,8 @@ class ChatState extends Equatable {
     mentions: mentions ?? this.mentions,
     draft: draft ?? this.draft,
     draftId: draftId ?? this.draftId,
+    draftRemoteId: draftRemoteId ?? this.draftRemoteId,
+    draftCursors: draftCursors ?? this.draftCursors,
     messageEditsId: messageEditsId ?? this.messageEditsId,
     unsaved: unsaved ?? this.unsaved,
     chatDeleted: chatDeleted ?? this.chatDeleted,
@@ -635,6 +651,8 @@ class ChatState extends Equatable {
     mentions,
     draft,
     draftId,
+    draftRemoteId,
+    draftCursors,
     messageEditsId,
     unsaved,
     chatDeleted,

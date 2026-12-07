@@ -291,6 +291,158 @@ void main() {
   });
 
   test(
+    'an external draft change during model work retries the stale edit',
+    () async {
+      await cubit.setSmartEditing(true);
+      speech.editResults.addAll([
+        _editResult('Привет, мир'),
+        _editResult('Привет! мир', id: 'd2'),
+      ]);
+      final gate = speech.editGate = Completer<void>();
+
+      await cubit.start(draft: 'Привет');
+      speech.lastStream!
+        ..emitPartial('мир')
+        ..emitSegment('мир');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(speech.editRequests.single.text, 'Привет');
+
+      // Другое устройство дописало «!» через CRDT: поле обновилось.
+      cubit.syncDraft('Привет!');
+      gate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(speech.editRequests, hasLength(2));
+      expect(speech.editRequests.last.text, 'Привет!');
+      expect(cubit.takeCompletion()?.text, 'Привет! мир');
+      await cubit.cancel();
+    },
+  );
+
+  test('an external draft change becomes the base of the next block', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.addAll([
+      _editResult('Привет, мир'),
+      _editResult('Привет, мир! Как дела', id: 'd2'),
+    ]);
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!
+      ..emitPartial('мир')
+      ..emitSegment('мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(cubit.takeCompletion()?.text, 'Привет, мир');
+
+    cubit.syncDraft('Привет, мир!');
+    speech.lastStream!
+      ..emitPartial('мир! Как дела')
+      ..emitSegment('Как дела');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests.last.text, 'Привет, мир!');
+    expect(cubit.takeCompletion()?.text, 'Привет, мир! Как дела');
+    await cubit.cancel();
+  });
+
+  test('an external draft change drops an unapplied completion', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.add(_editResult('Привет, мир'));
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!
+      ..emitPartial('мир')
+      ..emitSegment('мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(cubit.state.completedText, 'Привет, мир');
+
+    cubit.syncDraft('Привет, мир!');
+
+    expect(cubit.state.completedText, isNull);
+    expect(cubit.takeCompletion(), isNull);
+    await cubit.cancel();
+  });
+
+  test('a draft from another chat cancels dictation', () async {
+    await cubit.setSmartEditing(true);
+
+    await cubit.start(draft: 'Привет', target: 'chat-a');
+    expect(cubit.state.recording, isTrue);
+
+    cubit.syncDraft('Другой чат', target: 'chat-b');
+    await Future<void>.delayed(Duration.zero);
+
+    expect(cubit.state.phase, DictationPhase.idle);
+    expect(recorder.cancelled, isTrue);
+  });
+
+  test('a draft change while starting becomes the edit base', () async {
+    await cubit.setSmartEditing(true);
+    final gate = speech.catalogGate = Completer<SpeechCatalog>();
+
+    final starting = cubit.start(draft: 'Привет', target: 'chat-a');
+    await Future<void>.delayed(Duration.zero);
+    cubit.syncDraft('Привет!', target: 'chat-a');
+    gate.complete(
+      const SpeechCatalog(
+        selectedId: 'streaming',
+        models: [_streaming],
+        supportsDictationEditing: true,
+      ),
+    );
+    await starting;
+
+    speech.lastStream!
+      ..emitPartial('мир')
+      ..emitSegment('мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests.last.text, 'Привет!');
+    await cubit.cancel();
+  });
+
+  test('a completion is not returned to another chat', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.add(_editResult('Привет, мир'));
+
+    await cubit.start(draft: 'Привет', target: 'chat-a');
+    speech.lastStream!
+      ..emitPartial('мир')
+      ..emitSegment('мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(cubit.state.completedText, 'Привет, мир');
+
+    expect(cubit.takeCompletion(target: 'chat-b'), isNull);
+    await Future<void>.delayed(Duration.zero);
+
+    expect(cubit.state.phase, DictationPhase.idle);
+    expect(cubit.state.completedText, isNull);
+  });
+
+  test('an external draft change clears dictation undo', () async {
+    await cubit.setSmartEditing(true);
+    speech.editResults.add(_editResult('Привет, мир'));
+
+    await cubit.start(draft: 'Привет');
+    speech.lastStream!
+      ..emitPartial('мир')
+      ..emitSegment('мир');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    // Чужая правка после принятой диктовки: «отмени» не должно вернуть
+    // снимок без «!».
+    cubit
+      ..takeCompletion()
+      ..syncDraft('Привет, мир!');
+    speech.lastStream!
+      ..emitPartial('мир отмени')
+      ..emitSegment('отмени');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(speech.editRequests, hasLength(1));
+    expect(cubit.state.completedText, isNull);
+    await cubit.cancel();
+  });
+
+  test(
     'a short undo command restores the previous draft without a model',
     () async {
       await cubit.setSmartEditing(true);
@@ -838,6 +990,49 @@ void main() {
     expect(cubit.state.recording, isTrue);
     unawaited(cubit.cancel());
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('a controller change while dictating becomes the next base', (
+    tester,
+  ) async {
+    await cubit.setSmartEditing(true);
+    await cubit.load();
+    final controller = TextEditingController(text: 'Привет');
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('en'),
+        supportedLocales: AppLocalizations.supportedLocales,
+        localizationsDelegates: appLocalizationsDelegates,
+        home: Scaffold(
+          body: DictationScope(
+            cubit: cubit,
+            child: DictationButton(controller: controller),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byTooltip('Dictate'));
+    await tester.pumpAndSettle();
+    expect(cubit.state.recording, isTrue);
+
+    // Экран применил чужую правку (CRDT) к контроллеру: кнопка должна
+    // сообщить об этом кубиту, иначе следующий ответ модели возьмёт старый
+    // текст и затрёт «!».
+    await tester.runAsync(() async {
+      controller.text = 'Привет!';
+      speech.lastStream!
+        ..emitPartial('мир')
+        ..emitSegment('мир');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pump();
+
+    expect(speech.editRequests.last.text, 'Привет!');
+    await tester.runAsync(cubit.cancel);
+    await tester.pump();
   });
 
   testWidgets(

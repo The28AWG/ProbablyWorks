@@ -8,6 +8,7 @@ import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/session_state.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
@@ -24,7 +25,7 @@ typedef _ChatListEntry = ({ChatRow chat, ChatReadRow? read});
 /// Чаты, сообщения, tool runs и ревизии состояния. Все многотабличные
 /// изменения выполняются через [transaction].
 @lazySingleton
-class ChatRepository implements DraftPersistence {
+class ChatRepository implements DraftPersistence, DraftCrdtPersistence {
   ChatRepository(this._db);
 
   final AppDatabase _db;
@@ -100,6 +101,8 @@ class ChatRepository implements DraftPersistence {
     draftMentions: '[]',
     messageEdits: '{}',
     draftRevision: 0,
+    draftCrdt: '',
+    draftCrdtRevision: 0,
     messageEditsRevision: 0,
   );
 
@@ -166,6 +169,10 @@ class ChatRepository implements DraftPersistence {
   );
 
   /// Черновик пишется отдельно от записи чата: не трогает updatedAt, поэтому порядок списка не меняется.
+  ///
+  /// Текст синхронизируется с CRDT-состоянием: старый клиент присылает весь
+  /// черновик целиком, и его правка становится обычной вставкой/удалением.
+  /// Иначе следующее слияние с телефона вернуло бы удалённый текст.
   @override
   Future<int> saveDraft(
     String chatId,
@@ -186,6 +193,7 @@ class ChatRepository implements DraftPersistence {
       ),
     ),
     expectedRevision,
+    text: draft.text,
   );
 
   Future<int> _saveDraftFields(
@@ -193,6 +201,7 @@ class ChatRepository implements DraftPersistence {
     ChatsCompanion fields,
     int? expectedRevision, {
     bool edits = false,
+    String? text,
   }) => _db.transaction(() async {
     final row =
         await (_db.select(_chatsTable)
@@ -206,13 +215,179 @@ class ChatRepository implements DraftPersistence {
       throw AgentApiException(409, 'draft_conflict', 'draft revision changed');
     }
     final next = current + 1;
+    ChatsCompanion? crdt;
+    if (!edits && text != null) {
+      final document = DraftCrdtDocument(
+        siteId: _legacyDraftSite,
+        state: _draftState(row),
+      );
+      final textChanged = document.applyText(text);
+      final state = _compactIfNeeded(document.state);
+      final compacted = !identical(state, document.state);
+      if (textChanged || compacted) {
+        crdt = ChatsCompanion(
+          draftCrdt: Value(state.encode()),
+          draftCrdtRevision: Value(row.draftCrdtRevision + 1),
+        );
+      }
+    }
     await (_db.update(_chatsTable)..where((t) => t.id.equals(chatId))).write(
       fields.copyWith(
         draftRevision: edits ? null : Value(next),
         messageEditsRevision: edits ? Value(next) : null,
+        draftCrdt: crdt?.draftCrdt,
+        draftCrdtRevision: crdt?.draftCrdtRevision,
       ),
     );
     return next;
+  });
+
+  /// Сайт для правок, пришедших полным снимком от старого клиента.
+  ///
+  /// Счётчик берётся из состояния, поэтому два подряд сохранения одного
+  /// сервера не создают одинаковых идентификаторов.
+  static const _legacyDraftSite = 'legacy';
+
+  /// CRDT-состояние строки: сохранённое или построенное из текста.
+  ///
+  /// Здесь состояние не пересобирается: смена эпохи должна сохраняться в БД
+  /// вместе с ревизией. Иначе клиент получил бы новое состояние без признака
+  /// новой истории и слил бы с ним старые узлы.
+  DraftCrdtState _draftState(ChatRow row) {
+    final stored = DraftCrdtState.fromJson(row.draftCrdt);
+    // Пустое состояние с эпохой — это законное сжатое состояние, а не
+    // отсутствие записи. Отличаем его по исходной строке.
+    if (row.draftCrdt.isEmpty || (stored.isEmpty && row.draft.isNotEmpty)) {
+      return DraftCrdtState.fromText(row.draft, epoch: stored.epoch);
+    }
+    return stored;
+  }
+
+  /// Максимум узлов, после которого сжатая история пересобирается.
+  ///
+  /// Компакция поднимает эпоху и заставляет клиентов переносить локальные
+  /// правки, поэтому порог не должен срабатывать на обычный набор.
+  static const _crdtCompactMaxNodes = 1024;
+
+  /// Пересобирает историю, если накопилось слишком много надгробий.
+  DraftCrdtState _compactIfNeeded(DraftCrdtState state) =>
+      state.needsCompaction(_crdtCompactMaxNodes) ? state.compacted() : state;
+
+  @override
+  Future<DraftCrdtSnapshot> loadDraftCrdt(
+    String chatId,
+  ) => _db.transaction(() async {
+    final row =
+        await (_db.select(_chatsTable)
+              ..where((t) => t.id.equals(chatId) & t.deletedAt.isNull()))
+            .getSingleOrNull();
+    if (row == null) {
+      throw AgentApiException(404, 'chat_not_found', 'chat $chatId not found');
+    }
+    var revision = row.draftCrdtRevision;
+    var state = _draftState(row);
+    var changed = false;
+    if (row.draftCrdt.isEmpty && state.text.isNotEmpty) {
+      // Миграция: фиксируем канонические идентификаторы, чтобы клиент и
+      // сервер не построили разные состояния из одного текста.
+      changed = true;
+    }
+    final compacted = _compactIfNeeded(state);
+    if (!identical(compacted, state)) {
+      state = compacted;
+      changed = true;
+    }
+    if (changed) {
+      revision++;
+      await (_db.update(_chatsTable)..where((t) => t.id.equals(chatId))).write(
+        ChatsCompanion(
+          draftCrdt: Value(state.encode()),
+          draftCrdtRevision: Value(revision),
+        ),
+      );
+    }
+    return DraftCrdtSnapshot(
+      revision: revision,
+      draftRevision: row.draftRevision,
+      state: state,
+      draft: _draftOf(row, text: state.text),
+    );
+  });
+
+  @override
+  Future<DraftCrdtMergeResult> mergeDraftCrdt(
+    String chatId,
+    DraftCrdtState incoming,
+  ) => _db.transaction(() async {
+    final row =
+        await (_db.select(_chatsTable)
+              ..where((t) => t.id.equals(chatId) & t.deletedAt.isNull()))
+            .getSingleOrNull();
+    if (row == null) {
+      throw AgentApiException(404, 'chat_not_found', 'chat $chatId not found');
+    }
+    final current = _draftState(row);
+    // Присланное состояние учтено, только если его эпоха не старше серверной.
+    // Сжатие ниже может поднять эпоху уже после слияния: по ней одной клиент
+    // не отличит «приняли и пересобрали» от «отклонили устаревшее».
+    final accepted = incoming.epoch >= current.epoch;
+    final DraftCrdtState merged;
+    if (incoming.epoch < current.epoch) {
+      // Клиент не видел последнюю пересборку истории: его узлы ссылаются на
+      // старые id. Не сливаем их; клиент получит текущее состояние и перенесёт
+      // на него свою локальную правку.
+      merged = current;
+    } else if (incoming.epoch > current.epoch) {
+      // Сервер отстал (например, восстановили старую БД). Новая эпоха уже
+      // прошла пересборку, поэтому принимаем её как основание.
+      merged = incoming;
+    } else {
+      merged = current.merge(incoming);
+    }
+    // Если надгробий стало слишком много, пересобираем историю и поднимаем
+    // эпоху: старые узлы больше нельзя сливать с новыми.
+    final next = _compactIfNeeded(merged);
+    final stateChanged = next != current;
+    final text = next.text;
+    final textChanged = text != row.draft;
+    if (!stateChanged && !textChanged) {
+      return DraftCrdtMergeResult(
+        revision: row.draftCrdtRevision,
+        draftRevision: row.draftRevision,
+        state: current,
+        text: text,
+        stateChanged: false,
+        textChanged: false,
+        accepted: accepted,
+      );
+    }
+    final nextRevision = stateChanged
+        ? row.draftCrdtRevision + 1
+        : row.draftCrdtRevision;
+    final nextDraftRevision = textChanged
+        ? row.draftRevision + 1
+        : row.draftRevision;
+    await (_db.update(_chatsTable)..where((t) => t.id.equals(chatId))).write(
+      ChatsCompanion(
+        draft: textChanged ? Value(text) : const Value.absent(),
+        draftCrdt: stateChanged ? Value(next.encode()) : const Value.absent(),
+        draftCrdtRevision: stateChanged
+            ? Value(nextRevision)
+            : const Value.absent(),
+        draftRevision: textChanged
+            ? Value(nextDraftRevision)
+            : const Value.absent(),
+      ),
+    );
+    return DraftCrdtMergeResult(
+      revision: nextRevision,
+      draftRevision: nextDraftRevision,
+      state: next,
+      text: text,
+      stateChanged: stateChanged,
+      textChanged: textChanged,
+      accepted: accepted,
+    );
   });
 
   /// Id видимых чатов. После старта по ним ищут незакрытый шаг: у него может
@@ -273,7 +448,7 @@ class ChatRepository implements DraftPersistence {
   @override
   Future<Chat?> chat(String id) async {
     final entry = await _chatEntry(id);
-    return entry == null ? null : _chat(entry.chat, entry.read);
+    return entry == null ? null : _chat(entry.chat, entry.read, true);
   }
 
   /// Чат вместе с read state. Один запрос на открытие чата и его список.
@@ -1406,49 +1581,60 @@ class ChatRepository implements DraftPersistence {
 
   // ---- mapping -----------------------------------------------------------
 
-  Chat _chat(ChatRow row, [ChatReadRow? read]) => Chat(
-    id: row.id,
-    hostId: row.hostId,
-    kind: ChatKind.values.byName(row.kind),
-    parentChatId: row.parentChatId,
-    rootChatId: row.rootChatId,
-    depth: row.depth,
-    originMessageId: row.originMessageId,
-    projectId: row.projectId,
-    title: row.title,
-    titleSource: ChatTitleSource.values.byName(row.titleSource),
-    model: row.model,
-    reasoning: ReasoningPreference.parse(row.reasoning),
-    policyMode: PolicyMode.values.byName(row.policyMode),
-    workspace: row.workspace,
-    lastPromptTokens: row.lastPromptTokens,
-    lastCompletionTokens: row.lastCompletionTokens,
-    contextLength: row.contextLength,
-    compactionSummary: row.compactionSummary,
-    compactedUntilSeq: row.compactedUntilSeq,
-    currentRevisionId: row.currentRevisionId,
-    draft: ChatDraft(
-      text: row.draft,
-      attachments: [
-        for (final json in jsonDecode(row.draftAttachments) as List<dynamic>)
-          AttachmentRef.fromJson(json as Map<String, dynamic>),
-      ],
-      mentions: [
-        for (final json in jsonDecode(row.draftMentions) as List<dynamic>)
-          MentionRef.fromJson(json as Map<String, dynamic>),
-      ],
-    ),
-    messageEdits: decodeMessageEdits(row.messageEdits),
-    draftRevision: row.draftRevision,
-    messageEditsRevision: row.messageEditsRevision,
-    revision: row.revision,
-    lastReadSeq: read?.lastReadSeq ?? 0,
-    readRevision: read?.readRevision ?? 0,
-    lastMessageSeq: read?.lastMessageSeq ?? 0,
-    unreadCount: read?.unreadCount ?? 0,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+  /// Черновик из строки чата. Текст можно подменить состоянием CRDT, но
+  /// вложения и упоминания всегда берутся из той же строки.
+  ChatDraft _draftOf(ChatRow row, {String? text}) => ChatDraft(
+    text: text ?? row.draft,
+    attachments: [
+      for (final json in jsonDecode(row.draftAttachments) as List<dynamic>)
+        AttachmentRef.fromJson(json as Map<String, dynamic>),
+    ],
+    mentions: [
+      for (final json in jsonDecode(row.draftMentions) as List<dynamic>)
+        MentionRef.fromJson(json as Map<String, dynamic>),
+    ],
   );
+
+  Chat _chat(ChatRow row, [ChatReadRow? read, bool includeCrdt = false]) {
+    final crdt = includeCrdt ? _draftState(row) : null;
+    return Chat(
+      id: row.id,
+      hostId: row.hostId,
+      kind: ChatKind.values.byName(row.kind),
+      parentChatId: row.parentChatId,
+      rootChatId: row.rootChatId,
+      depth: row.depth,
+      originMessageId: row.originMessageId,
+      projectId: row.projectId,
+      title: row.title,
+      titleSource: ChatTitleSource.values.byName(row.titleSource),
+      model: row.model,
+      reasoning: ReasoningPreference.parse(row.reasoning),
+      policyMode: PolicyMode.values.byName(row.policyMode),
+      workspace: row.workspace,
+      lastPromptTokens: row.lastPromptTokens,
+      lastCompletionTokens: row.lastCompletionTokens,
+      contextLength: row.contextLength,
+      compactionSummary: row.compactionSummary,
+      compactedUntilSeq: row.compactedUntilSeq,
+      currentRevisionId: row.currentRevisionId,
+      // Открытый чат берёт текст из того же состояния, что и CRDT. Иначе
+      // расхождение записи выглядело бы как чужое состояние.
+      draft: _draftOf(row, text: crdt?.text),
+      messageEdits: decodeMessageEdits(row.messageEdits),
+      draftRevision: row.draftRevision,
+      draftCrdtRevision: row.draftCrdtRevision,
+      draftCrdt: crdt,
+      messageEditsRevision: row.messageEditsRevision,
+      revision: row.revision,
+      lastReadSeq: read?.lastReadSeq ?? 0,
+      readRevision: read?.readRevision ?? 0,
+      lastMessageSeq: read?.lastMessageSeq ?? 0,
+      unreadCount: read?.unreadCount ?? 0,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    );
+  }
 
   ChatMessage _message(MessageRow row) => ChatMessage.decode(
     id: row.id,

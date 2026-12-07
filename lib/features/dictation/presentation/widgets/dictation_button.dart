@@ -17,14 +17,67 @@ import 'package:probably_works/l10n/generated/app_localizations.dart';
 ///
 /// Запись идёт потоком в агент, промежуточный текст виден в
 /// [DictationStatus]. Первое нажатие без модели открывает выбор модели.
-class DictationButton extends StatelessWidget {
-  const DictationButton({required this.controller, super.key});
+class DictationButton extends StatefulWidget {
+  const DictationButton({required this.controller, this.chatId, super.key});
 
   final TextEditingController controller;
 
+  /// Чат, чьё поле редактируется. Смена чата отменяет диктовку: результат
+  /// редактора относится к прежнему черновику.
+  final String? chatId;
+
+  @override
+  State<DictationButton> createState() => _DictationButtonState();
+}
+
+class _DictationButtonState extends State<DictationButton> {
+  DictationCubit? _cubit;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _cubit = DictationScope.maybeOf(context);
+  }
+
+  @override
+  void didUpdateWidget(DictationButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    if (oldWidget.chatId != widget.chatId) {
+      // Контроллер мог остаться прежним, а текст — тем же (пустой черновик
+      // нового чата). Явно сообщаем кубиту новый target, чтобы он отменил
+      // диктовку, а не применил её к чужому чату.
+      _onControllerChanged();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  /// Сообщает кубиту о правке поля, пришедшей не от диктовки.
+  ///
+  /// Слушатель срабатывает и на смену выделения, но [DictationCubit.syncDraft]
+  /// сравнивает текст: лишние вызовы ничего не делают. Так чужая правка по
+  /// CRDT или ручной ввод становятся новой базой умной диктовки, а устаревший
+  /// ответ модели не затирает их.
+  void _onControllerChanged() =>
+      _cubit?.syncDraft(widget.controller.text, target: widget.chatId);
+
   @override
   Widget build(BuildContext context) {
-    final cubit = DictationScope.maybeOf(context);
+    final cubit = _cubit;
     if (cubit == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsetsDirectional.only(end: AppSpacing.xs),
@@ -47,15 +100,15 @@ class DictationButton extends StatelessWidget {
     DictationCubit cubit,
     DictationState state,
   ) {
-    final completion = cubit.takeCompletion();
+    final completion = cubit.takeCompletion(target: widget.chatId);
     if (completion != null) {
+      final controller = widget.controller;
       if (completion.replaceDraft) {
-        final target = controller;
-        if (target is MentionTextController) {
+        if (controller is MentionTextController) {
           // После правки старые диапазоны упоминаний недействительны.
-          target.resetDraft(completion.text, const []);
+          controller.resetDraft(completion.text, const []);
         } else {
-          replaceDictatedDraft(target, completion.text);
+          replaceDictatedDraft(controller, completion.text);
         }
       } else {
         insertDictatedText(controller, completion.text);
@@ -106,7 +159,7 @@ class DictationButton extends StatelessWidget {
     final onPressed = switch (state.phase) {
       DictationPhase.idle when unsupported => null,
       DictationPhase.idle => () => unawaited(
-        cubit.start(draft: controller.text),
+        cubit.start(draft: widget.controller.text, target: widget.chatId),
       ),
       DictationPhase.recording => () => unawaited(cubit.finish()),
       DictationPhase.connecting || DictationPhase.finishing => null,

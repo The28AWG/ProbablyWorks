@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/features/chat/presentation/widgets/chat_density.dart';
+import 'package:probably_works/features/chat/presentation/widgets/draft_cursor_overlay.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 
 /// Поле ввода сообщения. Enter отправляет и во время работы агента ставит
 /// сообщение в очередь после финального ответа, Shift+Enter переносит строку, а
@@ -23,6 +25,7 @@ class ComposerInput extends StatefulWidget {
     required this.onSubmit,
     this.onFocus,
     this.onKeyEvent,
+    this.remoteCursors = const [],
     super.key,
   });
 
@@ -42,6 +45,9 @@ class ComposerInput extends StatefulWidget {
   /// Дополнительный перехват клавиш (например, навигация по списку упоминаний).
   /// Возвращает `handled`, если событие уже обработано.
   final KeyEventResult Function(KeyEvent event)? onKeyEvent;
+
+  /// Каретки других окон в этом черновике.
+  final List<DraftCursor> remoteCursors;
 
   @override
   State<ComposerInput> createState() => _ComposerInputState();
@@ -107,27 +113,41 @@ class _ComposerInputState extends State<ComposerInput> {
   Widget build(BuildContext context) {
     final density = ChatDensityScope.of(context);
     final lineHeight = density.inputLineHeight;
-    return TextField(
-      controller: widget.controller,
-      focusNode: _focusNode,
-      minLines: 1,
-      maxLines: widget.maxLines,
-      // Широкая область берёт стиль поля из темы без изменений.
-      style: lineHeight == null
-          ? null
-          : Theme.of(context).textTheme.bodyLarge?.copyWith(height: lineHeight),
-      decoration: InputDecoration(
-        hintText: widget.hint,
-        hintMaxLines: 1,
-        filled: false,
-        isDense: true,
-        contentPadding: EdgeInsets.symmetric(
-          vertical: density.inputVerticalPadding,
+    final textStyle = lineHeight == null
+        ? Theme.of(context).textTheme.bodyLarge
+        : Theme.of(context).textTheme.bodyLarge?.copyWith(height: lineHeight);
+    return Stack(
+      children: [
+        TextField(
+          controller: widget.controller,
+          focusNode: _focusNode,
+          minLines: 1,
+          maxLines: widget.maxLines,
+          // Широкая область берёт стиль поля из темы без изменений.
+          style: textStyle,
+          decoration: InputDecoration(
+            hintText: widget.hint,
+            hintMaxLines: 1,
+            filled: false,
+            isDense: true,
+            contentPadding: EdgeInsets.symmetric(
+              vertical: density.inputVerticalPadding,
+            ),
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+          ),
         ),
-        border: InputBorder.none,
-        enabledBorder: InputBorder.none,
-        focusedBorder: InputBorder.none,
-      ),
+        if (widget.remoteCursors.isNotEmpty)
+          Positioned.fill(
+            child: DraftCursorOverlay(
+              text: widget.controller.text,
+              cursors: widget.remoteCursors,
+              textStyle: textStyle,
+              verticalPadding: density.inputVerticalPadding,
+            ),
+          ),
+      ],
     );
   }
 }

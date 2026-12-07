@@ -1365,6 +1365,37 @@ void main() {
     expect(row.read<String>('status'), 'interrupted');
   });
 
+  test('v42 → v43 adds the CRDT draft columns with empty defaults', () async {
+    final db = _openAtVersion(42);
+    addTearDown(db.close);
+
+    final columns = await db
+        .customSelect(
+          "SELECT name, dflt_value FROM pragma_table_info('chats') "
+          "WHERE name IN ('draft_crdt', 'draft_crdt_revision') "
+          'ORDER BY name',
+        )
+        .get();
+    expect(columns, hasLength(2));
+    expect(columns.first.read<String>('name'), 'draft_crdt');
+    expect(columns.first.read<String?>('dflt_value'), "''");
+    expect(columns.last.read<String>('name'), 'draft_crdt_revision');
+    expect(columns.last.read<String?>('dflt_value'), '0');
+
+    await db.customStatement(
+      'INSERT INTO chats (id, host_id, title, created_at, updated_at) '
+      "VALUES ('c1', 'local', 'chat', 0, 0)",
+    );
+    final row = await db
+        .customSelect(
+          'SELECT draft_crdt, draft_crdt_revision FROM chats WHERE id = ?',
+          variables: [Variable.withString('c1')],
+        )
+        .getSingle();
+    expect(row.read<String>('draft_crdt'), isEmpty);
+    expect(row.read<int>('draft_crdt_revision'), 0);
+  });
+
   test('v26 → v27 adds revisions to hosts, projects and MCP servers', () async {
     final db = _openSharedV26();
     addTearDown(db.close);

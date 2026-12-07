@@ -14,6 +14,7 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
@@ -25,6 +26,7 @@ import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -789,11 +791,13 @@ final class _ContractChatApi implements ChatApi {
       throw UnsupportedError('ChatApi method is not used in the contract');
 }
 
-final class _ContractChatStore implements ChatStore {
+final class _ContractChatStore implements ChatStore, DraftCrdtPersistence {
   _ContractChatStore(this.harness);
 
   final SyncHarness harness;
   var revision = 0;
+  var crdtRevision = 0;
+  var crdt = DraftCrdtState.empty();
   ChatDraft draft = ChatDraft.empty;
   Map<String, ChatDraft> edits = const {};
 
@@ -808,6 +812,8 @@ final class _ContractChatStore implements ChatStore {
           draft: draft,
           messageEdits: edits,
           draftRevision: revision,
+          draftCrdtRevision: crdtRevision,
+          draftCrdt: crdt,
           lastReadSeq: harness._backend.lastReadSeq,
           lastMessageSeq: 3,
           unreadCount: 0,
@@ -870,8 +876,57 @@ final class _ContractChatStore implements ChatStore {
       throw const AgentApiException(409, 'draft_conflict', 'draft changed');
     }
     revision++;
+    final document = DraftCrdtDocument(siteId: 'legacy', state: crdt)
+      ..applyText(value.text);
+    final next = document.state.needsCompaction(1024)
+        ? document.state.compacted()
+        : document.state;
+    if (next != crdt) {
+      crdt = next;
+      crdtRevision++;
+    }
     draft = value;
     return revision;
+  }
+
+  @override
+  Future<DraftCrdtSnapshot> loadDraftCrdt(String chatId) async =>
+      DraftCrdtSnapshot(
+        revision: crdtRevision,
+        draftRevision: revision,
+        state: crdt,
+        draft: draft,
+      );
+
+  @override
+  Future<DraftCrdtMergeResult> mergeDraftCrdt(
+    String chatId,
+    DraftCrdtState state,
+  ) async {
+    final before = crdt;
+    crdt = _mergeServerCrdt(crdt, state);
+    final stateChanged = crdt != before;
+    final current = draft;
+    final text = crdt.text;
+    final textChanged = current.text != text;
+    if (stateChanged) crdtRevision++;
+    if (textChanged) {
+      draft = ChatDraft(
+        text: text,
+        attachments: current.attachments,
+        mentions: current.mentions,
+      );
+      revision++;
+    }
+    return DraftCrdtMergeResult(
+      revision: crdtRevision,
+      draftRevision: revision,
+      state: crdt,
+      text: text,
+      stateChanged: stateChanged,
+      textChanged: textChanged,
+      accepted: state.epoch >= before.epoch,
+    );
   }
 
   @override
@@ -1656,4 +1711,19 @@ final class _ContractModelRuntime implements ModelRuntimeSource {
   dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
     'ModelRuntimeSource method is not used in the contract',
   );
+}
+
+DraftCrdtState _mergeServerCrdt(
+  DraftCrdtState current,
+  DraftCrdtState incoming,
+) {
+  final DraftCrdtState merged;
+  if (incoming.epoch < current.epoch) {
+    merged = current;
+  } else if (incoming.epoch > current.epoch) {
+    merged = incoming;
+  } else {
+    merged = current.merge(incoming);
+  }
+  return merged.needsCompaction(1024) ? merged.compacted() : merged;
 }

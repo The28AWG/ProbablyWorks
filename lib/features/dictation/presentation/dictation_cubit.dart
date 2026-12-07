@@ -275,6 +275,21 @@ class DictationCubit extends Cubit<DictationState> {
   /// Черновик, с которым начата текущая запись.
   String _draft = '';
 
+  /// Чат, в чьё поле идёт умная диктовка.
+  ///
+  /// Кубит общий для экрана, а поле ввода переключается вместе с чатом.
+  /// Если черновик пришёл из другого чата, результат редактора применять
+  /// нельзя: он относится к прежнему полю.
+  String? _target;
+
+  /// Растёт, когда поле изменилось не результатом этой диктовки.
+  ///
+  /// Редактор получает весь текст и возвращает новый целиком. Если за время
+  /// ответа поле изменилось (другое устройство через CRDT или ручная правка),
+  /// применять этот ответ нельзя: он затрёт чужие символы. По номеру видно,
+  /// что запрос устарел.
+  var _draftRevision = 0;
+
   /// Накопленный текст распознавателя. Приходит в `partial` и растёт по мере
   /// речи; именно он, а не черновик, задаёт границы порций.
   String _streamText = '';
@@ -309,6 +324,12 @@ class DictationCubit extends Cubit<DictationState> {
   static const _pollInterval = Duration(milliseconds: 800);
   static const _initialRetry = Duration(seconds: 2);
   static const _maxRetry = Duration(seconds: 32);
+
+  /// Сколько раз повторить правку, если поле менялось во время ответа модели.
+  ///
+  /// Обычно достаточно одного повтора. Предел не даёт бесконечно гонять
+  /// модель, пока другое устройство непрерывно печатает.
+  static const _maxStaleRetries = 3;
 
   /// Номер текущей операции записи.
   ///
@@ -509,15 +530,53 @@ class DictationCubit extends Cubit<DictationState> {
     _poll = Timer(delay, () => unawaited(refreshCatalog()));
   }
 
+  /// Принимает текст поля, изменённый не результатом этой диктовки.
+  ///
+  /// Умный редактор получает черновик целиком и возвращает готовый текст.
+  /// Если во время записи поле изменило другое устройство (через CRDT) или
+  /// пользователь набрал что-то руками, прежняя база перестаёт описывать
+  /// поле: следующий ответ модели затёр бы чужие символы. Сессия переезжает
+  /// на новый текст, незавершённые ответы считаются устаревшими, а уже
+  /// готовый, но ещё не применённый ответ снимается.
+  void syncDraft(String text, {String? target}) {
+    if (isClosed) return;
+    if (target != null && _target != null && target != _target) {
+      // Поле сменилось вместе с чатом: продолжать диктовку в чужой черновик
+      // нельзя, даже если текст совпал. Отменяем запись, а не применяем к
+      // новому чату фразу из старого.
+      unawaited(cancel());
+      return;
+    }
+    if (state.phase == DictationPhase.idle && !_starting) return;
+    final session = _session;
+    if (session == null || state.phase == DictationPhase.idle) {
+      // Сессия ещё не создана: `_start` ждёт каталог, настройки или
+      // разрешение. Запоминаем последний текст, чтобы редактор не получил
+      // снимок, сделанный до чужой правки.
+      _draft = text;
+      return;
+    }
+    if (!_smartEditingActive || session.text == text) return;
+    _draft = text;
+    _session = session.rebased(text);
+    _draftRevision++;
+    if (state.completedText != null) {
+      emit(state.copyWith(clearCompletedText: true));
+    }
+    _debug('sync', 'draft changed externally: len=${text.length}');
+  }
+
   /// Начинает запись и отправляет звук агенту.
   ///
   /// [draft] — текущий текст поля ввода. В умном режиме он становится базой
   /// правки; в обычном не используется.
-  Future<void> start({String draft = ''}) async {
+  Future<void> start({String draft = '', String? target}) async {
     if (state.phase != DictationPhase.idle || _starting) return;
     _starting = true;
     try {
-      await _start(draft);
+      _target = target;
+      _draft = draft;
+      await _start();
     } finally {
       _starting = false;
     }
@@ -542,7 +601,7 @@ class DictationCubit extends Cubit<DictationState> {
     }
   }
 
-  Future<void> _start(String draft) async {
+  Future<void> _start() async {
     final generation = ++_generation;
 
     // Сначала проверяем модель: без неё не показываем экран диктовки и не
@@ -583,7 +642,9 @@ class DictationCubit extends Cubit<DictationState> {
 
     // После проверки модели фаза ставится до первого await: иначе второе
     // нажатие успевает войти в start(), пока ждём разрешение или сеть.
-    _draft = draft;
+    // `_draft` уже мог обновиться из `syncDraft`, пока грузились каталог и
+    // настройки: стартом считается последний текст, а не аргумент кнопки.
+    _draftRevision = 0;
     _streamText = '';
     _sentText = '';
     _heardSpeech = false;
@@ -592,8 +653,8 @@ class DictationCubit extends Cubit<DictationState> {
     if (_smartEditingActive) {
       // Пользователь мог править текст руками после прошлой диктовки. Тогда
       // история версий больше не описывает поле и начинается заново.
-      if (_session?.text != draft) {
-        _session = DictationDraftSession.start(draft);
+      if (_session?.text != _draft) {
+        _session = DictationDraftSession.start(_draft);
       }
     } else {
       _session = null;
@@ -607,7 +668,7 @@ class DictationCubit extends Cubit<DictationState> {
         debugEvents: const [],
       ),
     );
-    _debug('start', 'smart=$_smartEditingActive draft="${_preview(draft)}"');
+    _debug('start', 'smart=$_smartEditingActive draft="${_preview(_draft)}"');
     // Разрешение запрашиваем до сети: браузер принимает getUserMedia только
     // из обработчика действия пользователя. Состояние берём у монитора, а не
     // из Cubit: событие потока может ещё не дойти до listener-а.
@@ -860,10 +921,10 @@ class DictationCubit extends Cubit<DictationState> {
     int generation,
     int editGeneration,
   ) async {
-    final session = _session ?? DictationDraftSession.start(_draft);
+    final initial = _session ?? DictationDraftSession.start(_draft);
     _debug(
       'edit',
-      'draft=${session.text.length} block="${_preview(transcript)}"',
+      'draft=${initial.text.length} block="${_preview(transcript)}"',
     );
     if (!isClosed) {
       emit(state.copyWith(processingText: _preview(transcript)));
@@ -871,11 +932,12 @@ class DictationCubit extends Cubit<DictationState> {
     final command = parseDictationCommand(transcript);
     if (command != null) {
       final next = switch (command) {
-        DictationCommand.undo => session.undo(transcript),
-        DictationCommand.redo => session.redo(transcript),
+        DictationCommand.undo => initial.undo(transcript),
+        DictationCommand.redo => initial.redo(transcript),
       };
       // В hands-free «отмени» без истории не должна обрывать запись: просто
-      // игнорируем команду и продолжаем слушать.
+      // игнорируем команду и продолжаем слушать. После чужой правки история
+      // очищена, поэтому отмена не вернёт текст без чужих символов.
       if (next == null ||
           generation != _generation ||
           editGeneration != _editGeneration) {
@@ -886,42 +948,58 @@ class DictationCubit extends Cubit<DictationState> {
       _emitDraft(next.text);
       return;
     }
-    // Пределы проверяются до запроса: иначе агент ответит 422, а длинная
-    // сессия будет тратить раунд на заведомо отклоняемую правку.
-    if (session.text.length > DictationEditLimits.maxTextChars ||
-        transcript.length > DictationEditLimits.maxTranscriptChars) {
-      _debug('error', 'edit request is too large');
-      await _failEdit(DictationProblem.editTooLarge);
-      return;
-    }
-    try {
-      final result = await _speech.editDictation(
-        DictationEditRequest(
-          text: session.text,
-          transcript: transcript,
-          decisions: session.decisions,
-          previousText: session.previousText,
-        ),
-      );
-      if (generation != _generation || editGeneration != _editGeneration) {
+    for (var attempt = 0; attempt < _maxStaleRetries; attempt++) {
+      final session = _session ?? DictationDraftSession.start(_draft);
+      // Пределы проверяются до запроса: иначе агент ответит 422, а длинная
+      // сессия будет тратить раунд на заведомо отклоняемую правку.
+      if (session.text.length > DictationEditLimits.maxTextChars ||
+          transcript.length > DictationEditLimits.maxTranscriptChars) {
+        _debug('error', 'edit request is too large');
+        await _failEdit(DictationProblem.editTooLarge);
         return;
       }
-      final next = session.record(result);
-      _session = next;
-      _debug(
-        'result',
-        'changed=${result.changed} kind=${result.decision.kind.name} '
-            'len=${result.text.length} note="${_preview(result.decision.summary)}"',
-      );
-      if (result.changed) _emitDraft(result.text);
-    } on Object catch (error, stack) {
-      if (generation != _generation || editGeneration != _editGeneration) {
+      final requestRevision = _draftRevision;
+      try {
+        final result = await _speech.editDictation(
+          DictationEditRequest(
+            text: session.text,
+            transcript: transcript,
+            decisions: session.decisions,
+            previousText: session.previousText,
+          ),
+        );
+        if (generation != _generation || editGeneration != _editGeneration) {
+          return;
+        }
+        if (requestRevision != _draftRevision) {
+          // Пока модель думала, поле изменилось. Её ответ относится к старому
+          // тексту; повторяем на актуальном, иначе чужие символы исчезнут.
+          _debug('stale', 'draft changed during edit; retry ${attempt + 1}');
+          continue;
+        }
+        final next = session.record(result);
+        _session = next;
+        _debug(
+          'result',
+          'changed=${result.changed} kind=${result.decision.kind.name} '
+              'len=${result.text.length} note="${_preview(result.decision.summary)}"',
+        );
+        if (result.changed) _emitDraft(result.text);
+        return;
+      } on Object catch (error, stack) {
+        if (generation != _generation || editGeneration != _editGeneration) {
+          return;
+        }
+        AppLog.root.warning('cannot edit dictation block', error, stack);
+        _debug('error', 'editor failed: $error');
+        await _failEdit(DictationProblem.editFailed);
         return;
       }
-      AppLog.root.warning('cannot edit dictation block', error, stack);
-      _debug('error', 'editor failed: $error');
-      await _failEdit(DictationProblem.editFailed);
     }
+    // Поле менялось на каждой попытке. Применять последний ответ всё равно
+    // нельзя: он снова может быть основан на устаревшем тексте. Блок
+    // пропускается, следующая фраза начнётся с актуального черновика.
+    _debug('stale', 'draft kept changing; block dropped');
   }
 
   /// Показывает обновлённый черновик, не завершая запись.
@@ -1009,6 +1087,7 @@ class DictationCubit extends Cubit<DictationState> {
     _streamText = '';
     _sentText = '';
     _heardSpeech = false;
+    _target = null;
     await _cleanup();
     if (isClosed) return;
     emit(
@@ -1025,16 +1104,25 @@ class DictationCubit extends Cubit<DictationState> {
   }
 
   /// Забирает готовый текст и способ его применения. Повторный вызов — null.
-  ({String text, bool replaceDraft})? takeCompletion() {
+  ///
+  /// [target] — чат, в чьё поле экран собирается применить результат. Если
+  /// диктовка шла в другом чате, результат не отдаётся: он относится к
+  /// прежнему черновику. Запись при этом отменяется.
+  ({String text, bool replaceDraft})? takeCompletion({String? target}) {
     final text = state.completedText;
     if (text == null) return null;
+    if (target != null && _target != null && target != _target) {
+      unawaited(cancel());
+      return null;
+    }
     final replaceDraft = state.completedReplacesDraft;
     emit(state.copyWith(clearCompletedText: true));
     return (text: text, replaceDraft: replaceDraft);
   }
 
   /// Забирает готовый текст. Повторный вызов вернёт null.
-  String? takeCompletedText() => takeCompletion()?.text;
+  String? takeCompletedText({String? target}) =>
+      takeCompletion(target: target)?.text;
 
   /// Скрывает сообщение об ошибке.
   void dismissProblem() => emit(state.copyWith(clearProblem: true));
@@ -1248,6 +1336,7 @@ class DictationCubit extends Cubit<DictationState> {
     _pauseTimer?.cancel();
     _pauseTimer = null;
     _editGeneration++;
+    _target = null;
     _blockTokens.clear();
     _blockTail = Future<void>.value();
     emit(

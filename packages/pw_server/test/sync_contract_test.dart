@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_server/src/api/api_access_log.dart';
 import 'package:test/test.dart';
 
 import 'support/sync_contract.dart';
@@ -334,6 +336,46 @@ void main() {
       final event = await sseB.next('draftChanged');
       expect(event.data['chatId'], 'c1');
       expect(event.data['revision'], 1);
+    });
+
+    test('a CRDT draft edit reaches the other window', () async {
+      final state = DraftCrdtState.fromText('hello')
+          .editText('hello', 'hello from A', siteId: 'a');
+      final (status, body) = await harness.request(
+        a,
+        'PUT',
+        '/api/v1/chats/c1/draft/crdt',
+        body: {'state': state.toJson()},
+      );
+      expect(status, HttpStatus.ok);
+      expect((jsonDecode(body) as Map)['text'], 'hello from A');
+
+      final event = await sseB.next('draftCrdtChanged');
+      expect(event.data['chatId'], 'c1');
+      expect(event.data['revision'], 1);
+      expect(event.data['draftRevision'], 1);
+      expect(DraftCrdtState.fromJson(event.data['state']).text, 'hello from A');
+    });
+
+    test('a draft cursor marks the sender as own', () async {
+      final (status, _) = await harness.request(
+        a,
+        'PUT',
+        '/api/v1/chats/c1/draft/presence',
+        body: {'offset': 3},
+      );
+      expect(status, HttpStatus.noContent);
+
+      final forA = await sseA.next('draftPresenceChanged');
+      expect(forA.data['sessionId'], ApiAccessLog.fingerprint(a.id));
+      expect(forA.data['own'], isTrue);
+
+      final forB = await sseB.next('draftPresenceChanged');
+      expect(forB.data['sessionId'], ApiAccessLog.fingerprint(a.id));
+      expect(forB.data['own'], isFalse);
+      // Сырой id сессии не должен уходить в поток: иначе другое окно может
+      // выдать себя за него через заголовок сессии.
+      expect(forB.data['sessionId'], isNot(a.id));
     });
 
     test('an approval decision reaches the other window', () async {

@@ -1060,6 +1060,22 @@
   "@chatConflictBody": {
     "description": "Draft conflict banner and actions."
   },
+  "chatDraftPartsConflictTitle": "Draft attachments changed in another window",
+  "@chatDraftPartsConflictTitle": {
+    "description": "Banner for a conflict where the text was already merged."
+  },
+  "chatDraftPartsConflictBody": "The text is already merged. Attachments or mentions were not saved: keep your version or accept the other one.",
+  "@chatDraftPartsConflictBody": {
+    "description": "Banner for a conflict where the text was already merged."
+  },
+  "chatEditConflictTitle": "Unsaved message edit changed in another window",
+  "@chatEditConflictTitle": {
+    "description": "Banner for a conflict in unsent message edits."
+  },
+  "chatEditConflictBody": "Your edit was not saved. Keep it or accept the version from the other client.",
+  "@chatEditConflictBody": {
+    "description": "Banner for a conflict in unsent message edits."
+  },
   "chatConflictKeep": "Keep mine",
   "@chatConflictKeep": {
     "description": "Draft conflict banner and actions."

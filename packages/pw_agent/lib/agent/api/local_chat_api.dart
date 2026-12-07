@@ -9,6 +9,7 @@ import 'package:pw_agent/agent/api/attention_pause_api.dart';
 import 'package:pw_agent/agent/api/attention_snooze_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/client_session_api.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/run_terminal_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
@@ -20,6 +21,7 @@ import 'package:pw_agent/agent/domain/attention_digest.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -802,7 +804,7 @@ class LocalChatApi
   }
 }
 
-final class _LocalChatStore implements ChatStore {
+final class _LocalChatStore implements ChatStore, DraftCrdtPersistence {
   _LocalChatStore(this._chats, this._changes);
 
   final dynamic _chats;
@@ -891,6 +893,20 @@ final class _LocalChatStore implements ChatStore {
     edits,
     expectedRevision: expectedRevision,
   );
+
+  @override
+  Future<DraftCrdtSnapshot> loadDraftCrdt(String chatId) =>
+      _chats.loadDraftCrdt(chatId);
+
+  @override
+  Future<DraftCrdtMergeResult> mergeDraftCrdt(
+    String chatId,
+    DraftCrdtState state,
+  ) async {
+    final result = await _chats.mergeDraftCrdt(chatId, state);
+    if (result.stateChanged) _changes?.publish(SharedResource.chats);
+    return result;
+  }
 }
 
 final class _LocalSettings implements SettingsStore {

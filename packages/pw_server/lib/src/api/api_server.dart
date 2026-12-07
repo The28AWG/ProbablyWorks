@@ -19,6 +19,7 @@ import 'package:pw_agent/agent/api/companion_upload_api.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/api/host_handoff_api.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
@@ -42,6 +43,7 @@ import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/device_request.dart';
 import 'package:pw_agent/agent/domain/dictation_edit.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
@@ -73,6 +75,7 @@ import 'package:pw_server/src/api/client_handoff.dart';
 import 'package:pw_server/src/api/client_session.dart';
 import 'package:pw_server/src/api/companion_upload.dart';
 import 'package:pw_server/src/api/device_pairing.dart';
+import 'package:pw_server/src/api/draft_presence.dart';
 import 'package:pw_server/src/api/guest_handoff.dart';
 import 'package:pw_server/src/api/run_control.dart';
 import 'package:pw_server/src/api/sse_replay.dart';
@@ -284,6 +287,17 @@ final class ApiServer {
       // lease и снимаем его запросы, чтобы ввод не остался заблокированным.
       for (final lease in _runControls.cleanupSession(session.id)) {
         _emitRunClaimChanged(lease, reason: 'session_gone');
+      }
+      // Курсор закрытого окна не должен висеть в чужом черновике до TTL.
+      for (final entry in _draftPresence.removeSession(session.id)) {
+        if (!_stateEvents.isClosed) {
+          _stateEvents.add(
+            _DraftPresenceLeft(
+              chatId: entry.chatId,
+              sessionId: entry.sessionId,
+            ),
+          );
+        }
       }
     };
     // Одна подписка на весь сервер: иначе каждая SSE-подписка добавляла бы
@@ -530,6 +544,10 @@ final class ApiServer {
   /// Не путать с [ClientHandoffRegistry]: там передача управления между
   /// своими установками, здесь — узкая гостевая capability без `clientId`.
   final GuestHandoffRegistry _guestHandoffs;
+
+  /// Курсоры окон в общем черновике. Только память процесса: текст живёт в
+  /// CRDT, а подсказка «где печатает другой экран» после перезапуска не нужна.
+  final _draftPresence = DraftPresenceRegistry();
 
   /// Внешний адрес сервера для QR.
   ///
@@ -3897,6 +3915,7 @@ final class ApiServer {
           expectedRevision: chat.draftRevision,
         );
         _publishDraft(chatId, revision);
+        unawaited(_publishCurrentCrdt(chatId, draftRevision: revision));
         return _CompanionDraftMutation(
           revision: revision,
           attachments: next.attachments.length,
@@ -5943,6 +5962,11 @@ final class ApiServer {
       // гасить непрочитанное у источника. Присутствие наблюдателю разрешено.
       return false;
     }
+    if (rest.length >= 3 && rest[1] == 'draft' && rest[2] == 'presence') {
+      // Курсор в чужом черновике — внимание, а не запись. Следящий экран
+      // должен показывать, где печатает владелец, не получая права на текст.
+      return false;
+    }
     if (rest.length >= 4 && rest[1] == 'runs') {
       // Терминал запуска — отдельный ресурс со своим lease. Передача чата не
       // должна блокировать владельцу освобождение ввода, иначе старый экран
@@ -6624,6 +6648,16 @@ final class ApiServer {
             );
           }
           _runControls.cleanupChat(chatId);
+          for (final entry in _draftPresence.cleanupChat(chatId)) {
+            if (!_stateEvents.isClosed) {
+              _stateEvents.add(
+                _DraftPresenceLeft(
+                  chatId: entry.chatId,
+                  sessionId: entry.sessionId,
+                ),
+              );
+            }
+          }
           _emitChatDeleted(chatId);
         }
         return _json(request.response, HttpStatus.ok, {'chatIds': ids});
@@ -6635,6 +6669,24 @@ final class ApiServer {
         case 'draft':
           if (rest.length == 2 && request.method == 'PUT') {
             return _saveDraft(request, chatId);
+          }
+          if (rest.length == 3 && rest[2] == 'crdt') {
+            if (request.method == 'GET') {
+              return _loadDraftCrdt(request, chatId);
+            }
+            if (request.method == 'PUT') {
+              return _saveDraftCrdt(request, chatId);
+            }
+          }
+          if (rest.length == 3 &&
+              rest[2] == 'presence' &&
+              request.method == 'PUT') {
+            return _saveDraftPresence(request, chatId);
+          }
+          if (rest.length == 3 &&
+              rest[2] == 'presence' &&
+              request.method == 'DELETE') {
+            return _deleteDraftPresence(request, chatId);
           }
         case 'message-edits':
           if (rest.length == 2 && request.method == 'PUT') {
@@ -7545,12 +7597,30 @@ final class ApiServer {
     final capabilities = _requestCapabilities(request);
     final session = _requestSession(request);
     final approvalPolicy = _approvalPolicyFor(session);
+    final chatJson = _chatJson(
+      chat,
+      running: _backend.runningChatIds.contains(chat.id),
+      waiting: _backend.waitingChatIds.contains(chat.id),
+    );
+    // Полное состояние CRDT отдаётся только открытому чату: в списке оно
+    // раздувало бы ответ на каждый элемент.
+    Map<String, Object?>? crdtJson;
+    final dynamic store = _chatApi?.chatStore;
+    if (store is DraftCrdtPersistence) {
+      final snapshot = await store.loadDraftCrdt(id);
+      crdtJson = snapshot.state.toJson();
+      chatJson['draftCrdtRevision'] = snapshot.revision;
+      // Черновик и состояние читаются в одной транзакции снимка. Если бы мы
+      // оставили `chat.draft` из более раннего чтения, параллельное слияние
+      // на другом устройстве дало бы клиенту старый текст или вложения рядом
+      // с новой ревизией: он счёл бы состояние чужим или молча перезаписал
+      // чужую версию.
+      chatJson['draftRevision'] = snapshot.draftRevision;
+      chatJson['draft'] = _draftJson(snapshot.draft);
+    }
     _json(request.response, HttpStatus.ok, {
-      'chat': _chatJson(
-        chat,
-        running: _backend.runningChatIds.contains(chat.id),
-        waiting: _backend.waitingChatIds.contains(chat.id),
-      ),
+      'chat': chatJson,
+      'draftCrdt': ?crdtJson,
       'messages': [for (final message in messages) _messageJson(message)],
       'runs': [
         for (final run in runs)
@@ -8111,6 +8181,145 @@ final class ApiServer {
     _json(request.response, HttpStatus.noContent, {});
   }
 
+  /// Отдаёт CRDT-состояние текста черновика.
+  Future<void> _loadDraftCrdt(HttpRequest request, String chatId) async {
+    final store = _requireDraftCrdt();
+    final snapshot = await store.loadDraftCrdt(chatId);
+    _json(request.response, HttpStatus.ok, {
+      'revision': snapshot.revision,
+      'draftRevision': snapshot.draftRevision,
+      'state': snapshot.state.toJson(),
+      'draft': _draftJson(snapshot.draft),
+    });
+  }
+
+  /// Сливает состояние клиента с серверным.
+  ///
+  /// Конфликта здесь нет по построению: операция коммутативна и
+  /// идемпотентна. `409` возможен только от вложений и метаданных, которые
+  /// идут отдельным маршрутом.
+  Future<void> _saveDraftCrdt(HttpRequest request, String chatId) async {
+    final body = await _body(request);
+    final raw = body['state'];
+    if (raw is! Map) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_draft_state',
+        'state must be an object',
+      );
+    }
+    final store = _requireDraftCrdt();
+    final result = await store.mergeDraftCrdt(
+      chatId,
+      DraftCrdtState.fromJson(raw),
+    );
+    if (result.stateChanged) _emitDraftCrdt(chatId, result);
+    // Старые клиенты и список чатов узнают об изменении текста по привычному
+    // событию и ревизии. Состояние могло не измениться, а сохранённый текст —
+    // разойтись с ним; тогда событие всё равно нужно.
+    if (result.textChanged) _publishDraft(chatId, result.draftRevision);
+    _json(request.response, HttpStatus.ok, {
+      'revision': result.revision,
+      'draftRevision': result.draftRevision,
+      'text': result.text,
+      'state': result.state.toJson(),
+      'stateChanged': result.stateChanged,
+      'textChanged': result.textChanged,
+      // Подтверждение нужно клиенту, чтобы отличить «слили и сжали историю» от
+      // «отклонили устаревшую эпоху»: по одной эпохе в ответе это не видно.
+      'accepted': result.accepted,
+    });
+  }
+
+  /// Публикует позицию каретки этого окна.
+  ///
+  /// Номер offset не проверяется по тексту: состояние могло измениться между
+  /// кадром и запросом. Клиент сам подрезает курсор к длине текста.
+  Future<void> _saveDraftPresence(HttpRequest request, String chatId) async {
+    final body = await _body(request);
+    final raw = body['offset'];
+    if (raw is! num || !raw.isFinite || raw < 0) {
+      throw const AgentApiException(
+        HttpStatus.badRequest,
+        'bad_cursor_offset',
+        'offset must be a non-negative number',
+      );
+    }
+    // Существование чата проверяем только на первом курсоре окна: дальше
+    // хватит записи в реестре, и каждый сдвиг каретки не читает базу.
+    if (!_draftPresence.containsChat(chatId) &&
+        await _backend.chat(chatId) == null) {
+      throw AgentApiException(
+        HttpStatus.notFound,
+        'chat_not_found',
+        'chat $chatId not found',
+      );
+    }
+    final selection = body['selectionEnd'];
+    final session = _requestSession(request);
+    final sessionId = session?.id ?? _clientName(request);
+    final now = DateTime.now().toUtc();
+    final updated = _draftPresence.update(
+      chatId: chatId,
+      sessionId: sessionId,
+      deviceName: session == null
+          ? _clientName(request)
+          : _deviceNameFor(session),
+      offset: raw.toInt(),
+      selectionEnd: selection is num && selection.isFinite
+          ? selection.toInt()
+          : null,
+      now: now,
+    );
+    if (!_stateEvents.isClosed) {
+      if (updated.isNew) {
+        for (final entry in _draftPresence.of(chatId, now)) {
+          _stateEvents.add(_DraftPresenceChanged(entry));
+        }
+      } else {
+        _stateEvents.add(_DraftPresenceChanged(updated.entry));
+      }
+    }
+    _json(request.response, HttpStatus.noContent, {});
+  }
+
+  /// Убирает курсор окна, например при уходе из чата.
+  Future<void> _deleteDraftPresence(HttpRequest request, String chatId) {
+    final sessionId = _requestSession(request)?.id ?? _clientName(request);
+    final removed = _draftPresence.remove(chatId: chatId, sessionId: sessionId);
+    if (removed != null && !_stateEvents.isClosed) {
+      _stateEvents.add(
+        _DraftPresenceLeft(chatId: chatId, sessionId: sessionId),
+      );
+    }
+    _json(request.response, HttpStatus.noContent, {});
+    return Future<void>.value();
+  }
+
+  /// Хранилище с CRDT-черновиком. Старый backend отвечает `501`, а клиент
+  /// остаётся на ревизиях и баннере конфликта.
+  DraftCrdtPersistence _requireDraftCrdt() {
+    final dynamic store = _requireChatApi().chatStore;
+    if (store is DraftCrdtPersistence) return store;
+    throw const AgentApiException(
+      HttpStatus.notImplemented,
+      'not_supported',
+      'draft collaboration is not available',
+    );
+  }
+
+  void _emitDraftCrdt(String chatId, DraftCrdtMergeResult result) {
+    if (_stateEvents.isClosed) return;
+    _stateEvents.add(
+      _DraftCrdtChanged(
+        chatId: chatId,
+        revision: result.revision,
+        draftRevision: result.draftRevision,
+        state: result.state,
+      ),
+    );
+  }
+
   Future<void> _saveDraft(HttpRequest request, String chatId) async {
     final body = await _body(request);
     final revision = await _requireChatApi().chatStore.saveDraft(
@@ -8123,6 +8332,7 @@ final class ApiServer {
       expectedRevision: _revisionOf(body),
     );
     _publishDraft(chatId, revision);
+    unawaited(_publishCurrentCrdt(chatId, draftRevision: revision));
     _json(request.response, HttpStatus.ok, {'revision': revision});
   }
 
@@ -8233,6 +8443,37 @@ final class ApiServer {
     if (!_stateEvents.isClosed) {
       _stateEvents.add(_DraftChanged(chatId, revision));
     }
+  }
+
+  /// Сообщает CRDT-подписчикам о тексте, сохранённом старым маршрутом.
+  ///
+  /// Так совместный набор продолжает работать, даже если один экран ещё
+  /// присылает черновик полным снимком: сервер превратил его правку в
+  /// обычные вставки, и остальным нужно увидеть общее состояние.
+  Future<void> _publishCurrentCrdt(
+    String chatId, {
+    required int draftRevision,
+  }) async {
+    final store = _chatApi?.chatStore;
+    if (store is! DraftCrdtPersistence) return;
+    final DraftCrdtSnapshot snapshot;
+    try {
+      snapshot = await (store as DraftCrdtPersistence).loadDraftCrdt(chatId);
+    } on Object catch (error, stack) {
+      // Вызывается через unawaited после успешной записи: чат могли удалить
+      // параллельно. Ошибка не должна всплывать как необработанная.
+      AppLog.root.warning('cannot publish draft CRDT $chatId', error, stack);
+      return;
+    }
+    if (_stateEvents.isClosed) return;
+    _stateEvents.add(
+      _DraftCrdtChanged(
+        chatId: chatId,
+        revision: snapshot.revision,
+        draftRevision: draftRevision,
+        state: snapshot.state,
+      ),
+    );
   }
 
   Future<void> _messages(HttpRequest request, String chatId) async {
@@ -9528,8 +9769,11 @@ final class ApiServer {
 
   /// Записывает событие из общего потока в журнал повтора.
   ///
-  /// Дельты занимают номер, но не место: после переподключения клиент получает
-  /// свежий `turnSnapshot`, а не склеенный хвост текста.
+  /// Дельты не журналируются: после переподключения клиент получает свежий
+  /// `turnSnapshot`, а не склеенный хвост текста. По той же причине не
+  /// журналируются полные CRDT-снимки и курсоры: снимок чата на
+  /// переподключении уже содержит актуальное состояние, а поток курсоров
+  /// слишком частый и вытеснял бы из журнала сообщения и карточки.
   void _recordJournalEvent(Object event) {
     _journal.record(
       event,
@@ -9538,7 +9782,10 @@ final class ApiServer {
       replayable:
           event is! AgentTextDelta &&
           event is! AgentReasoningDelta &&
-          event is! AgentOverview,
+          event is! AgentOverview &&
+          event is! _DraftCrdtChanged &&
+          event is! _DraftPresenceChanged &&
+          event is! _DraftPresenceLeft,
       chatId: _eventChatId(event),
       heavy: _isHeavyChatEvent(event),
     );
@@ -10207,6 +10454,7 @@ Map<String, Object?> _chatJson(
   'draft': _draftJson(chat.draft),
   'messageEdits': encodeMessageEdits(chat.messageEdits),
   'draftRevision': chat.draftRevision,
+  'draftCrdtRevision': chat.draftCrdtRevision,
   'messageEditsRevision': chat.messageEditsRevision,
   'revision': chat.revision,
   'lastReadSeq': chat.lastReadSeq,
@@ -10469,7 +10717,12 @@ bool _isHeavyChatEvent(Object event) =>
     event is AgentQueueChanged ||
     // Черновик нужен только экрану, где карточка видна. Остальные окна
     // получат его в снимке чата при открытии, а не потоком на каждый символ.
-    event is InteractionDraftChange;
+    event is InteractionDraftChange ||
+    // Полное CRDT-состояние и курсоры нужны только открытому черновику.
+    // Остальные окна возьмут текст из снимка чата, а курсор им не нужен.
+    event is _DraftCrdtChanged ||
+    event is _DraftPresenceChanged ||
+    event is _DraftPresenceLeft;
 
 String? _eventChatId(Object event) => switch (event) {
   AgentEvent value => value.chatId,
@@ -10482,6 +10735,9 @@ String? _eventChatId(Object event) => switch (event) {
   _ChatDeleted value => value.chatId,
   _ChatReadChanged value => value.chatId,
   _DraftChanged value => value.chatId,
+  _DraftCrdtChanged value => value.chatId,
+  _DraftPresenceChanged value => value.entry.chatId,
+  _DraftPresenceLeft value => value.chatId,
   _AttentionDue value => value.chatId,
   _HandoffEvent value => value.chatId,
   _RunClaimChanged value => value.chatId,
@@ -10785,6 +11041,39 @@ bool _requestedBySession(
     'draftChanged',
     {'chatId': value.chatId, 'revision': value.revision},
   ),
+  _DraftCrdtChanged value => (
+    'draftCrdtChanged',
+    {
+      'chatId': value.chatId,
+      'revision': value.revision,
+      'draftRevision': value.draftRevision,
+      'state': value.state.toJson(),
+    },
+  ),
+  _DraftPresenceChanged value => (
+    'draftPresenceChanged',
+    {
+      'chatId': value.entry.chatId,
+      // Сырой id сессии — секрет: по нему можно выдать себя за другое окно.
+      // Наружу уходит только fingerprint, как и в списке сессий.
+      'sessionId': ApiAccessLog.fingerprint(value.entry.sessionId),
+      'deviceName': value.entry.deviceName,
+      'offset': value.entry.offset,
+      if (value.entry.selectionEnd != null)
+        'selectionEnd': value.entry.selectionEnd,
+      'updatedAt': value.entry.updatedAt.toUtc().toIso8601String(),
+      // own считается по сырому id сессии на сервере; клиент получает только
+      // флаг и fingerprint для ключа, поэтому подделать «свой» курсор нельзя.
+      'own': value.entry.sessionId == currentSessionId,
+    },
+  ),
+  _DraftPresenceLeft value => (
+    'draftPresenceLeft',
+    {
+      'chatId': value.chatId,
+      'sessionId': ApiAccessLog.fingerprint(value.sessionId),
+    },
+  ),
   _DevicePaired value => (
     'devicePaired',
     {
@@ -11066,6 +11355,46 @@ final class _DraftChanged {
   const _DraftChanged(this.chatId, this.revision);
   final String chatId;
   final int revision;
+}
+
+/// Текст общего черновика слился с новыми символами.
+///
+/// Событие несёт полное состояние, а не дельту: состояние черновика мало, а
+/// полный снимок делает повтор и пропущенный кадр безопасными. Клиент может
+/// применить его поверх своего документа без проверки ревизии.
+final class _DraftCrdtChanged {
+  const _DraftCrdtChanged({
+    required this.chatId,
+    required this.revision,
+    required this.draftRevision,
+    required this.state,
+  });
+
+  final String chatId;
+  final int revision;
+
+  /// Ревизия материализованного текста, с которой пришло состояние.
+  ///
+  /// Клиенту она нужна для следующего сохранения вложений: иначе правка
+  /// текста на другом экране выглядела бы конфликтом вложений.
+  final int draftRevision;
+
+  final DraftCrdtState state;
+}
+
+/// Курсор другого окна сдвинулся.
+final class _DraftPresenceChanged {
+  const _DraftPresenceChanged(this.entry);
+
+  final DraftPresenceEntry entry;
+}
+
+/// Окно больше не показывает черновик.
+final class _DraftPresenceLeft {
+  const _DraftPresenceLeft({required this.chatId, required this.sessionId});
+
+  final String chatId;
+  final String sessionId;
 }
 
 /// Наступил срок «напомнить позже». Отдельный тип, потому что поток сервиса

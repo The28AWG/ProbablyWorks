@@ -15,6 +15,7 @@ import 'package:pw_agent/agent/api/client_device_store.dart';
 import 'package:pw_agent/agent/api/data_api.dart';
 import 'package:pw_agent/agent/api/device_push_api.dart';
 import 'package:pw_agent/agent/api/device_push_store.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/api/mcp_api.dart';
 import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/projects_api.dart';
@@ -30,6 +31,7 @@ import 'package:pw_agent/agent/domain/chat_snooze.dart';
 import 'package:pw_agent/agent/domain/client_device.dart';
 import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';
 import 'package:pw_agent/agent/domain/search.dart';
@@ -2980,6 +2982,113 @@ void main() {
         body: {'text': 'stale', 'attachments': [], 'revision': 0},
       );
       expect(conflict, HttpStatus.conflict);
+    });
+
+    test('merges CRDT states and returns the shared text', () async {
+      final phone = DraftCrdtState.fromText('hello')
+          .editText('hello', 'hello phone', siteId: 'phone');
+      final laptop = DraftCrdtState.fromText('hello')
+          .editText('hello', 'laptop hello', siteId: 'laptop');
+
+      final (firstStatus, firstBody) = await _request(
+        client,
+        draftBase,
+        'PUT',
+        '/api/v1/chats/c1/draft/crdt',
+        token: _token,
+        body: {'state': phone.toJson()},
+      );
+      expect(firstStatus, HttpStatus.ok);
+      expect((jsonDecode(firstBody) as Map)['text'], 'hello phone');
+
+      final (secondStatus, secondBody) = await _request(
+        client,
+        draftBase,
+        'PUT',
+        '/api/v1/chats/c1/draft/crdt',
+        token: _token,
+        body: {'state': laptop.toJson()},
+      );
+      expect(secondStatus, HttpStatus.ok);
+      final merged = jsonDecode(secondBody) as Map;
+      expect(merged['text'], contains('phone'));
+      expect(merged['text'], contains('laptop'));
+      // Слияние подтверждено: клиенту не нужно переносить присланное заново.
+      expect(merged['accepted'], isTrue);
+
+      final (status, body) = await _request(
+        client,
+        draftBase,
+        'GET',
+        '/api/v1/chats/c1/draft/crdt',
+        token: _token,
+      );
+      expect(status, HttpStatus.ok);
+      final snapshot = jsonDecode(body) as Map;
+      expect(DraftCrdtState.fromJson(snapshot['state']).text, merged['text']);
+      expect(snapshot['revision'], merged['revision']);
+      expect((snapshot['draft'] as Map)['text'], merged['text']);
+
+      // Открытый чат получает текст, вложения и ревизию из одного снимка:
+      // иначе параллельное слияние выглядело бы как чужое состояние.
+      final (chatStatus, chatBody) = await _request(
+        client,
+        draftBase,
+        'GET',
+        '/api/v1/chats/c1',
+        token: _token,
+      );
+      expect(chatStatus, HttpStatus.ok);
+      final chatJson = jsonDecode(chatBody) as Map;
+      final chat = chatJson['chat'] as Map;
+      expect((chat['draft'] as Map)['text'], merged['text']);
+      expect(chat['draftRevision'], merged['draftRevision']);
+      expect(
+        DraftCrdtState.fromJson(chatJson['draftCrdt']).text,
+        merged['text'],
+      );
+
+      // Удаление всего текста сжимает историю и поднимает эпоху.
+      final currentState = DraftCrdtState.fromJson(merged['state']);
+      final currentText = currentState.text;
+      final deleted = currentState.editText(currentText, '', siteId: 'clear');
+      final (clearStatus, clearBody) = await _request(
+        client,
+        draftBase,
+        'PUT',
+        '/api/v1/chats/c1/draft/crdt',
+        token: _token,
+        body: {'state': deleted.toJson()},
+      );
+      expect(clearStatus, HttpStatus.ok);
+      final cleared = jsonDecode(clearBody) as Map;
+      expect(cleared['text'], isEmpty);
+      expect((cleared['state'] as Map)['epoch'], 1);
+    });
+
+    test('accepts a cursor position without changing the draft', () async {
+      final (status, _) = await _request(
+        client,
+        draftBase,
+        'PUT',
+        '/api/v1/chats/c1/draft/presence',
+        token: _token,
+        body: {'offset': 4, 'selectionEnd': 6},
+      );
+      expect(status, HttpStatus.noContent);
+      expect(store.draft, isNull);
+    });
+
+    test('rejects a cursor for a missing chat', () async {
+      final (status, _) = await _request(
+        client,
+        draftBase,
+        'PUT',
+        '/api/v1/chats/missing/draft/presence',
+        token: _token,
+        body: {'offset': 1},
+      );
+      expect(status, HttpStatus.notFound);
     });
 
     test('saves an answer draft for an open card', () async {
@@ -9908,8 +10017,10 @@ final class _FakeQueueSession implements ChatSessionApi {
       throw UnsupportedError('only queue methods are used in queue tests');
 }
 
-final class _FakeDraftStore implements ChatStore {
+final class _FakeDraftStore implements ChatStore, DraftCrdtPersistence {
   var revision = 0;
+  var crdtRevision = 0;
+  var crdt = DraftCrdtState.empty();
   final drafts = <String, ChatDraft>{};
   Map<String, ChatDraft> edits = {};
 
@@ -9937,6 +10048,8 @@ final class _FakeDraftStore implements ChatStore {
     draft: draftFor(id),
     messageEdits: edits,
     draftRevision: revision,
+    draftCrdtRevision: crdtRevision,
+    draftCrdt: crdt,
   );
 
   @override
@@ -9983,8 +10096,57 @@ final class _FakeDraftStore implements ChatStore {
       throw const AgentApiException(409, 'draft_conflict', 'draft changed');
     }
     revision++;
+    final document = DraftCrdtDocument(siteId: 'legacy', state: crdt)
+      ..applyText(value.text);
+    final next = document.state.needsCompaction(1024)
+        ? document.state.compacted()
+        : document.state;
+    if (next != crdt) {
+      crdt = next;
+      crdtRevision++;
+    }
     drafts[chatId] = value;
     return revision;
+  }
+
+  @override
+  Future<DraftCrdtSnapshot> loadDraftCrdt(String chatId) async =>
+      DraftCrdtSnapshot(
+        revision: crdtRevision,
+        draftRevision: revision,
+        state: crdt,
+        draft: draftFor(chatId),
+      );
+
+  @override
+  Future<DraftCrdtMergeResult> mergeDraftCrdt(
+    String chatId,
+    DraftCrdtState state,
+  ) async {
+    final before = crdt;
+    crdt = _mergeServerCrdt(crdt, state);
+    final stateChanged = crdt != before;
+    final text = crdt.text;
+    final current = drafts[chatId] ?? ChatDraft.empty;
+    final textChanged = current.text != text;
+    if (stateChanged) crdtRevision++;
+    if (textChanged) {
+      drafts[chatId] = ChatDraft(
+        text: text,
+        attachments: current.attachments,
+        mentions: current.mentions,
+      );
+      revision++;
+    }
+    return DraftCrdtMergeResult(
+      revision: crdtRevision,
+      draftRevision: revision,
+      state: crdt,
+      text: text,
+      stateChanged: stateChanged,
+      textChanged: textChanged,
+      accepted: state.epoch >= before.epoch,
+    );
   }
 
   @override
@@ -10428,4 +10590,19 @@ final class _NoLookupBackend implements AgentApi {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnsupportedError('AgentApi is not used in this test');
+}
+
+DraftCrdtState _mergeServerCrdt(
+  DraftCrdtState current,
+  DraftCrdtState incoming,
+) {
+  final DraftCrdtState merged;
+  if (incoming.epoch < current.epoch) {
+    merged = current;
+  } else if (incoming.epoch > current.epoch) {
+    merged = incoming;
+  } else {
+    merged = current.merge(incoming);
+  }
+  return merged.needsCompaction(1024) ? merged.compacted() : merged;
 }

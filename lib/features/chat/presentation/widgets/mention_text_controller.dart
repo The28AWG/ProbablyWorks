@@ -39,13 +39,83 @@ class MentionTextController extends TextEditingController {
     final safe = _valid(mentions, text);
     resetRevision++;
     _suppress = true;
+    // Поля обновляются до `value`: слушатели контроллера (экран чата) читают
+    // mentions в момент уведомления и должны видеть новые диапазоны, а не
+    // прежние. Иначе диктовка с заменой текста сохраняла бы старые @-ссылки.
+    _lastText = text;
+    _mentions = safe;
     value = TextEditingValue(
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
-    _lastText = text;
-    _mentions = safe;
     _suppress = false;
+  }
+
+  /// Применяет текст, слитый на другом устройстве.
+  ///
+  /// В отличие от [resetDraft], каретка и выделение не прыгают в конец:
+  /// смещение пересчитывается через общий префикс и суффикс. Упоминание,
+  /// которое пересекло чужую замену, снимается: его диапазон больше не
+  /// указывает на свой файл.
+  void applyRemoteDraft(String text) {
+    final oldText = value.text;
+    if (oldText == text) return;
+    final prefix = _commonPrefix(oldText, text);
+    final suffix = _commonSuffix(oldText, text, prefix);
+    final oldEnd = oldText.length - suffix;
+    final newEnd = text.length - suffix;
+    final delta = text.length - oldText.length;
+
+    int mapOffset(int offset) {
+      if (offset < prefix) return offset;
+      if (offset >= oldEnd) return offset + delta;
+      return newEnd;
+    }
+
+    final nextMentions = <MentionRef>[];
+    for (final mention in _mentions) {
+      // Упоминание целиком до правки не двигается. Граница `end == prefix`
+      // относится именно к этому случаю: через неё нельзя пропускать диапазон
+      // через `mapOffset`, иначе он вберёт вставленный чужой текст.
+      if (mention.end <= prefix) {
+        nextMentions.add(mention);
+        continue;
+      }
+      // Упоминание целиком после правки сдвигается на разницу длин.
+      if (mention.start >= oldEnd) {
+        nextMentions.add(
+          mention.copyWith(
+            start: mention.start + delta,
+            end: mention.end + delta,
+          ),
+        );
+        continue;
+      }
+      // Пересечение с чужой заменой: диапазон больше не указывает на файл.
+    }
+
+    final selection = value.selection;
+    final nextSelection = selection.isValid
+        ? TextSelection(
+            baseOffset: mapOffset(selection.baseOffset),
+            extentOffset: mapOffset(selection.extentOffset),
+          )
+        : TextSelection.collapsed(offset: text.length);
+    resetRevision++;
+    _suppress = true;
+    // Как и в [resetDraft], поля обновляются до `value`: слушатели читают
+    // mentions в момент уведомления и должны видеть новые диапазоны.
+    _lastText = text;
+    _mentions = _valid(nextMentions, text);
+    value = TextEditingValue(
+      text: text,
+      selection: nextSelection,
+      composing: TextRange.empty,
+    );
+    _suppress = false;
+    // Диапазоны упоминаний могли сдвинуться без изменения текста в блоке:
+    // сообщаем владельцу, чтобы черновик сохранил новые offsets.
+    _notifyMentions();
   }
 
   /// Применить выбранный файл к токену. Если под диапазоном уже есть

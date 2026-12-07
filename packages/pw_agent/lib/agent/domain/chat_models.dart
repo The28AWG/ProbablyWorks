@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:equatable/equatable.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
@@ -324,6 +325,8 @@ class Chat {
     this.draft = ChatDraft.empty,
     this.messageEdits = const {},
     this.draftRevision = 0,
+    this.draftCrdtRevision = 0,
+    this.draftCrdt,
     this.messageEditsRevision = 0,
     this.revision = 0,
     this.lastReadSeq = 0,
@@ -387,6 +390,17 @@ class Chat {
   /// Версия черновика композера. Растёт при каждом сохранении.
   final int draftRevision;
 
+  /// Версия CRDT-состояния текста черновика.
+  ///
+  /// Отдельная от [draftRevision]: слияние символов и обновление вложений
+  /// происходят разными путями. Полный снимок чата несёт само состояние в
+  /// [draftCrdt]; список чатов — только ревизию, чтобы не раздувать ответ.
+  final int draftCrdtRevision;
+
+  /// CRDT-состояние текста. Null — backend не прислал его: например, список
+  /// чатов или старый сервер. Тогда текст берётся из [draft].
+  final DraftCrdtState? draftCrdt;
+
   /// Версия неотправленных правок сообщений. Отдельная от черновика:
   /// правки и набор в поле ввода не должны конфликтовать без причины.
   final int messageEditsRevision;
@@ -443,6 +457,8 @@ class Chat {
     ChatDraft? draft,
     Map<String, ChatDraft>? messageEdits,
     int? draftRevision,
+    int? draftCrdtRevision,
+    DraftCrdtState? draftCrdt,
     int? messageEditsRevision,
     int? revision,
     int? lastReadSeq,
@@ -477,6 +493,8 @@ class Chat {
     draft: draft ?? this.draft,
     messageEdits: messageEdits ?? this.messageEdits,
     draftRevision: draftRevision ?? this.draftRevision,
+    draftCrdtRevision: draftCrdtRevision ?? this.draftCrdtRevision,
+    draftCrdt: draftCrdt ?? this.draftCrdt,
     messageEditsRevision: messageEditsRevision ?? this.messageEditsRevision,
     revision: revision ?? this.revision,
     lastReadSeq: lastReadSeq ?? this.lastReadSeq,

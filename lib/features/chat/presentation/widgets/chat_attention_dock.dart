@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/turn/turn_file_kind.dart';
+import 'package:pw_agent/core/data/chat_draft_store.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
 
@@ -223,12 +224,22 @@ class _DockBody extends StatelessWidget {
             tone: AppTone.warning,
           ),
         ),
-      if (state.draftConflict != null)
+      if (state.draftConflict case final conflict?)
         _DockItem(
           'chat-conflict',
           AppBanner(
-            title: l10n.chatConflictTitle,
-            message: l10n.chatConflictBody,
+            title: switch (conflict.kind) {
+              DraftConflictKind.messageEdits => l10n.chatEditConflictTitle,
+              DraftConflictKind.draft when conflict.textMerged =>
+                l10n.chatDraftPartsConflictTitle,
+              DraftConflictKind.draft => l10n.chatConflictTitle,
+            },
+            message: switch (conflict.kind) {
+              DraftConflictKind.messageEdits => l10n.chatEditConflictBody,
+              DraftConflictKind.draft when conflict.textMerged =>
+                l10n.chatDraftPartsConflictBody,
+              DraftConflictKind.draft => l10n.chatConflictBody,
+            },
             icon: Icons.sync_problem,
             tone: AppTone.warning,
             action: Row(

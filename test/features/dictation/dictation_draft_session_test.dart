@@ -77,4 +77,19 @@ void main() {
     expect(session.text, 'Привет, лето');
     expect(session.canRedo, isFalse);
   });
+
+  test(
+    'rebasing on an external draft clears undo/redo but keeps decisions',
+    () {
+      final edited = DictationDraftSession.start('Привет')
+          .record(_result('Привет, мир'));
+
+      final rebased = edited.rebased('Привет, мир!');
+
+      expect(rebased.text, 'Привет, мир!');
+      expect(rebased.canUndo, isFalse);
+      expect(rebased.canRedo, isFalse);
+      expect(rebased.decisions.single.id, 'd1');
+    },
+  );
 }

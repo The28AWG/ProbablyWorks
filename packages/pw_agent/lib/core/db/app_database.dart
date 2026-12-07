@@ -44,7 +44,7 @@ part 'app_database.g.dart';
 class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
-  static const currentSchemaVersion = 42;
+  static const currentSchemaVersion = 43;
 
   static const _uuid = Uuid();
 
@@ -352,6 +352,17 @@ class AppDatabase extends _$AppDatabase {
         await m.createTable(turnCheckpoints);
         await m.createTable(turnToolIntents);
         await _createTurnToolIntentsIndex();
+      }
+      // Версия 43: CRDT-состояние текста черновика. Текст в `draft` остаётся
+      // материализованным, поэтому старые базы и клиенты продолжают читать
+      // его без изменений. Новые строки получают пустое состояние.
+      if (from < 43 && await _hasTable('chats')) {
+        if (!await _hasColumn('chats', 'draft_crdt')) {
+          await m.addColumn(chats, chats.draftCrdt);
+        }
+        if (!await _hasColumn('chats', 'draft_crdt_revision')) {
+          await m.addColumn(chats, chats.draftCrdtRevision);
+        }
       }
     },
   );

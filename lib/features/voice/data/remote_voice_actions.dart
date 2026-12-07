@@ -8,15 +8,22 @@ library;
 import 'package:probably_works/features/voice/domain/voice_remote_actions.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
+import 'package:pw_agent/agent/api/draft_persistence.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
+import 'package:pw_agent/agent/domain/draft_crdt.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
+import 'package:uuid/uuid.dart';
 
 /// Реализация поверх [AgentApi] и [ChatApi].
 final class RemoteVoiceActions implements VoiceRemoteActions {
-  const RemoteVoiceActions(this._agent, this._chat);
+  RemoteVoiceActions(this._agent, this._chat);
 
   final AgentApi _agent;
   final ChatApi _chat;
+
+  /// Backend ответил, что маршрута CRDT нет. Повторять его на каждую команду
+  /// бессмысленно: дальше пишем полным снимком, как старый клиент.
+  var _crdtUnsupported = false;
 
   @override
   Future<void> stop(String chatId) => _agent.stop(chatId);
@@ -57,6 +64,77 @@ final class RemoteVoiceActions implements VoiceRemoteActions {
       }
       final existing = chat.draft.text.trimRight();
       final next = existing.isEmpty ? text : '$existing\n$text';
+      // ChatStore и DraftCrdtPersistence — независимые контракты: старый
+      // backend не обязан уметь CRDT, а новый реализует оба.
+      // ignore: avoid-unrelated-type-assertions
+      if (!_crdtUnsupported && store is DraftCrdtPersistence) {
+        // Слияние не конфликтует с набором на десктопе: продиктованный
+        // фрагмент становится обычными символами, а чужие остаются. Сайт
+        // уникален для команды: два пульта или два одновременных вызова с
+        // одинаковым счётчиком не должны получить одинаковые id и потерять
+        // часть текста.
+        final dynamic candidate = store;
+        final sessionId = candidate is DraftCollaborationApi
+            ? candidate.currentSessionId
+            : null;
+        final siteId = sessionId == null || sessionId.isEmpty
+            ? 'voice-${const Uuid().v4()}'
+            : '$sessionId/${const Uuid().v4()}';
+        var base = chat.draft.text;
+        var desired = next;
+        var state = chat.draftCrdt ?? DraftCrdtState.fromText(base);
+        var revision = chat.draftRevision;
+        var crdtAvailable = true;
+        for (var attempt = 0; attempt < 3; attempt++) {
+          final document = DraftCrdtDocument(siteId: siteId, state: state)
+            ..applyText(desired);
+          final DraftCrdtMergeResult result;
+          try {
+            result = await (store as DraftCrdtPersistence).mergeDraftCrdt(
+              chatId,
+              document.state,
+            );
+          } on AgentApiException catch (error) {
+            // Старый демон без маршрута CRDT: дописываем полным снимком, как
+            // раньше. Остальные ошибки (сеть, конфликт) не маскируем.
+            if (!_isMissingCrdtRoute(error)) rethrow;
+            _crdtUnsupported = true;
+            crdtAvailable = false;
+            break;
+          }
+          if (result.accepted) {
+            // Сервер слил наше состояние (возможно, сразу пересобрав историю):
+            // продиктованный фрагмент уже в общем тексте. Возвращать его на
+            // перенос нельзя — он вставился бы второй раз.
+            return;
+          }
+          // Сервер отклонил состояние старой эпохи: в ответе наших символов
+          // нет. Переносим продиктованный текст на новое состояние.
+          desired = rebaseDraftEdit(
+            base: base,
+            local: desired,
+            remote: result.text,
+          );
+          if (desired == result.text) return;
+          base = result.text;
+          state = result.state;
+          revision = result.draftRevision;
+        }
+        if (crdtAvailable) {
+          // Эпоха менялась слишком часто. Сохраняем уже перенесённый текст
+          // полным снимком с последней известной ревизией.
+          await store.saveDraft(
+            chatId,
+            ChatDraft(
+              text: desired,
+              attachments: chat.draft.attachments,
+              mentions: chat.draft.mentions,
+            ),
+            expectedRevision: revision,
+          );
+          return;
+        }
+      }
       try {
         await store.saveDraft(
           chatId,
@@ -77,4 +155,10 @@ final class RemoteVoiceActions implements VoiceRemoteActions {
       }
     }
   }
+
+  /// Старый демон не знает маршрута CRDT: 404 или 501 `not_supported`.
+  static bool _isMissingCrdtRoute(AgentApiException error) =>
+      error.status == 404 ||
+      error.status == 501 ||
+      error.code == 'not_supported';
 }

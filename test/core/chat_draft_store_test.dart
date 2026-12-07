@@ -254,7 +254,7 @@ void main() {
     },
   );
 
-  test('a draft conflict keeps local and remote versions', () async {
+  test('simultaneous draft typing merges without a conflict banner', () async {
     final base = (await chats.chat('c1'))!;
     drafts.prime('c1', base);
     final other = ChatDraftStore(chats)..prime('c1', base);
@@ -264,18 +264,12 @@ void main() {
     await other.flush();
     await drafts.flush();
 
-    final conflict = drafts.conflictFor('c1');
-    expect(conflict, isNotNull);
-    expect(conflict!.local?.text, 'local');
-    expect(conflict.remote?.text, 'remote');
-    expect(drafts.of('c1').text, 'local');
-
-    drafts.acceptRemote('c1');
-    expect(drafts.of('c1').text, 'remote');
     expect(drafts.conflictFor('c1'), isNull);
+    expect(drafts.of('c1').text, anyOf('localremote', 'remotelocal'));
+    expect((await chats.chat('c1'))!.draft.text, drafts.of('c1').text);
   });
 
-  test('keeping the local draft resolves the conflict', () async {
+  test('keepLocal is a no-op when only text diverged', () async {
     final base = (await chats.chat('c1'))!;
     drafts.prime('c1', base);
     final other = ChatDraftStore(chats)..prime('c1', base);
@@ -284,11 +278,10 @@ void main() {
     other.update('c1', const ChatDraft(text: 'remote'));
     await other.flush();
     await drafts.flush();
-    expect(drafts.conflictFor('c1'), isNotNull);
+    expect(drafts.conflictFor('c1'), isNull);
 
     await drafts.keepLocal('c1');
-    expect((await chats.chat('c1'))!.draft.text, 'local');
-    expect(drafts.conflictFor('c1'), isNull);
+    expect((await chats.chat('c1'))!.draft.text, drafts.of('c1').text);
   });
 
   test(
@@ -326,7 +319,7 @@ void main() {
     expect(drafts.editOf('c1', 'm1')?.text, 'local edit');
   });
 
-  test('a draft and a message-edit conflict are both kept', () async {
+  test('text merges while a message-edit conflict stays explicit', () async {
     final base = (await chats.chat('c1'))!;
     drafts.prime('c1', base);
     final other = ChatDraftStore(chats)..prime('c1', base);
@@ -340,16 +333,18 @@ void main() {
     await other.flush();
     await drafts.flush();
 
-    expect(drafts.conflictFor('c1')?.kind, DraftConflictKind.draft);
-    drafts.acceptRemote('c1', kind: DraftConflictKind.draft);
+    // Текст слит, поэтому остался только конфликт правки сообщения.
     expect(drafts.conflictFor('c1')?.kind, DraftConflictKind.messageEdits);
     drafts.acceptRemote('c1', kind: DraftConflictKind.messageEdits);
     expect(drafts.conflictFor('c1'), isNull);
-    expect(drafts.of('c1').text, 'remote draft');
+    expect(
+      drafts.of('c1').text,
+      anyOf('local draftremote draft', 'remote draftlocal draft'),
+    );
     expect(drafts.editOf('c1', 'm1')?.text, 'remote edit');
   });
 
-  test('a newer remote revision updates the pending conflict', () async {
+  test('a newer remote CRDT state applies without a draft conflict', () async {
     final base = (await chats.chat('c1'))!;
     drafts.prime('c1', base);
     final other = ChatDraftStore(chats)..prime('c1', base);
@@ -359,15 +354,21 @@ void main() {
     await other.flush();
     await drafts.flush();
 
-    expect(drafts.conflictFor('c1')?.remoteRevision, 1);
-    final newer = (await chats.chat('c1'))!
-        .copyWith(draftRevision: 2, draft: const ChatDraft(text: 'newer'));
-    expect(drafts.applyRemote('c1', newer), isFalse);
-    expect(drafts.conflictFor('c1')?.remoteRevision, 2);
-
-    drafts.acceptRemote('c1', kind: DraftConflictKind.draft);
-
-    expect(drafts.of('c1').text, 'newer');
+    expect(drafts.conflictFor('c1'), isNull);
+    final current = (await chats.chat('c1'))!;
+    final state = current.draftCrdt!.editText(
+      current.draft.text,
+      '${current.draft.text} newer',
+      siteId: 'newer',
+    );
+    final newer = current.copyWith(
+      draftRevision: current.draftRevision + 1,
+      draftCrdtRevision: current.draftCrdtRevision + 1,
+      draft: ChatDraft(text: state.text),
+      draftCrdt: state,
+    );
+    expect(drafts.applyRemote('c1', newer), isTrue);
+    expect(drafts.of('c1').text, state.text);
   });
 
   test('a message edit conflict keeps both maps separately', () async {
