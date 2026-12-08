@@ -7,6 +7,16 @@ import 'package:pw_agent/agent/domain/run_control.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart';
 
+/// Зарезервированный id модели чата «Auto».
+///
+/// Не является моделью провайдера: агент сам выбирает дешёвую или сильную
+/// модель по сложности задачи. Хранится в [Chat.model] как обычная строка,
+/// поэтому выбор синхронизируется между устройствами без изменения схемы.
+const autoModelId = 'auto';
+
+/// Выбрана ли в чате автоматическая модель.
+bool isAutoModelId(String? id) => id == autoModelId;
+
 enum PolicyMode { ask, yolo }
 
 enum ChatTitleSource { none, generated, user }
@@ -448,6 +458,7 @@ class Chat {
     int? lastPromptTokens,
     int? lastCompletionTokens,
     int? contextLength,
+    bool clearContextLength = false,
     String? compactionSummary,
     bool clearCompactionSummary = false,
     int? compactedUntilSeq,
@@ -482,7 +493,9 @@ class Chat {
     workspace: clearWorkspace ? null : (workspace ?? this.workspace),
     lastPromptTokens: lastPromptTokens ?? this.lastPromptTokens,
     lastCompletionTokens: lastCompletionTokens ?? this.lastCompletionTokens,
-    contextLength: contextLength ?? this.contextLength,
+    contextLength: clearContextLength
+        ? null
+        : (contextLength ?? this.contextLength),
     compactionSummary: clearCompactionSummary
         ? null
         : (compactionSummary ?? this.compactionSummary),

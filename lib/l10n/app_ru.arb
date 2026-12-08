@@ -648,6 +648,10 @@
       }
     }
   },
+  "chatAutoModelUnavailableBanner": "Модель, выбранная автоматически, больше недоступна. Отправка может завершиться ошибкой: проверьте настройки автоматического выбора или выберите другую модель.",
+  "@chatAutoModelUnavailableBanner": {
+    "description": "Banner above the composer when the model chosen by automatic selection is no longer available; sending is blocked."
+  },
   "chatModelPick": "Выбрать модель",
   "@chatModelPick": {
     "description": "Значение чипа модели, когда не выбрана ни модель чата, ни модель по умолчанию. Чип подсвечен как предупреждение."
@@ -2063,6 +2067,118 @@
   "@settingsFallbackModelHint": {
     "description": "Подсказка под настройкой запасной модели."
   },
+  "settingsAutoModel": "Автоматический выбор модели",
+  "@settingsAutoModel": {
+    "description": "Настройка: выбирать дешёвую или сильную модель по сложности задачи."
+  },
+  "settingsAutoModelHint": "Добавляет «Авто» в выбор модели чата и открывает в нём новые чаты. Явная модель чата и запасная модель всегда важнее.",
+  "@settingsAutoModelHint": {
+    "description": "Подсказка под настройкой автоматического выбора модели."
+  },
+  "settingsAutoModelOn": "Включён",
+  "@settingsAutoModelOn": {
+    "description": "Автоматический выбор модели включён."
+  },
+  "settingsAutoModelOnHint": "Рутина идёт через дешёвую модель, сложные запросы — через сильную.",
+  "@settingsAutoModelOnHint": {
+    "description": "Пояснение к включённому автоматическому выбору модели."
+  },
+  "settingsAutoModelOff": "Выключен",
+  "@settingsAutoModelOff": {
+    "description": "Автоматический выбор модели выключен."
+  },
+  "settingsAutoModelOffHint": "Каждый чат использует свою модель или модель по умолчанию.",
+  "@settingsAutoModelOffHint": {
+    "description": "Пояснение к выключенному автоматическому выбору модели."
+  },
+  "settingsAutoModelCheap": "Дешёвая модель",
+  "@settingsAutoModelCheap": {
+    "description": "Настройка: модель для рутины при автоматическом выборе."
+  },
+  "settingsAutoModelCheapHint": "Используется для рутинных запросов. Пусто — модель по умолчанию.",
+  "@settingsAutoModelCheapHint": {
+    "description": "Подсказка под настройкой дешёвой модели."
+  },
+  "settingsAutoModelStrong": "Сильная модель",
+  "@settingsAutoModelStrong": {
+    "description": "Настройка: модель для сложных запросов при автоматическом выборе."
+  },
+  "settingsAutoModelStrongHint": "Используется для сложных запросов. Пусто — автоматический выбор выключен.",
+  "@settingsAutoModelStrongHint": {
+    "description": "Подсказка под настройкой сильной модели."
+  },
+  "settingsAutoModelThreshold": "Когда переключаться на сильную модель",
+  "@settingsAutoModelThreshold": {
+    "description": "Настройка: порог сложности для выбора сильной модели."
+  },
+  "settingsAutoModelThresholdHint": "Запрос считается сложным, когда его оценка сложности достигает этого уровня.",
+  "@settingsAutoModelThresholdHint": {
+    "description": "Подсказка под настройкой порога сложности."
+  },
+  "settingsAutoModelThresholdStrong": "Склонять к сильной",
+  "@settingsAutoModelThresholdStrong": {
+    "description": "Порог: сильная модель для почти любого нетривиального запроса."
+  },
+  "settingsAutoModelThresholdStrongHint": "Переключаться почти на любой нетривиальный запрос.",
+  "@settingsAutoModelThresholdStrongHint": {
+    "description": "Пояснение к низкому порогу сложности."
+  },
+  "settingsAutoModelThresholdBalanced": "Баланс",
+  "@settingsAutoModelThresholdBalanced": {
+    "description": "Порог: сильная модель для явно сложных запросов."
+  },
+  "settingsAutoModelThresholdBalancedHint": "Сильная модель для длинных запросов, кода и разбора причин.",
+  "@settingsAutoModelThresholdBalancedHint": {
+    "description": "Пояснение к сбалансированному порогу сложности."
+  },
+  "settingsAutoModelThresholdCheap": "Склонять к дешёвой",
+  "@settingsAutoModelThresholdCheap": {
+    "description": "Порог: сильная модель только для очень сложных запросов."
+  },
+  "settingsAutoModelThresholdCheapHint": "Сильная модель только для явно сложных запросов.",
+  "@settingsAutoModelThresholdCheapHint": {
+    "description": "Пояснение к высокому порогу сложности."
+  },
+  "settingsAutoModelDecideMode": "Режим маршрутизации",
+  "@settingsAutoModelDecideMode": {
+    "description": "Настройка: когда спрашивать decide-модель для Auto."
+  },
+  "settingsAutoModelDecideModeHint": "Выберите, как часто спрашивать decide-модель. Детерминированная эвристика всегда остаётся запасным решением.",
+  "@settingsAutoModelDecideModeHint": {
+    "description": "Подсказка под настройкой режима decide-модели."
+  },
+  "settingsAutoModelDecideOff": "Выключен",
+  "@settingsAutoModelDecideOff": {
+    "description": "Decide-модель не вызывается."
+  },
+  "settingsAutoModelDecideOffHint": "Только детерминированные признаки, без вызова decide-модели.",
+  "@settingsAutoModelDecideOffHint": {
+    "description": "Пояснение к выключенной decide-модели."
+  },
+  "settingsAutoModelDecideBalanced": "Гибридный",
+  "@settingsAutoModelDecideBalanced": {
+    "description": "Decide-модель вызывается только для пограничных запросов."
+  },
+  "settingsAutoModelDecideBalancedHint": "Спрашивать только для запросов рядом с порогом сложности.",
+  "@settingsAutoModelDecideBalancedHint": {
+    "description": "Пояснение к гибридному режиму."
+  },
+  "settingsAutoModelDecideGenerous": "Щедрый",
+  "@settingsAutoModelDecideGenerous": {
+    "description": "Decide-модель вызывается на каждом ходе Auto."
+  },
+  "settingsAutoModelDecideGenerousHint": "Спрашивать на каждом ходе Auto: точнее, но медленнее и может стоить дороже.",
+  "@settingsAutoModelDecideGenerousHint": {
+    "description": "Пояснение к щедрому режиму."
+  },
+  "settingsAutoModelDecide": "Decide-модель",
+  "@settingsAutoModelDecide": {
+    "description": "Настройка: необязательная модель с OpenRouter Decisions API."
+  },
+  "settingsAutoModelDecideHint": "Необязательная модель с OpenRouter Decisions API. Пусто или недоступна — работает только эвристика.",
+  "@settingsAutoModelDecideHint": {
+    "description": "Подсказка под настройкой decide-модели."
+  },
   "settingsModelsRefresh": "Обновить список моделей",
   "@settingsModelsRefresh": {
     "description": "Кнопка перезагрузки списка моделей из OpenRouter."
@@ -2593,6 +2709,14 @@
         "type": "String"
       }
     }
+  },
+  "modelAuto": "Авто",
+  "@modelAuto": {
+    "description": "Пункт выбора модели: агент сам выбирает дешёвую или сильную модель по сложности задачи."
+  },
+  "modelAutoSection": "Автоматический выбор",
+  "@modelAutoSection": {
+    "description": "Заголовок секции пункта «Авто» в выборе модели."
   },
   "modelPinnedSection": "Закреплённые",
   "@modelPinnedSection": {
@@ -3284,6 +3408,10 @@
         "example": "prod-server"
       }
     }
+  },
+  "chatModelAuto": "Авто",
+  "@chatModelAuto": {
+    "description": "Подпись чипа модели, когда в чате включён автоматический выбор."
   },
   "chatModelTooltip": "Модель: {name}",
   "@chatModelTooltip": {

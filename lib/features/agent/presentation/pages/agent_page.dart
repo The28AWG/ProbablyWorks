@@ -15,6 +15,7 @@ import 'package:probably_works/features/workspace/presentation/navigation/worksp
 import 'package:probably_works/features/workspace/presentation/widgets/workspace_shell.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/domain/agent_overview.dart';
+import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/core/domain/host.dart';
 
 /// Пульт агента: что выполняется, что ждёт решения и что стоит в очереди.
@@ -324,6 +325,8 @@ class _Identity extends StatelessWidget {
     final tone = agentOverviewTone(item);
     final title = item.title.trim().isEmpty ? l10n.chatsNew : item.title;
     final model = item.model;
+    final autoModel = isAutoModelId(model);
+    final modelLabel = autoModel ? l10n.chatModelAuto : model;
     final contextUsage = agentOverviewContextUsage(l10n, item);
     final cost = agentOverviewCost(l10n, item);
     return Column(
@@ -363,9 +366,9 @@ class _Identity extends StatelessWidget {
             if (model != null)
               MetaChip(
                 icon: Icons.memory,
-                label: model,
-                mono: true,
-                tooltip: model,
+                label: modelLabel,
+                mono: !autoModel,
+                tooltip: modelLabel,
               ),
             if (contextUsage != null)
               MetaChip(

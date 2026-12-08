@@ -13,6 +13,7 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 /// [showModelPickerDialog] с поиском и фильтрами, как в композере. Заменяет выпадающий список:
 /// список моделей большой, и в нём невозможно искать.
 /// [requireTools] — модель должна уметь tool calling (нужно агенту). Для заголовков чатов не нужно.
+/// [requireDecisions] — модель должна поддерживать Decisions API (нужно decide-модели).
 /// Кнопки закрепления в диалоге нет: закреплённые правятся в отдельном разделе настроек.
 class ModelSettingField extends StatelessWidget {
   const ModelSettingField({
@@ -25,6 +26,7 @@ class ModelSettingField extends StatelessWidget {
     required this.onSelected,
     this.onReasoningSelected,
     this.requireTools = true,
+    this.requireDecisions = false,
     this.showReasoning = true,
     super.key,
   });
@@ -56,6 +58,9 @@ class ModelSettingField extends StatelessWidget {
 
   final bool requireTools;
 
+  /// Показывать только модели с Decisions API. Нужно decide-модели.
+  final bool requireDecisions;
+
   /// Показывать ли селектор рассуждений. Для заголовков чатов он не нужен.
   final bool showReasoning;
 
@@ -67,6 +72,7 @@ class ModelSettingField extends StatelessWidget {
       pinned: pinned,
       currentId: modelId,
       requireTools: requireTools,
+      requireDecisions: requireDecisions,
     );
     if (picked == null) return;
     if (!context.mounted) return;

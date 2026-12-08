@@ -1,7 +1,9 @@
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
+import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/local_models.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
@@ -17,6 +19,12 @@ final class AgentSettingsSnapshot {
     required this.subagentModel,
     required this.fallbackModel,
     required this.defaultReasoning,
+    this.autoModelSelection = false,
+    this.autoModelCheap = '',
+    this.autoModelStrong = '',
+    this.autoModelThreshold = SettingsRepository.autoModelDefaultThreshold,
+    this.autoModelDecide = '',
+    this.autoModelDecideMode = AutoModelDecideMode.off,
     required this.memoryReasoning,
     required this.dictationReasoning,
     required this.subagentReasoning,
@@ -38,6 +46,25 @@ final class AgentSettingsSnapshot {
   final String dictationModel;
   final String subagentModel;
   final String fallbackModel;
+
+  /// Автоматический выбор модели по сложности задачи для чатов в режиме «Auto».
+  final bool autoModelSelection;
+
+  /// Дешёвая модель для рутины; пусто — модель по умолчанию.
+  final String autoModelCheap;
+
+  /// Сильная модель для сложных задач; пусто — автоматический выбор выключен.
+  final String autoModelStrong;
+
+  /// Порог сложности, при котором выбирается сильная модель.
+  final int autoModelThreshold;
+
+  /// Модель с Decisions API; пусто — без decide-вызова.
+  final String autoModelDecide;
+
+  /// Когда спрашивать decide-модель.
+  final AutoModelDecideMode autoModelDecideMode;
+
   final ReasoningPreference defaultReasoning;
   final ReasoningPreference memoryReasoning;
   final ReasoningPreference dictationReasoning;

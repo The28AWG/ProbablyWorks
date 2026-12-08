@@ -186,12 +186,16 @@ extension _ChatSessionHistory on ChatSession {
   /// Расход служебного запроса (сводки истории). В отличие от [_recordUsage]
   /// не меняет последний размер контекста: сводка не является запросом хода,
   /// и показывать её токены в чипе нельзя.
-  Future<void> _recordUtilityUsage(String model, LlmUsage usage) async {
+  Future<void> _recordUtilityUsage(
+    String model,
+    LlmUsage usage, {
+    double? costUsd,
+  }) async {
     await _hub.settings.addDailyUsage(
       chatId,
       promptTokens: usage.promptTokens,
       completionTokens: usage.completionTokens,
-      costUsd: _costOf(model, usage) ?? 0,
+      costUsd: costUsd ?? _costOf(model, usage) ?? 0,
     );
   }
 

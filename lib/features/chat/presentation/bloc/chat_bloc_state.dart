@@ -72,6 +72,7 @@ class ChatState extends Equatable {
     this.pinnedModels = const [],
     this.stepsDisplay = StepsDisplay.defaults,
     this.defaultModelId,
+    this.autoModelEnabled = false,
     this.defaultReasoning = ReasoningPreference.auto,
     this.limits = AppLimits.defaults,
     this.isRunning = false,
@@ -273,14 +274,32 @@ class ChatState extends Equatable {
   /// Модель по умолчанию из Settings. Новый чат её не копирует: агент берёт её, пока у чата нет своей.
   final String? defaultModelId;
 
+  /// Автоматический выбор модели включён в настройках.
+  ///
+  /// Сам по себе сохранённый `auto` в чате ещё не значит, что режим активен:
+  /// после выключения настройки такой чат ведёт себя как чат с моделью по
+  /// умолчанию, пока автоматику не включат снова.
+  final bool autoModelEnabled;
+
   /// Уровень рассуждений по умолчанию. Чат с `inherit` следует ему.
   final ReasoningPreference defaultReasoning;
   final AppLimits limits;
 
+  /// В чате выбрана автоматическая модель и режим включён.
+  ///
+  /// В отличие от пустой модели, это явный выбор пользователя: агент сам
+  /// выбирает дешёвую или сильную модель по сложности задачи. Выключенная
+  /// настройка важнее сохранённого `auto`: без неё чат использует модель по
+  /// умолчанию, как обычный чат без своей модели.
+  bool get isAutoModel => autoModelEnabled && isAutoModelId(chat?.model);
+
   /// Модель, которую агент реально использует в этом чате: своя или по умолчанию. Null, если ничего не выбрано.
+  ///
+  /// Для «Auto» возвращается модель по умолчанию: она остаётся запасной и
+  /// удобна для окна контекста, пока автоматика не выбрала конкретную модель.
   String? get effectiveModelId {
     final own = chat?.model;
-    if (own != null && own.isNotEmpty) return own;
+    if (own != null && own.isNotEmpty && !isAutoModelId(own)) return own;
     if (defaultModelId != null && defaultModelId!.isNotEmpty) {
       return defaultModelId;
     }
@@ -313,10 +332,14 @@ class ChatState extends Equatable {
 
   /// Модели пока нет, но чат ещё грузится: модель по умолчанию из Settings не прочитана, и отсутствие
   /// выбора пока не доказано. Предупреждать об этом рано; после загрузки null означает реальную ошибку.
-  bool get modelPending => loading && effectiveModelId == null;
+  bool get modelPending => loading && !isAutoModel && effectiveModelId == null;
 
   /// Статус модели чата по кешу каталога. Недоступная модель не блокирует отправку: `!` предупреждает.
-  ModelStatus get modelStatus => catalog.statusOf(effectiveModelId);
+  ///
+  /// «Auto» не является моделью провайдера: её доступность решает автоматика,
+  /// поэтому чип не показывает ложное предупреждение.
+  ModelStatus get modelStatus =>
+      isAutoModel ? ModelStatus.unknown : catalog.statusOf(effectiveModelId);
 
   bool get modelUnavailable => modelStatus == ModelStatus.unavailable;
 
@@ -389,6 +412,9 @@ class ChatState extends Equatable {
   /// Стоимость последнего запроса по ценам каталога. Null — цены модели
   /// ещё неизвестны или модель не выбрана.
   double? get lastRequestCostUsd {
+    // Стоимость посчитана по ценам конкретной модели; у «Auto» модель хода
+    // могла быть другой, поэтому оценка по модели по умолчанию была бы ложной.
+    if (isAutoModel) return null;
     final modelId = effectiveModelId;
     final info = modelId == null ? null : catalog.modelOf(modelId);
     final promptPrice = double.tryParse(info?.promptPrice ?? '');
@@ -463,6 +489,7 @@ class ChatState extends Equatable {
     List<String>? pinnedModels,
     StepsDisplay? stepsDisplay,
     String? defaultModelId,
+    bool? autoModelEnabled,
     ReasoningPreference? defaultReasoning,
     AppLimits? limits,
     bool? isRunning,
@@ -536,6 +563,7 @@ class ChatState extends Equatable {
     pinnedModels: pinnedModels ?? this.pinnedModels,
     stepsDisplay: stepsDisplay ?? this.stepsDisplay,
     defaultModelId: defaultModelId ?? this.defaultModelId,
+    autoModelEnabled: autoModelEnabled ?? this.autoModelEnabled,
     defaultReasoning: defaultReasoning ?? this.defaultReasoning,
     limits: limits ?? this.limits,
     isRunning: isRunning ?? this.isRunning,
@@ -625,6 +653,7 @@ class ChatState extends Equatable {
     pinnedModels,
     stepsDisplay,
     defaultModelId,
+    autoModelEnabled,
     defaultReasoning,
     limits,
     isRunning,

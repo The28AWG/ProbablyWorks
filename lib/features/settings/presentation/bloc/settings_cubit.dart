@@ -8,6 +8,7 @@ import 'package:probably_works/app/locale/locale_controller.dart';
 import 'package:probably_works/app/theme/theme_controller.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:pw_agent/agent/api/agent_settings_api.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
@@ -28,6 +29,12 @@ class SettingsState extends Equatable {
     this.dictationModel = '',
     this.subagentModel = '',
     this.fallbackModel = '',
+    this.autoModelSelection = false,
+    this.autoModelCheap = '',
+    this.autoModelStrong = '',
+    this.autoModelThreshold = SettingsRepository.autoModelDefaultThreshold,
+    this.autoModelDecide = '',
+    this.autoModelDecideMode = AutoModelDecideMode.off,
     this.defaultReasoning = ReasoningPreference.auto,
     this.memoryReasoning = ReasoningPreference.auto,
     this.dictationReasoning = ReasoningPreference.auto,
@@ -69,6 +76,24 @@ class SettingsState extends Equatable {
   final String dictationModel;
   final String subagentModel;
   final String fallbackModel;
+
+  /// Автоматический выбор модели по сложности задачи для чатов в режиме «Auto».
+  final bool autoModelSelection;
+
+  /// Дешёвая модель для рутины; пусто — модель по умолчанию.
+  final String autoModelCheap;
+
+  /// Сильная модель для сложных задач; пусто — автоматический выбор выключен.
+  final String autoModelStrong;
+
+  /// Порог сложности, при котором выбирается сильная модель.
+  final int autoModelThreshold;
+
+  /// Модель с Decisions API для уточнения маршрута.
+  final String autoModelDecide;
+
+  /// Когда вызывать decide-модель.
+  final AutoModelDecideMode autoModelDecideMode;
   final ReasoningPreference defaultReasoning;
   final ReasoningPreference memoryReasoning;
   final ReasoningPreference dictationReasoning;
@@ -109,6 +134,12 @@ class SettingsState extends Equatable {
     String? dictationModel,
     String? subagentModel,
     String? fallbackModel,
+    bool? autoModelSelection,
+    String? autoModelCheap,
+    String? autoModelStrong,
+    int? autoModelThreshold,
+    String? autoModelDecide,
+    AutoModelDecideMode? autoModelDecideMode,
     ReasoningPreference? defaultReasoning,
     ReasoningPreference? memoryReasoning,
     ReasoningPreference? dictationReasoning,
@@ -136,6 +167,12 @@ class SettingsState extends Equatable {
     dictationModel: dictationModel ?? this.dictationModel,
     subagentModel: subagentModel ?? this.subagentModel,
     fallbackModel: fallbackModel ?? this.fallbackModel,
+    autoModelSelection: autoModelSelection ?? this.autoModelSelection,
+    autoModelCheap: autoModelCheap ?? this.autoModelCheap,
+    autoModelStrong: autoModelStrong ?? this.autoModelStrong,
+    autoModelThreshold: autoModelThreshold ?? this.autoModelThreshold,
+    autoModelDecide: autoModelDecide ?? this.autoModelDecide,
+    autoModelDecideMode: autoModelDecideMode ?? this.autoModelDecideMode,
     defaultReasoning: defaultReasoning ?? this.defaultReasoning,
     memoryReasoning: memoryReasoning ?? this.memoryReasoning,
     dictationReasoning: dictationReasoning ?? this.dictationReasoning,
@@ -166,6 +203,12 @@ class SettingsState extends Equatable {
     dictationModel,
     subagentModel,
     fallbackModel,
+    autoModelSelection,
+    autoModelCheap,
+    autoModelStrong,
+    autoModelThreshold,
+    autoModelDecide,
+    autoModelDecideMode,
     defaultReasoning,
     memoryReasoning,
     dictationReasoning,
@@ -254,6 +297,12 @@ class SettingsCubit extends Cubit<SettingsState> {
         dictationModel: snapshot.dictationModel,
         subagentModel: snapshot.subagentModel,
         fallbackModel: snapshot.fallbackModel,
+        autoModelSelection: snapshot.autoModelSelection,
+        autoModelCheap: snapshot.autoModelCheap,
+        autoModelStrong: snapshot.autoModelStrong,
+        autoModelThreshold: snapshot.autoModelThreshold,
+        autoModelDecide: snapshot.autoModelDecide,
+        autoModelDecideMode: snapshot.autoModelDecideMode,
         defaultReasoning: snapshot.defaultReasoning,
         memoryReasoning: snapshot.memoryReasoning,
         dictationReasoning: snapshot.dictationReasoning,
@@ -280,6 +329,9 @@ class SettingsCubit extends Cubit<SettingsState> {
         snapshot.dictationModel,
         snapshot.subagentModel,
         snapshot.fallbackModel,
+        snapshot.autoModelCheap,
+        snapshot.autoModelStrong,
+        snapshot.autoModelDecide,
         ...snapshot.pinnedModels,
       ]);
     } on Object {
@@ -579,6 +631,96 @@ class SettingsCubit extends Cubit<SettingsState> {
       state.copyWith(
         fallbackModel: id,
         fallbackReasoning: reasoning,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveAutoModelSelection(bool enabled) async {
+    await _agentSettings.writeSetting(
+      SettingsRepository.keyAutoModelSelection,
+      enabled ? 'yes' : null,
+    );
+    emit(
+      state.copyWith(
+        autoModelSelection: enabled,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveAutoModelCheap(String id) async {
+    await _agentSettings.writeSetting(SettingsRepository.keyAutoModelCheap, id);
+    await _agentSettings.rememberModels([id]);
+    emit(
+      state.copyWith(
+        autoModelCheap: id,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveAutoModelStrong(String id) async {
+    await _agentSettings.writeSetting(
+      SettingsRepository.keyAutoModelStrong,
+      id,
+    );
+    await _agentSettings.rememberModels([id]);
+    emit(
+      state.copyWith(
+        autoModelStrong: id,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveAutoModelThreshold(int value) async {
+    final threshold = value
+        .clamp(
+          SettingsRepository.autoModelMinThreshold,
+          SettingsRepository.autoModelMaxThreshold,
+        )
+        .toInt();
+    await _agentSettings.writeSetting(
+      SettingsRepository.keyAutoModelThreshold,
+      '$threshold',
+    );
+    emit(
+      state.copyWith(
+        autoModelThreshold: threshold,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveAutoModelDecide(String id) async {
+    await _agentSettings.writeSetting(
+      SettingsRepository.keyAutoModelDecide,
+      id,
+    );
+    if (id.isNotEmpty) await _agentSettings.rememberModels([id]);
+    emit(
+      state.copyWith(
+        autoModelDecide: id,
+        saved: state.saved + 1,
+        savedAgent: true,
+      ),
+    );
+  }
+
+  Future<void> saveAutoModelDecideMode(AutoModelDecideMode mode) async {
+    await _agentSettings.writeSetting(
+      SettingsRepository.keyAutoModelDecideMode,
+      mode.settingValue,
+    );
+    emit(
+      state.copyWith(
+        autoModelDecideMode: mode,
         saved: state.saved + 1,
         savedAgent: true,
       ),

@@ -30,6 +30,7 @@ import 'package:pw_agent/agent/exec/live_output_bus.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_agent/agent/loop/auto_model.dart' as auto_model;
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/turn/turn_checkpoint.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
@@ -235,6 +236,7 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
   StreamSubscription<String?>? _pinsSub;
   StreamSubscription<String?>? _defaultModelSub;
   StreamSubscription<String?>? _defaultReasoningSub;
+  StreamSubscription<String?>? _autoModelSub;
   StreamSubscription<String>? _draftSub;
   StreamSubscription<String>? _draftTextSub;
   StreamSubscription<List<DraftCursor>>? _draftCursorSub;
@@ -249,6 +251,55 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
   ValueListenable<ChatStreamState> get chatStream => _stream;
 
   static const _liveThrottle = Duration(milliseconds: 100);
+
+  /// Можно ли предложить в чате режим «Auto».
+  ///
+  /// Нужны включённая настройка и пригодная сильная модель: удалённая или не
+  /// умеющая вызывать инструменты модель не даст автоматике ничего, а пункт
+  /// вводил бы в заблуждение.
+  bool get autoModelAvailable =>
+      _autoModelReady(_hub.settings, _hub.models.state);
+
+  /// Принимает ли хотя бы одна модель автоматики вложение типа [mimeType].
+  ///
+  /// Проверка нужна до отправки: в режиме «Auto» фактическая модель ещё не
+  /// выбрана, поэтому нельзя ориентироваться только на модель по умолчанию.
+  /// Учитываются модель по умолчанию, дешёвая и сильная: агент выберет ту,
+  /// что принимает файл.
+  bool autoModelAcceptsFile(String mimeType) {
+    final settings = _hub.settings;
+    final catalog = _hub.models.state;
+    final candidates = <String?>[
+      settings.cached(SettingsRepository.keyDefaultModel),
+      if (autoModelAvailable) ...[
+        settings.cached(SettingsRepository.keyAutoModelCheap),
+        settings.cached(SettingsRepository.keyAutoModelStrong),
+      ],
+    ];
+    return candidates.any(
+      (id) => auto_model.autoModelAcceptsFile(id, mimeType, catalog),
+    );
+  }
+
+  /// Настроена ли автоматика и пригодна ли её сильная модель.
+  static bool _autoModelReady(
+    SettingsStore settings,
+    ModelCatalogState catalog,
+  ) {
+    if (!_autoModelSelectionEnabled(settings)) return false;
+    return auto_model.isAutoModelUsable(
+      settings.cached(SettingsRepository.keyAutoModelStrong),
+      catalog,
+    );
+  }
+
+  /// Включена ли настройка автоматического выбора модели.
+  ///
+  /// Отдельно от [_autoModelReady]: сохранённый в чате `auto` может остаться,
+  /// даже когда настройку выключили, и такой чат должен вести себя как чат с
+  /// моделью по умолчанию.
+  static bool _autoModelSelectionEnabled(SettingsStore settings) =>
+      settings.cached(SettingsRepository.keyAutoModelSelection) == 'yes';
 
   /// Каталог моделей профиля для диалога выбора в композере.
   ModelCatalogSource get modelCatalog => _hub.models;
@@ -320,6 +371,7 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
         pinnedModels: state.pinnedModels,
         stepsDisplay: state.stepsDisplay,
         defaultModelId: state.defaultModelId,
+        autoModelEnabled: state.autoModelEnabled,
         defaultReasoning: state.defaultReasoning,
         // Лимит предыдущего чата к новому не относится: его посчитает
         // _onOpened по загруженному чату и каталогу.
@@ -406,6 +458,7 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
       promptTokens: chat.lastPromptTokens,
       contextLimit: limit,
       contextWindowKnown: limit != null,
+      autoModelEnabled: _autoModelSelectionEnabled(hub.settings),
       defaultReasoning: hub.settings.cachedReasoning(
         SettingsRepository.keyDefaultReasoning,
       ),
@@ -441,6 +494,7 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
     await _pinsSub?.cancel();
     await _defaultModelSub?.cancel();
     await _defaultReasoningSub?.cancel();
+    await _autoModelSub?.cancel();
     await _draftSub?.cancel();
     await _draftTextSub?.cancel();
     await _draftCursorSub?.cancel();
@@ -506,6 +560,11 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
     _defaultReasoningSub = _hub.settings
         .watch(SettingsRepository.keyDefaultReasoning)
         .listen((_) => add(const _DefaultModelChanged()));
+    // Выключение автоматики должно сразу убрать «Auto» из выбора модели и
+    // вернуть такой чат к отображению модели по умолчанию.
+    _autoModelSub = _hub.settings
+        .watch(SettingsRepository.keyAutoModelSelection)
+        .listen((_) => add(const _AutoModelChanged()));
     // Каталог может обновиться в фоне (старт, таймер, Settings): чат перерисует подпись модели и маркер.
     _catalogSub = _hub.models.watch().listen(
       (catalog) => add(_CatalogChanged(catalog)),
@@ -698,6 +757,7 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
       pinnedModels: shared.pinned,
       stepsDisplay: shared.stepsDisplay,
       defaultModelId: shared.defaultModel,
+      autoModelEnabled: _autoModelSelectionEnabled(_hub.settings),
       defaultReasoning: shared.defaultReasoning,
       chat: snapshot.chat,
       project: project,
@@ -741,8 +801,9 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
     );
     emit(restored ? _pushDraft(loaded, _drafts.of(event.chatId)) : loaded);
     // Детали моделей чата и закреплённых сохраняются, чтобы их название показывалось без загрузки списка.
+    // «Auto» не модель каталога: запоминать её как выбранную нельзя.
     await _hub.models.remember([
-      ?state.effectiveModelId,
+      if (!state.isAutoModel) ?state.effectiveModelId,
       ...state.pinnedModels,
     ]);
     _chatLoaded = true;
@@ -833,7 +894,11 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
     String? defaultModelId,
   ) {
     final own = chat?.model;
-    final model = own != null && own.isNotEmpty ? own : defaultModelId;
+    // «Auto» ещё не выбрала конкретную модель: для чипа и диалога берём
+    // модель по умолчанию, а не id-заглушку.
+    final model = own != null && own.isNotEmpty && !isAutoModelId(own)
+        ? own
+        : defaultModelId;
     if (model == null || model.isEmpty) return chat?.contextLength;
     return catalog.modelOf(model)?.contextLength ??
         catalog.saved[model]?.contextLength ??
@@ -850,7 +915,13 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
     final settings = hub.settings;
     final hostId = _defaultHostId(hosts);
     final host = hosts.where((h) => h.id == hostId).firstOrNull;
-    final chat = hub.draftChat(hostId: hostId, host: host);
+    // При включённой автоматике новый чат сразу открывается в режиме «Auto»:
+    // так пользователь видит, что модель выберет агент, и может переключить её.
+    // Непригодная сильная модель — это не автоматика: чат остаётся на модели
+    // по умолчанию, иначе каждый ход молча падал бы в запасную цепочку.
+    final auto = _autoModelReady(settings, hub.models.state);
+    final draft = hub.draftChat(hostId: hostId, host: host);
+    final chat = auto ? draft.copyWith(model: autoModelId) : draft;
     final defaultModelId = settings.cached(SettingsRepository.keyDefaultModel);
     final limit = _contextLimitOf(chat, hub.models.state, defaultModelId);
     return ChatState(
@@ -860,6 +931,7 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
       pinnedModels: settings.cachedPinnedModels(),
       stepsDisplay: settings.cachedStepsDisplay(),
       defaultModelId: defaultModelId,
+      autoModelEnabled: _autoModelSelectionEnabled(settings),
       defaultReasoning: settings.cachedReasoning(
         SettingsRepository.keyDefaultReasoning,
       ),
@@ -1802,19 +1874,25 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
   ) async {
     final chat = state.chat;
     if (chat == null) return;
+    final auto = isAutoModelId(event.model.id);
     final modelChanged = chat.model != event.model.id;
     final updated = chat.copyWith(
       model: event.model.id,
       contextLength: event.model.contextLength,
+      // «Auto» не имеет своего окна: старое значение конкретной модели
+      // нельзя оставлять в чате.
+      clearContextLength: auto,
       reasoning: event.reasoning,
     );
-    await _hub.models.remember([event.model.id]);
+    if (!auto) await _hub.models.remember([event.model.id]);
     final saved = await _persistChat(
       updated,
       model: updated.model,
       reasoning: updated.reasoning,
     );
-    final shown = saved.copyWith(contextLength: updated.contextLength);
+    final shown = auto
+        ? saved.copyWith(clearContextLength: true)
+        : saved.copyWith(contextLength: updated.contextLength);
     final limit = _contextLimitOf(shown, state.catalog, state.defaultModelId);
     emit(
       state.copyWith(
@@ -2759,10 +2837,10 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
     final reasoning = await _hub.settings.readReasoning(
       SettingsRepository.keyDefaultReasoning,
     );
-    // Чат без своей модели следует за моделью по умолчанию: вместе с ней
-    // меняется и окно контекста.
+    // Чат без своей модели и «Auto» следуют за моделью по умолчанию: вместе
+    // с ней меняется и окно контекста.
     final own = state.chat?.model;
-    final followsDefault = own == null || own.isEmpty;
+    final followsDefault = own == null || own.isEmpty || isAutoModelId(own);
     final limit = followsDefault
         ? _contextLimitOf(state.chat, state.catalog, model)
         : state.contextLimit;
@@ -2777,6 +2855,21 @@ abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
             : state.contextWindowKnown,
       ),
     );
+  }
+
+  /// Настройка Auto изменилась в этом или другом окне.
+  ///
+  /// Сохранённый в чате `auto` не стираем: при повторном включении режим
+  /// вернётся. Пока настройка выключена, [ChatState.isAutoModel] false, и чат
+  /// показывает и использует модель по умолчанию.
+  Future<void> _onAutoModelChanged(
+    _AutoModelChanged event,
+    Emitter<ChatState> emit,
+  ) async {
+    final enabled =
+        await _hub.settings.read(SettingsRepository.keyAutoModelSelection) ==
+        'yes';
+    emit(state.copyWith(autoModelEnabled: enabled));
   }
 
   Future<void> _onRefresh(_Refresh event, Emitter<ChatState> emit) async {
@@ -3125,6 +3218,7 @@ class ChatBloc extends ChatBlocBase {
     on<_StepsChanged>(_onStepsChanged);
     on<_PinnedChanged>(_onPinnedChanged);
     on<_DefaultModelChanged>(_onDefaultModelChanged);
+    on<_AutoModelChanged>(_onAutoModelChanged);
     on<_CatalogChanged>((event, emit) {
       final limit = ChatBlocBase._contextLimitOf(
         state.chat,

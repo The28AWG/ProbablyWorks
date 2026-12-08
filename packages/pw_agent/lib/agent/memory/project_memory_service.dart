@@ -125,10 +125,15 @@ class ProjectMemoryService {
   /// проход, и дорогая модель чата для него не нужна. Если каталога моделей
   /// здесь нет, проверка известности остаётся на провайдере.
   Future<String?> _modelFor(Chat? chat) async {
-    final chatModel = chat?.model;
-    final fallback = chatModel != null && chatModel.isNotEmpty
-        ? chatModel
-        : await _settings.read(SettingsRepository.keyDefaultModel);
+    final rawModel = chat?.model;
+    // «Auto» — режим выбора, а не модель провайдера: запрос к нему упал бы
+    // ещё до ответа, а память проекта должна работать и в Auto-чате.
+    final chatModel =
+        rawModel != null && rawModel.isNotEmpty && !isAutoModelId(rawModel)
+        ? rawModel
+        : null;
+    final fallback =
+        chatModel ?? await _settings.read(SettingsRepository.keyDefaultModel);
     if (fallback == null || fallback.isEmpty) return null;
     return resolveUtilityModel(settings: _settings, fallback: fallback);
   }

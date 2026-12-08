@@ -31,10 +31,13 @@ const openRouterDescriptor = LlmProviderDescriptor(
 /// Если провайдер модели не разобрал tool call, OpenRouter оставляет разметку
 /// в `content`. Её забирает [TextToolCallParser] и кладёт в [LlmCompleted.toolCalls].
 /// Рассуждения не разбираются: вызов из `<think>` исполнять нельзя.
-class OpenRouterLlmProvider implements LlmProvider {
-  OpenRouterLlmProvider({required this.readConfig});
+class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
+  OpenRouterLlmProvider({required this.readConfig, this.clientFactory});
 
   final Future<LlmProviderConfig> Function() readConfig;
+
+  /// Подмена клиента в тестах: транспорт OpenRouter недоступен снаружи.
+  final OpenRouter Function(LlmProviderConfig config)? clientFactory;
 
   static const _appTitle = 'ProbablyWorks';
 
@@ -46,12 +49,29 @@ class OpenRouterLlmProvider implements LlmProvider {
     if (key == null || key.isEmpty) {
       throw const LlmFailure('OpenRouter API key is not set');
     }
+    final factory = clientFactory;
+    if (factory != null) return factory(config);
     return OpenRouter(
       apiKey: key,
       baseUrl: config.baseUrl,
       appTitle: _appTitle,
       appCategories: 'cli-agent',
     );
+  }
+
+  /// Корень хоста OpenRouter для запросов, у которых версия API своя.
+  ///
+  /// `v1` и `alpha` — версии API, а не часть хоста: чат живёт по
+  /// `/api/v1/chat/completions`, Decisions — по `/api/alpha/decisions`.
+  /// Обычный клиент собран с базой `/api/v1`, поэтому для Decisions baseUrl
+  /// откатывается до корня. Пользовательский baseUrl может быть прокси,
+  /// поэтому отрезаем только известный суффикс `/api/v1`, а не фиксируем хост.
+  static String _apiRoot(String? baseUrl) {
+    const defaultRoot = 'https://openrouter.ai';
+    final raw = (baseUrl == null || baseUrl.isEmpty)
+        ? '$defaultRoot/api/v1'
+        : baseUrl;
+    return raw.replaceFirst(RegExp(r'/api/v1/?$'), '');
   }
 
   /// Настройки без сети: ключ, адрес и маска.
@@ -211,11 +231,98 @@ class OpenRouterLlmProvider implements LlmProvider {
   }
 
   @override
+  bool supportsDecisions(String modelId) => true;
+
+  @override
+  Future<LlmDecision> decide(LlmDecisionRequest request) async {
+    final config = await readConfig();
+    // `alpha` — версия API, как `v1` у чата. Путь Decisions (`/api/alpha/...`)
+    // уже содержит версию, а baseUrl обычного клиента — `/api/v1`. Поэтому
+    // для этого запроса берём клиент с корневым адресом и вызываем
+    // сгенерированный alphaDecisions с его собственным путём.
+    final client = _clientOf(
+      LlmProviderConfig(
+        enabled: config.enabled,
+        baseUrl: _apiRoot(config.baseUrl),
+        apiKey: config.apiKey,
+      ),
+    );
+    try {
+      final response = await client.alphaDecisions.create(
+        body: DecisionsRequest(
+          model: request.model,
+          state: DecisionsRequestStateValue.string(value: request.state),
+          questions: {
+            'complex': DecisionsRequestQuestionsValueValue.choice(
+              value: DecisionsChoiceQuestion(
+                type: DecisionsChoiceQuestionTypeValue.choice,
+                instructions: DecisionsChoiceQuestionInstructionsValue.string(
+                  value: request.question,
+                ),
+                criteria: {
+                  'yes': DecisionsChoiceQuestionCriteriaValueValue.string(
+                    value: request.yesCriteria,
+                  ),
+                  'no': DecisionsChoiceQuestionCriteriaValueValue.string(
+                    value: request.noCriteria,
+                  ),
+                },
+              ),
+            ),
+          },
+        ),
+      );
+      final rawAnswer = response.answers['complex']?.toJson();
+      if (rawAnswer is! Map) {
+        throw const LlmFailure('decide model returned no answer');
+      }
+      final answer = Map<String, dynamic>.from(rawAnswer);
+      if (answer['type'] != 'choice') {
+        throw const LlmFailure('decide model returned no choice');
+      }
+      final choice = '${answer['choice'] ?? ''}';
+      final value = switch (choice.toLowerCase()) {
+        'yes' || 'true' || 'strong' => true,
+        'no' || 'false' || 'cheap' => false,
+        _ => throw LlmFailure('decide model returned unknown choice: $choice'),
+      };
+      return LlmDecision(
+        value: value,
+        confidence: switch (answer['confidence']) {
+          final num confidence => confidence.toDouble(),
+          _ => null,
+        },
+        usage: LlmUsage(
+          promptTokens: response.usage.inputTokens,
+          completionTokens: response.usage.outputTokens,
+        ),
+        costUsd: response.usage.cost?.toDouble(),
+      );
+    } on OpenRouterException catch (error, stack) {
+      Error.throwWithStackTrace(llmFailureOf(error), stack);
+    } on SocketException catch (error, stack) {
+      Error.throwWithStackTrace(
+        LlmFailure('Network error: ${error.message}', retryable: true),
+        stack,
+      );
+    } on HttpException catch (error, stack) {
+      Error.throwWithStackTrace(
+        LlmFailure('HTTP error: ${error.message}', retryable: true),
+        stack,
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  @override
   Future<List<LlmModelInfo>> listModels() async {
     final config = await readConfig();
     final client = _clientOf(config);
     try {
-      final response = await client.models.list();
+      final response = await client.models.list(
+        outputModalities: 'text,decisions',
+      );
       return [
         for (final model in response.data)
           LlmModelInfo(
@@ -223,6 +330,12 @@ class OpenRouterLlmProvider implements LlmProvider {
             name: model.nameValue,
             contextLength: model.contextLength,
             supportsTools: model.supportedParameters.contains(Parameter.tools),
+            supportsChat: model.architecture.outputModalities.contains(
+              OutputModality.text,
+            ),
+            supportsDecisions: model.architecture.outputModalities.contains(
+              OutputModality.decisions,
+            ),
             promptPrice: model.pricing.prompt,
             completionPrice: model.pricing.completion,
             created: model.created,

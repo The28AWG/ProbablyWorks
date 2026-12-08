@@ -162,7 +162,9 @@ class _DockBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final model = runtime?.modelOf(state.effectiveModelId);
+    final model = state.isAutoModel
+        ? null
+        : runtime?.modelOf(state.effectiveModelId);
     // Чат передан другому экрану или открыт как слежение: карточки видны, но
     // их решения меняют общий чат, поэтому действия заблокированы. Сервер
     // отклоняет их кодами `chat_handed_off` и `follow_mode_read_only`, но
@@ -292,9 +294,13 @@ class _DockBody extends StatelessWidget {
         _DockItem(
           'model-unavailable',
           AppBanner(
-            message: l10n.chatModelUnavailableBanner(
-              state.catalog.nameOf(state.effectiveModelId ?? ''),
-            ),
+            // У «Auto» нет одной модели, которую можно назвать: сообщение не
+            // должно указывать на модель по умолчанию, которая не падала.
+            message: state.isAutoModel
+                ? l10n.chatAutoModelUnavailableBanner
+                : l10n.chatModelUnavailableBanner(
+                    state.catalog.nameOf(state.effectiveModelId ?? ''),
+                  ),
             icon: Icons.warning_amber_outlined,
             tone: AppTone.warning,
           ),

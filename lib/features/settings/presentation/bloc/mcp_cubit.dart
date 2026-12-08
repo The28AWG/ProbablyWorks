@@ -81,9 +81,11 @@ class McpCubit extends Cubit<McpState> {
   StreamSubscription<SharedResource>? _stateSub;
 
   Future<void> load() async {
+    if (isClosed) return;
     emit(state.copyWith(loading: true, clearError: true));
     try {
       final snapshot = await _api.mcpSnapshot();
+      if (isClosed) return;
       emit(
         state.copyWith(
           servers: snapshot.servers,
@@ -96,9 +98,12 @@ class McpCubit extends Cubit<McpState> {
       // Список уже виден: подключение серверов может занять время и не должно
       // задерживать первый кадр вкладки.
       await _api.ensureReady();
+      // Экран настроек закрывается сразу после открытия нередко: подключение
+      // серверов идёт в фоне, и к этому моменту кубит уже может быть закрыт.
+      if (isClosed) return;
       await _reload();
     } on Object catch (error) {
-      emit(state.copyWith(loading: false, error: '$error'));
+      if (!isClosed) emit(state.copyWith(loading: false, error: '$error'));
     }
   }
 
@@ -132,7 +137,7 @@ class McpCubit extends Cubit<McpState> {
       await _reload();
       return result;
     } finally {
-      emit(state.copyWith(clearBusy: true));
+      if (!isClosed) emit(state.copyWith(clearBusy: true));
     }
   }
 
@@ -146,7 +151,7 @@ class McpCubit extends Cubit<McpState> {
       await _reload();
       return result;
     } finally {
-      emit(state.copyWith(clearBusy: true));
+      if (!isClosed) emit(state.copyWith(clearBusy: true));
     }
   }
 
@@ -157,12 +162,14 @@ class McpCubit extends Cubit<McpState> {
     try {
       return await _api.exportConfig();
     } finally {
-      emit(state.copyWith(clearBusy: true));
+      if (!isClosed) emit(state.copyWith(clearBusy: true));
     }
   }
 
   Future<void> _reload() async {
     final snapshot = await _api.mcpSnapshot();
+    // Снимок приходит асинхронно: экран или вкладка могли закрыться раньше.
+    if (isClosed) return;
     emit(
       state.copyWith(
         servers: snapshot.servers,

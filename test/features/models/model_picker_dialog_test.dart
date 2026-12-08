@@ -9,6 +9,7 @@ import 'package:probably_works/features/models/domain/model_list_query.dart';
 import 'package:probably_works/features/models/domain/model_picker_sort_store.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_picker_dialog.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/core/data/saved_model_repository.dart';
 import 'package:pw_agent/core/db/db_connection.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
@@ -76,7 +77,9 @@ class _Host extends StatelessWidget {
     this.runtime,
     this.pinnable = true,
     this.requireTools = true,
+    this.requireDecisions = false,
     this.managePins = false,
+    this.allowAuto = false,
     this.sortStore,
     this.platform,
     List<String>? pins,
@@ -90,11 +93,15 @@ class _Host extends StatelessWidget {
   /// Есть ли у строк кнопка закрепления (композер — да, настройки модели — нет).
   final bool pinnable;
   final bool requireTools;
+  final bool requireDecisions;
 
   /// Закреплённые id: нажатие переключает модель (как в приложении), список видно из теста.
   final List<String> pins;
 
   final bool managePins;
+
+  /// Показывать ли пункт «Auto» для чата.
+  final bool allowAuto;
 
   /// Хранилище сортировки. Null — порядок живёт только в диалоге.
   final ModelPickerSortStore? sortStore;
@@ -136,7 +143,9 @@ class _Host extends StatelessWidget {
         currentId: currentId,
         onTogglePin: pinnable ? _toggle : null,
         requireTools: requireTools,
+        requireDecisions: requireDecisions,
         managePins: managePins,
+        allowAuto: allowAuto,
         sortStore: sortStore,
       ),
     );
@@ -188,6 +197,11 @@ void main() {
     supportsTools: true,
   );
   const plain = LlmModelInfo(id: 'x/plain', name: 'Plain');
+  const decision = LlmModelInfo(
+    id: 'typesafe/jev',
+    name: 'Decide',
+    supportsDecisions: true,
+  );
   const freeModel = LlmModelInfo(
     id: 'meta/free',
     name: 'Free',
@@ -355,6 +369,69 @@ void main() {
     },
   );
 
+  testWidgets('allowAuto shows a separate Auto entry that can be picked', (
+    tester,
+  ) async {
+    final catalog = await _catalog(listed: const [gpt]);
+    LlmModelInfo? picked;
+    await _openPicker(
+      tester,
+      _Host(
+        catalog: catalog,
+        currentId: null,
+        allowAuto: true,
+        onPicked: (model) => picked = model,
+      ),
+    );
+    final l10n = AppLocalizations.of(tester.element(find.byType(Dialog)));
+
+    expect(find.text(l10n.modelAutoSection), findsOneWidget);
+    expect(find.text(l10n.modelAuto), findsOneWidget);
+
+    await tester.tap(find.text(l10n.modelAuto));
+    await tester.pumpAndSettle();
+
+    expect(picked?.id, autoModelId);
+  });
+
+  testWidgets('without allowAuto there is no Auto entry', (tester) async {
+    final catalog = await _catalog(listed: const [gpt]);
+    await _openPicker(
+      tester,
+      _Host(catalog: catalog, currentId: null, onPicked: _ignorePick),
+    );
+    final l10n = AppLocalizations.of(tester.element(find.byType(Dialog)));
+
+    expect(find.text(l10n.modelAutoSection), findsNothing);
+    expect(find.text(l10n.modelAuto), findsNothing);
+  });
+
+  testWidgets('Auto is shown as current without a copy button', (tester) async {
+    final catalog = await _catalog(listed: const [gpt]);
+    await _openPicker(
+      tester,
+      _Host(
+        catalog: catalog,
+        currentId: autoModelId,
+        allowAuto: true,
+        onPicked: _ignorePick,
+        platform: TargetPlatform.linux,
+      ),
+    );
+    final l10n = AppLocalizations.of(tester.element(find.byType(Dialog)));
+
+    expect(find.text(l10n.modelAuto), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle), findsOneWidget);
+    // Копирование есть только у настоящей модели: у «Auto» id не копируется.
+    final autoRow = find
+        .ancestor(of: find.text(l10n.modelAuto), matching: find.byType(InkWell))
+        .first;
+    expect(
+      find.descendant(of: autoRow, matching: find.byIcon(Icons.copy_outlined)),
+      findsNothing,
+    );
+  });
+
   testWidgets('without onTogglePin rows have no pin button', (tester) async {
     final catalog = await _catalog(listed: const [gpt]);
     await _openPicker(
@@ -474,6 +551,26 @@ void main() {
 
     expect(find.text('Plain'), findsNothing);
     expect(find.text(l10n.modelPickerFilterHintTools), findsOneWidget);
+  });
+
+  testWidgets('requireDecisions keeps only models with Decisions API', (
+    tester,
+  ) async {
+    final catalog = await _catalog(listed: const [gpt, decision]);
+    await _openPicker(
+      tester,
+      _Host(
+        catalog: catalog,
+        currentId: null,
+        onPicked: _ignorePick,
+        pinnable: false,
+        requireTools: false,
+        requireDecisions: true,
+      ),
+    );
+
+    expect(find.text('GPT-4o'), findsNothing);
+    expect(find.text('Decide'), findsOneWidget);
   });
 
   testWidgets('@ suggestions insert the provider filter', (tester) async {

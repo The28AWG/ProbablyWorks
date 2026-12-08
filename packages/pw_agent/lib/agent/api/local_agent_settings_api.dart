@@ -62,6 +62,17 @@ final class LocalAgentSettingsApi
           await _settings.read(SettingsRepository.keySubagentModel) ?? '',
       fallbackModel:
           await _settings.read(SettingsRepository.keyFallbackModel) ?? '',
+      autoModelSelection:
+          await _settings.read(SettingsRepository.keyAutoModelSelection) ==
+          'yes',
+      autoModelCheap:
+          await _settings.read(SettingsRepository.keyAutoModelCheap) ?? '',
+      autoModelStrong:
+          await _settings.read(SettingsRepository.keyAutoModelStrong) ?? '',
+      autoModelThreshold: await _settings.readAutoModelThreshold(),
+      autoModelDecide:
+          await _settings.read(SettingsRepository.keyAutoModelDecide) ?? '',
+      autoModelDecideMode: await _settings.readAutoModelDecideMode(),
       defaultReasoning: await _settings.readReasoning(
         SettingsRepository.keyDefaultReasoning,
       ),

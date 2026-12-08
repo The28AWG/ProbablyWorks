@@ -26,7 +26,9 @@ final class DelegateTaskToolSource extends ToolSource {
           'a short completion event is delivered later. Use wait_subagent to wait explicitly and '
           'read_subagent_report to read a long report in chunks. The task is a full self-contained brief: '
           'goal, constraints, context, acceptance criteria and output format; it may be very long. '
-          'model may be "parent" or "default"; an arbitrary model id is not allowed.',
+          'model may be "parent" or "default"; an arbitrary model id is not allowed. '
+          'default uses the configured subagent model; when it is empty and the parent chat uses Auto, '
+          'the app may choose a cheap or strong model by task complexity. Otherwise the parent model is used.',
       parameters: {
         'type': 'object',
         'properties': {

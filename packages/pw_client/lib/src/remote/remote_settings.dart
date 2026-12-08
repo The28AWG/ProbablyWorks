@@ -163,6 +163,15 @@ final class _RemoteSettings implements SettingsStore {
   Future<ReasoningPreference> readReasoning(String key) async =>
       ReasoningPreference.parse(await read(key));
 
+  /// Флаг автоматического выбора модели в том же виде, что у локального
+  /// хранилища.
+  ///
+  /// Сервер присылает bool, а оптимистичная запись [writeSetting] кладёт
+  /// строку `yes`. Оба варианта должны читаться одинаково: иначе сразу после
+  /// включения кэш отдаёт null, пока настройки не перечитаны целиком.
+  static String? _autoSelectionValue(Object? raw) =>
+      raw == true || raw == 'yes' ? 'yes' : null;
+
   /// Значение ключа из кэша. Журналу шагов и закреплениям важно только
   /// изменение, но ключи возвращаются в том же виде, что и локальное хранилище.
   String? _value(String key) {
@@ -178,6 +187,19 @@ final class _RemoteSettings implements SettingsStore {
         settings['subagentReasoning'] as String?,
       SettingsRepository.keyFallbackReasoning =>
         settings['fallbackReasoning'] as String?,
+      SettingsRepository.keyAutoModelSelection => _autoSelectionValue(
+        settings['autoModelSelection'],
+      ),
+      SettingsRepository.keyAutoModelCheap =>
+        '${settings['autoModelCheap'] ?? ''}',
+      SettingsRepository.keyAutoModelStrong =>
+        '${settings['autoModelStrong'] ?? ''}',
+      SettingsRepository.keyAutoModelThreshold =>
+        '${settings['autoModelThreshold'] ?? SettingsRepository.autoModelDefaultThreshold}',
+      SettingsRepository.keyAutoModelDecide =>
+        '${settings['autoModelDecide'] ?? ''}',
+      SettingsRepository.keyAutoModelDecideMode =>
+        '${settings['autoModelDecideMode'] ?? AutoModelDecideMode.off.settingValue}',
       SettingsRepository.keyDefaultPolicy =>
         settings['defaultPolicy'] as String?,
       SettingsRepository.keyPinnedModels =>
@@ -319,6 +341,19 @@ final class _RemoteSettings implements SettingsStore {
       _api._globalSettings?['subagentReasoning'] as String?,
     SettingsRepository.keyFallbackReasoning =>
       _api._globalSettings?['fallbackReasoning'] as String?,
+    SettingsRepository.keyAutoModelSelection => _autoSelectionValue(
+      _api._globalSettings?['autoModelSelection'],
+    ),
+    SettingsRepository.keyAutoModelCheap =>
+      '${_api._globalSettings?['autoModelCheap'] ?? ''}',
+    SettingsRepository.keyAutoModelStrong =>
+      '${_api._globalSettings?['autoModelStrong'] ?? ''}',
+    SettingsRepository.keyAutoModelThreshold =>
+      '${_api._globalSettings?['autoModelThreshold'] ?? SettingsRepository.autoModelDefaultThreshold}',
+    SettingsRepository.keyAutoModelDecide =>
+      '${_api._globalSettings?['autoModelDecide'] ?? ''}',
+    SettingsRepository.keyAutoModelDecideMode =>
+      '${_api._globalSettings?['autoModelDecideMode'] ?? AutoModelDecideMode.off.settingValue}',
     SettingsRepository.keyDefaultPolicy =>
       _api._globalSettings?['defaultPolicy'] as String?,
     _ => null,

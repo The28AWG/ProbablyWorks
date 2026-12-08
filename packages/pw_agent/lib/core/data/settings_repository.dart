@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:injectable/injectable.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
@@ -38,6 +39,33 @@ class SettingsRepository {
 
   /// Запасная модель на случай 429/5xx/404 основной. Пусто — без fallback.
   static const keyFallbackModel = 'fallbackModel';
+
+  /// Автоматический выбор модели по сложности задачи. `yes` включает его.
+  ///
+  /// Работает только для чатов в режиме «Auto»: явная модель чата и fallback
+  /// имеют приоритет. Без [keyAutoModelStrong] настройка ничего не меняет.
+  static const keyAutoModelSelection = 'autoModelSelection';
+
+  /// Дешёвая модель для рутины. Пусто — модель по умолчанию.
+  static const keyAutoModelCheap = 'autoModelCheap';
+
+  /// Сильная модель для сложных задач. Пусто — автоматический выбор выключен.
+  static const keyAutoModelStrong = 'autoModelStrong';
+
+  /// Порог сложности: при каком счёте выбирается сильная модель.
+  static const keyAutoModelThreshold = 'autoModelThreshold';
+
+  /// Модель с Decisions API, которая уточняет выбор дешёвой или сильной.
+  /// Пусто — только детерминированная оценка.
+  static const keyAutoModelDecide = 'autoModelDecide';
+
+  /// Режим вызова decide-модели: `off`, `balanced` или `generous`.
+  static const keyAutoModelDecideMode = 'autoModelDecideMode';
+
+  /// Границы порога сложности. Меньше — сильная модель выбирается чаще.
+  static const autoModelDefaultThreshold = 2;
+  static const autoModelMinThreshold = 1;
+  static const autoModelMaxThreshold = 3;
 
   /// Уровни рассуждений для моделей из настроек. Пусто — auto.
   static const keyDefaultReasoning = 'defaultReasoning';
@@ -92,6 +120,12 @@ class SettingsRepository {
     keyDictationModel,
     keySubagentModel,
     keyFallbackModel,
+    keyAutoModelSelection,
+    keyAutoModelCheap,
+    keyAutoModelStrong,
+    keyAutoModelThreshold,
+    keyAutoModelDecide,
+    keyAutoModelDecideMode,
     keyDefaultReasoning,
     keyMemoryReasoning,
     keyDictationReasoning,
@@ -239,6 +273,22 @@ class SettingsRepository {
   /// Уровень рассуждений по ключу. Неизвестное или пустое значение — auto.
   Future<ReasoningPreference> readReasoning(String key) async =>
       ReasoningPreference.parse(await read(key));
+
+  /// Порог сложности для автоматического выбора модели.
+  ///
+  /// Битая или отсутствующая запись читается как [autoModelDefaultThreshold].
+  /// Значение вне диапазона ограничивается: иначе опечатка в настройке
+  /// навсегда включала бы сильную модель или отключала её.
+  Future<int> readAutoModelThreshold() async {
+    final value = int.tryParse(await read(keyAutoModelThreshold) ?? '');
+    return (value ?? autoModelDefaultThreshold)
+        .clamp(autoModelMinThreshold, autoModelMaxThreshold)
+        .toInt();
+  }
+
+  /// Режим decide-модели для Auto. Неизвестное значение читается как [off].
+  Future<AutoModelDecideMode> readAutoModelDecideMode() async =>
+      AutoModelDecideMode.parse(await read(keyAutoModelDecideMode));
 
   /// Уровень из памяти (см. [cached]).
   ReasoningPreference cachedReasoning(String key) =>

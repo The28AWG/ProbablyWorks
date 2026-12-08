@@ -34,6 +34,7 @@ import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
@@ -2743,6 +2744,20 @@ Map<String, Object?> _policyBody(PolicyProfile profile) => {
   'updatedAt': profile.updatedAt.toUtc().toIso8601String(),
 };
 
+/// Порог сложности из ответа сервера.
+///
+/// Старый сервер ключ не присылает: значение по умолчанию сохраняет прежнее
+/// поведение. Число вне диапазона ограничивается, как и в локальных настройках.
+int _autoModelThreshold(Object? raw) {
+  final value = raw is num ? raw.toInt() : int.tryParse('${raw ?? ''}');
+  return (value ?? SettingsRepository.autoModelDefaultThreshold)
+      .clamp(
+        SettingsRepository.autoModelMinThreshold,
+        SettingsRepository.autoModelMaxThreshold,
+      )
+      .toInt();
+}
+
 AgentSettingsSnapshot _snapshotFrom(Map<String, dynamic> json) {
   final rawLimits = json['limits'];
   final rawCatalog = json['catalog'];
@@ -2756,6 +2771,14 @@ AgentSettingsSnapshot _snapshotFrom(Map<String, dynamic> json) {
     dictationModel: '${json['dictationModel'] ?? ''}',
     subagentModel: '${json['subagentModel'] ?? ''}',
     fallbackModel: '${json['fallbackModel'] ?? ''}',
+    autoModelSelection: json['autoModelSelection'] == true,
+    autoModelCheap: '${json['autoModelCheap'] ?? ''}',
+    autoModelStrong: '${json['autoModelStrong'] ?? ''}',
+    autoModelThreshold: _autoModelThreshold(json['autoModelThreshold']),
+    autoModelDecide: '${json['autoModelDecide'] ?? ''}',
+    autoModelDecideMode: AutoModelDecideMode.parse(
+      json['autoModelDecideMode'] as String?,
+    ),
     defaultReasoning: ReasoningPreference.parse(
       json['defaultReasoning'] as String?,
     ),
@@ -2884,6 +2907,8 @@ LlmModelInfo _model(Map<String, dynamic> json) => LlmModelInfo(
   name: _string(json, 'name'),
   contextLength: json['contextLength'] as int?,
   supportsTools: json['supportsTools'] == true,
+  supportsChat: json['supportsChat'] != false,
+  supportsDecisions: json['supportsDecisions'] == true,
   promptPrice: json['promptPrice'] as String?,
   completionPrice: json['completionPrice'] as String?,
   created: json['created'] as int?,

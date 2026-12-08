@@ -526,6 +526,11 @@ final class _DefaultModelChanged extends ChatEvent {
   const _DefaultModelChanged();
 }
 
+/// Настройка автоматического выбора модели включена или выключена.
+final class _AutoModelChanged extends ChatEvent {
+  const _AutoModelChanged();
+}
+
 /// Список хостов изменился (добавлен, отредактирован, удалён): меню хостов в композере обновляется сразу.
 final class _HostsChanged extends ChatEvent {
   const _HostsChanged(this.hosts);

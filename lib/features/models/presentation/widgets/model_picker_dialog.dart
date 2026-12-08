@@ -14,6 +14,7 @@ import 'package:probably_works/features/models/domain/model_picker_sort_store.da
 import 'package:probably_works/features/models/domain/model_query_parser.dart';
 import 'package:probably_works/features/models/presentation/model_format.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/core/logging/app_log.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
@@ -38,8 +39,11 @@ import 'package:pw_agent/providers/ai/model_runtime.dart';
 /// [onTogglePin] задан — у каждой строки есть кнопка закрепления, которая сохраняет закрепление вне диалога.
 /// Null — кнопки нет (настройки), закреплённые всё равно показываются сверху по [pinned].
 /// [requireTools] — выбирать только модели с tool calling (нужно агенту). Для заголовков чатов не нужно.
+/// [requireDecisions] — выбирать только модели с Decisions API (нужно decide-модели).
 /// [managePins] — режим управления закреплениями (настройки): нажатие на строку закрепляет или
 /// открепляет модель, диалог остаётся открытым и ничего не возвращает. Требует [onTogglePin].
+/// [allowAuto] — показать пункт «Auto» для чата: агент сам выбирает модель
+/// по сложности задачи. В настройках ролей он не нужен.
 /// Недоступная текущая модель показывается отдельно и не выбирается.
 /// [sortStore] — где запоминать выбранную сортировку. Null — `ClientSettings`
 /// приложения, если они зарегистрированы; иначе порядок живёт только в диалоге.
@@ -51,7 +55,9 @@ Future<LlmModelInfo?> showModelPickerDialog(
   ModelRuntimeSource? runtime,
   void Function(String modelId)? onTogglePin,
   bool requireTools = true,
+  bool requireDecisions = false,
   bool managePins = false,
+  bool allowAuto = false,
   ModelPickerSortStore? sortStore,
 }) {
   assert(!managePins || onTogglePin != null, 'managePins нужен onTogglePin');
@@ -64,7 +70,9 @@ Future<LlmModelInfo?> showModelPickerDialog(
       currentId: currentId,
       onTogglePin: onTogglePin,
       requireTools: requireTools,
+      requireDecisions: requireDecisions,
       managePins: managePins,
+      allowAuto: allowAuto,
       sortStore: sortStore ?? _defaultSortStore(),
     ),
   );
@@ -84,7 +92,9 @@ class _ModelPickerDialog extends StatefulWidget {
     required this.currentId,
     required this.onTogglePin,
     required this.requireTools,
+    required this.requireDecisions,
     required this.managePins,
+    required this.allowAuto,
     required this.sortStore,
   });
 
@@ -94,7 +104,9 @@ class _ModelPickerDialog extends StatefulWidget {
   final String? currentId;
   final void Function(String modelId)? onTogglePin;
   final bool requireTools;
+  final bool requireDecisions;
   final bool managePins;
+  final bool allowAuto;
   final ModelPickerSortStore sortStore;
 
   @override
@@ -255,8 +267,19 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
   /// Доступные модели каталога: провайдеры offline скрыты и перечислены баннером.
   List<LlmModelInfo> _availableModels() => [
     for (final model in _catalog.models)
-      if (!_catalog.providerUnavailableFor(model.id)) model,
+      if (!_catalog.providerUnavailableFor(model.id) &&
+          (widget.requireDecisions
+              ? model.supportsDecisions
+              : model.supportsChat))
+        model,
   ];
+
+  /// Пункт «Auto»: не модель провайдера, а режим выбора модели агентом.
+  LlmModelInfo _autoModel(AppLocalizations l10n) =>
+      LlmModelInfo(id: autoModelId, name: l10n.modelAuto, supportsTools: true);
+
+  /// Показывать ли «Auto» в этом диалоге.
+  bool get _showsAuto => widget.allowAuto && !widget.managePins;
 
   /// Подписи провайдеров для фильтра и подсказок.
   List<String> get _providers =>
@@ -528,7 +551,7 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
   /// Детали берём из сохранённых, поэтому название видно даже без списка.
   LlmModelInfo? _unavailableCurrent() {
     final id = widget.currentId;
-    if (id == null) return null;
+    if (id == null || isAutoModelId(id)) return null;
     final status = _catalog.statusOf(id);
     if (status == ModelStatus.unknown || status == ModelStatus.available) {
       return null;
@@ -543,22 +566,41 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
   }
 
   /// Модели после фильтров, без недоступной текущей.
-  List<LlmModelInfo> _visibleModels() => applyModelQuery(
-    _availableModels(),
-    _query,
-    providers: _catalog.providers,
-  );
+  ///
+  /// «Auto» участвует в поиске и фильтрах как обычная строка, но всегда
+  /// показывается отдельной секцией сверху, а не группой провайдера.
+  List<LlmModelInfo> _visibleModels(AppLocalizations l10n) => [
+    if (_showsAuto)
+      ...applyModelQuery(
+        [_autoModel(l10n)],
+        _query,
+        providers: _catalog.providers,
+      ),
+    ...applyModelQuery(
+      _availableModels(),
+      _query,
+      providers: _catalog.providers,
+    ),
+  ];
 
   List<_Section> _sections(AppLocalizations l10n) {
-    final visible = _visibleModels();
+    final visible = _visibleModels(l10n);
+    final auto = [
+      for (final model in visible)
+        if (isAutoModelId(model.id)) model,
+    ];
+    final models = [
+      for (final model in visible)
+        if (!isAutoModelId(model.id)) model,
+    ];
     final pinnedModels = [
       for (final id in _pinned)
-        for (final model in visible)
+        for (final model in models)
           if (model.id == id) model,
     ];
     final pinnedIds = {for (final model in pinnedModels) model.id};
     final rest = [
-      for (final model in visible)
+      for (final model in models)
         if (!pinnedIds.contains(model.id)) model,
     ];
     final unavailable = _unavailableCurrent();
@@ -567,6 +609,7 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
     final grouped =
         _query.sort == ModelSort.provider && _query.search.trim().isEmpty;
     return [
+      if (auto.isNotEmpty) _Section(l10n.modelAutoSection, auto),
       if (unavailable != null)
         _Section(l10n.modelCurrentUnavailable, [
           unavailable,
@@ -748,8 +791,8 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
     final compact = size.width - AppSpacing.lg * 2 < 500;
     final inset = compact ? AppSpacing.sm : AppSpacing.lg;
     final sections = _sections(l10n);
-    final visible = _visibleModels();
-    final total = _availableModels().length;
+    final visible = _visibleModels(l10n);
+    final total = _availableModels().length + (_showsAuto ? 1 : 0);
     final error = _catalog.error;
 
     final Widget body;
@@ -799,8 +842,11 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
                   itemExtent: _rowExtent,
                   delegate: SliverChildBuilderDelegate((context, i) {
                     final model = section.models[i];
+                    final auto = isAutoModelId(model.id);
                     final key = _rowKeys.putIfAbsent(model.id, GlobalKey.new);
-                    final descriptor = _catalog.descriptorOf(model.id);
+                    final descriptor = auto
+                        ? null
+                        : _catalog.descriptorOf(model.id);
                     return _ModelTile(
                       key: key,
                       model: model,
@@ -809,22 +855,23 @@ class _ModelPickerDialogState extends State<_ModelPickerDialog> {
                       unavailable: section.unavailable,
                       current: model.id == widget.currentId,
                       highlighted: model.id == _highlightId,
-                      pinned: _pinned.contains(model.id),
+                      pinned: !auto && _pinned.contains(model.id),
                       compact: compact,
-                      runtime: _runtime.modelOf(model.id),
+                      runtime: auto ? null : _runtime.modelOf(model.id),
                       capabilities: descriptor == null
                           ? null
                           : _runtime.capabilitiesOf(descriptor.id),
                       runtimeBusy: _runtimeBusy.contains(model.id),
-                      onLoadRuntime: widget.runtime == null
+                      onLoadRuntime: auto || widget.runtime == null
                           ? null
                           : () => _loadModel(model.id),
-                      onUnloadRuntime: widget.runtime == null
+                      onUnloadRuntime: auto || widget.runtime == null
                           ? null
                           : () => _unloadModel(model.id),
-                      onTogglePin: widget.onTogglePin == null
+                      onTogglePin: auto || widget.onTogglePin == null
                           ? null
                           : () => _togglePin(model.id),
+                      copyable: !auto,
                       onSelect: widget.managePins
                           ? () => _togglePin(model.id)
                           : () => Navigator.pop(context, model),
@@ -1283,6 +1330,7 @@ class _ModelTile extends StatefulWidget {
     required this.onUnloadRuntime,
     required this.onTogglePin,
     required this.onSelect,
+    this.copyable = true,
     super.key,
   });
 
@@ -1308,6 +1356,9 @@ class _ModelTile extends StatefulWidget {
   /// Null — кнопки закрепления нет (диалог настроек).
   final VoidCallback? onTogglePin;
   final VoidCallback onSelect;
+
+  /// Копировать id можно не у всех строк: у «Auto» это не модель провайдера.
+  final bool copyable;
 
   @override
   State<_ModelTile> createState() => _ModelTileState();
@@ -1402,7 +1453,8 @@ class _ModelTileState extends State<_ModelTile> {
       TargetPlatform.fuchsia => false,
       _ => true,
     };
-    final showCopy = !isDesktop || _hovered || _copyFocused;
+    final showCopy =
+        widget.copyable && (!isDesktop || _hovered || _copyFocused);
     return MouseRegion(
       onEnter: _onHoverEnter,
       onExit: _onHoverExit,
@@ -1454,16 +1506,19 @@ class _ModelTileState extends State<_ModelTile> {
                           // Кнопка копирования занимает место и без наведения:
                           // держим её после галочки, чтобы не было пустоты
                           // между названием и отметкой выбранной модели.
-                          const SizedBox(width: AppSpacing.xs),
-                          AnimatedOpacity(
-                            duration: AppDurations.fast,
-                            opacity: showCopy ? 1 : 0,
-                            child: IgnorePointer(
-                              ignoring: !showCopy,
-                              // ignore: avoid-returning-widgets, кнопка зависит от строки и не переиспользуется
-                              child: _copyIdButton(context),
+                          // У «Auto» id не копируется: это не модель провайдера.
+                          if (widget.copyable) ...[
+                            const SizedBox(width: AppSpacing.xs),
+                            AnimatedOpacity(
+                              duration: AppDurations.fast,
+                              opacity: showCopy ? 1 : 0,
+                              child: IgnorePointer(
+                                ignoring: !showCopy,
+                                // ignore: avoid-returning-widgets, кнопка зависит от строки и не переиспользуется
+                                child: _copyIdButton(context),
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: AppSpacing.xs),

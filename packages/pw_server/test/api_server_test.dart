@@ -25,6 +25,7 @@ import 'package:pw_agent/agent/api/undo_api.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';

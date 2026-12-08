@@ -16,6 +16,7 @@ import 'package:pw_agent/agent/exec/command_executor.dart';
 import 'package:pw_agent/agent/interaction/edit_file_changes_request.dart';
 import 'package:pw_agent/agent/interaction/interaction_broker.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_agent/agent/loop/auto_model.dart';
 import 'package:pw_agent/agent/loop/chat_title.dart';
 import 'package:pw_agent/agent/loop/prompt_queue.dart';
 import 'package:pw_agent/agent/loop/step_cap.dart';
@@ -239,6 +240,19 @@ class ChatSession {
 
   /// Модель, на которую ход переключился из-за fallback. Сбрасывается на новом ходе.
   String? _modelOverride;
+
+  /// Модель, выбранная автоматически на текущий ход.
+  ///
+  /// Хранится до конца хода: если пересчитывать сложность на каждом шаге, то
+  /// после длинного ответа или инструментов модель могла бы смениться посреди
+  /// задачи, обнулив кэш префикса и поведение. Сбрасывается на новом ходе.
+  String? _autoModelId;
+
+  /// Автоматический выбор уже проверялся в этом ходе.
+  ///
+  /// Нужен, чтобы выключенная или неполная настройка не читалась и не писала
+  /// предупреждение на каждом шаге. Сбрасывается вместе с [_autoModelId].
+  bool _autoModelResolved = false;
 
   /// Модели, для которых в этом ходе провайдер уже вернул точный usage.
   ///

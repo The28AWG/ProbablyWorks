@@ -50,10 +50,34 @@ extension _ChatSessionContext on ChatSession {
     if (snapshot.needsTrust) {
       _emit(AgentTrustNeeded(chatId, snapshot.workspace));
     }
+    // История нужна до выбора модели: автоматика оценивает по ней сложность
+    // задачи, а вложения последнего сообщения входят в ту же оценку.
+    final state = await _hub.state.current(chat);
+    final messages = await _messages();
+    final defaultModel = await _hub.settings.read(
+      SettingsRepository.keyDefaultModel,
+    );
+    // Лимит проверяем до Auto-решения, сжатия и подключения MCP: они тоже
+    // тратят токены, а превышение должно остановить ход, а не оплатить ещё
+    // один служебный запрос.
+    var daily = await _hub.settings.readDailyUsage(chatId);
+    final budget = await _hub.settings.readDailyBudget(chatId);
+    if (budget != null && daily.costUsd >= budget) {
+      throw LlmFailure(
+        'daily spending limit reached: '
+        '\$${daily.costUsd.toStringAsFixed(4)} of '
+        '\$${budget.toStringAsFixed(2)} today',
+      );
+    }
+    final ownModel =
+        chat.model?.isNotEmpty == true && !isAutoModelId(chat.model)
+        ? chat.model
+        : null;
     final model =
         _modelOverride ??
-        chat.model ??
-        await _hub.settings.read(SettingsRepository.keyDefaultModel);
+        ownModel ??
+        await _autoModel(chat, messages, defaultModel) ??
+        defaultModel;
     if (model == null || model.isEmpty) {
       throw const LlmFailure('model is not selected');
     }
@@ -68,24 +92,11 @@ extension _ChatSessionContext on ChatSession {
       preference: reasoningPreference,
     );
 
-    final state = await _hub.state.current(chat);
-    final messages = await _messages();
     final projectMemory = project == null
         ? null
         : await _hub.projectStore.memory(project.id);
     final hostStub = await _loadHostStub(host, runtime);
     final notes = _backgroundNotes();
-    // Лимит проверяем до сжатия и до подключения MCP: оно тоже тратит токены,
-    // а превышение должно остановить ход, а не оплатить ещё одну сводку.
-    var daily = await _hub.settings.readDailyUsage(chatId);
-    final budget = await _hub.settings.readDailyBudget(chatId);
-    if (budget != null && daily.costUsd >= budget) {
-      throw LlmFailure(
-        'daily spending limit reached: '
-        '\$${daily.costUsd.toStringAsFixed(4)} of '
-        '\$${budget.toStringAsFixed(2)} today',
-      );
-    }
     // MCP и плагины подключаются до сборки: их схемы инструментов входят в
     // запрос, а значит и в оценку бюджета. Иначе сжатие срабатывало бы позже
     // фактического заполнения окна. Подготовка идемпотентна, поэтому в пределах
@@ -235,6 +246,120 @@ extension _ChatSessionContext on ChatSession {
           _hub.models.state.saved[model] != null,
     );
     return resolved ?? fallback;
+  }
+
+  /// Модель для текущего хода, выбранная по сложности задачи.
+  ///
+  /// Автоматика включается, только когда в чате явно выбрана «Auto».
+  ///
+  /// Пустая модель чата означает обычную модель по умолчанию, а не автоматику:
+  /// иначе включение настройки незаметно меняло бы поведение старых чатов.
+  /// Явный выбор пользователя и fallback проверяются вызывающей стороной
+  /// раньше и сюда не доходят. Один и тот же выбор действует весь ход, чтобы
+  /// модель не менялась посреди задачи. Модели, не принимающие вложения
+  /// текущего запроса, не выбираются: иначе ход упал бы на проверке файлов.
+  ///
+  /// Возвращает null, если автоматический выбор выключен или настроен не
+  /// полностью. Тогда работает прежняя цепочка: модель чата, затем модель по
+  /// умолчанию.
+  Future<String?> _autoModel(
+    Chat chat,
+    List<ChatMessage> messages,
+    String? defaultModel,
+  ) async {
+    if (!isAutoModelId(chat.model)) {
+      // Явно выбрана обычная модель или модель по умолчанию: автоматика молчит.
+      _autoModelId = null;
+      _autoModelResolved = false;
+      return null;
+    }
+    if (_autoModelResolved) return _autoModelId;
+    final prompt = _lastUserPrompt(messages);
+    final assessment = assessTaskComplexity(
+      prompt: prompt.text,
+      threshold: await _hub.settings.readAutoModelThreshold(),
+      attachments: prompt.attachments,
+      mentions: prompt.mentions,
+      historyMessages: messages.length,
+      compacted: chat.compactionSummary != null,
+    );
+    final selection = await resolveAutoModel(
+      readSetting: _hub.settings.read,
+      catalog: _hub.models.state,
+      defaultModel: defaultModel,
+      assessment: assessment,
+      prompt: prompt.text,
+      attachments: prompt.attachments,
+      mentions: prompt.mentions,
+      historyMessages: messages.length,
+      compacted: chat.compactionSummary != null,
+      requiredMimeTypes: _inlineMimeTypes(),
+      decide: _decideModel,
+      log: _log,
+    );
+    _autoModelResolved = true;
+    if (selection == null) return null;
+    _autoModelId = selection.model;
+    _log.info(
+      'auto model: ${selection.model} '
+      '(${selection.strong ? 'strong' : 'cheap'}, '
+      'score ${assessment.score}/${assessment.threshold}: '
+      '${assessment.explanation})',
+    );
+    return _autoModelId;
+  }
+
+  /// Запрос к decide-модели с таймаутом и учётом расхода.
+  ///
+  /// Таймаут обязателен: маршрутизация не должна задерживать первый токен.
+  /// Ошибки и отсутствие Decisions API пробрасываются как null/исключение;
+  /// [resolveAutoModel] в этом случае оставляет детерминированное решение.
+  Future<LlmDecision?> _decideModel(LlmDecisionRequest request) async {
+    final Object llm = _hub.llm;
+    if (llm is! LlmDecisionProvider || !llm.supportsDecisions(request.model)) {
+      return null;
+    }
+    final decision = await llm
+        .decide(request)
+        .timeout(const Duration(seconds: 3));
+    final usage = decision.usage;
+    if (usage != null) {
+      await _recordUtilityUsage(
+        request.model,
+        usage,
+        costUsd: decision.costUsd,
+      );
+    }
+    return decision;
+  }
+
+  /// Типы вложений текущего запроса.
+  ///
+  /// Берутся из [_inlineFiles]: вложения других сообщений уже могли быть
+  /// удалены после шага, а их совместимость с моделью больше не влияет на ход.
+  List<String> _inlineMimeTypes() => [
+    for (final files in _inlineFiles.values)
+      for (final file in files) file.mimeType,
+  ];
+
+  /// Последнее сообщение пользователя и его вложения.
+  ///
+  /// В очереди за ход может быть несколько сообщений; сложность определяет
+  /// именно задача, с которой начался ход. Если пользовательских сообщений
+  /// ещё нет, оценка остаётся пустой и выбирается дешёвая модель.
+  static ({String text, int attachments, int mentions}) _lastUserPrompt(
+    List<ChatMessage> messages,
+  ) {
+    for (var index = messages.length - 1; index >= 0; index--) {
+      final message = messages[index];
+      if (message.role != MessageRole.user) continue;
+      return (
+        text: message.text,
+        attachments: message.attachments.length,
+        mentions: message.mentions.length,
+      );
+    }
+    return (text: '', attachments: 0, mentions: 0);
   }
 
   /// Размер собранного запроса по частям. Пишется на уровне fine: это опора для

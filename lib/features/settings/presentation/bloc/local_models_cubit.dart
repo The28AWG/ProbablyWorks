@@ -75,12 +75,17 @@ class LocalModelsCubit extends Cubit<LocalModelsViewState> {
 
   /// Перечитывает файлы с диска. Ошибка попадает в состояние.
   Future<void> load() async {
+    if (isClosed) return;
     emit(state.copyWith(loading: true, clearError: true));
     try {
       await _source.refresh();
+      // Обход папки моделей асинхронный: раздел могли закрыть, не дождавшись.
+      if (isClosed) return;
       emit(state.copyWith(loading: false));
     } on Object catch (error) {
-      emit(state.copyWith(loading: false, error: _messageOf(error)));
+      if (!isClosed) {
+        emit(state.copyWith(loading: false, error: _messageOf(error)));
+      }
     }
   }
 
@@ -113,14 +118,15 @@ class LocalModelsCubit extends Cubit<LocalModelsViewState> {
 
   /// Общий путь действия: один флаг занятости и одна ошибка на раздел.
   Future<void> _run(Future<void> Function() action) async {
-    if (state.busy) return;
+    if (isClosed || state.busy) return;
     emit(state.copyWith(busy: true, clearError: true));
     try {
       await action();
+      if (isClosed) return;
     } on Object catch (error) {
-      emit(state.copyWith(error: _messageOf(error)));
+      if (!isClosed) emit(state.copyWith(error: _messageOf(error)));
     } finally {
-      emit(state.copyWith(busy: false));
+      if (!isClosed) emit(state.copyWith(busy: false));
     }
   }
 

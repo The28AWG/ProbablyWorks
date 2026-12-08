@@ -61,6 +61,22 @@ class _FakeProvider extends LlmProviderBase {
   }
 }
 
+/// Провайдер с поддержкой Decisions API.
+class _DecisionProvider extends _FakeProvider implements LlmDecisionProvider {
+  _DecisionProvider(super.descriptor);
+
+  LlmDecisionRequest? lastDecision;
+
+  @override
+  bool supportsDecisions(String modelId) => true;
+
+  @override
+  Future<LlmDecision> decide(LlmDecisionRequest request) async {
+    lastDecision = request;
+    return const LlmDecision(value: true);
+  }
+}
+
 void main() {
   test('aggregates models with provider prefixes', () async {
     final openRouter = _FakeProvider(
@@ -97,6 +113,28 @@ void main() {
         .stream(const LlmRequest(model: 'openai/gpt-4o', messages: []))
         .drain<void>();
     expect(openRouter.lastRequest?.model, 'openai/gpt-4o');
+  });
+
+  test('routes decisions to the provider that owns the model', () async {
+    final openRouter = _DecisionProvider(_openRouter);
+    final llama = _FakeProvider(_llamaCpp);
+    final registry = LlmProviderRegistry([openRouter, llama]);
+
+    expect(registry.supportsDecisions('openai/gpt-4o'), isTrue);
+    expect(registry.supportsDecisions('llamacpp:qwen3'), isFalse);
+
+    final decision = await registry.decide(
+      const LlmDecisionRequest(
+        model: 'openai/gpt-4o',
+        state: 'task',
+        question: 'complex?',
+        yesCriteria: 'complex',
+        noCriteria: 'routine',
+      ),
+    );
+
+    expect(decision.value, isTrue);
+    expect(openRouter.lastDecision?.model, 'openai/gpt-4o');
   });
 
   test('an error of one provider does not hide another', () async {

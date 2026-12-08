@@ -437,6 +437,8 @@ extension _ChatSessionTurn on ChatSession {
 
   Future<TurnEnd> _loop(CancelToken turn) async {
     _modelOverride = null;
+    _autoModelId = null;
+    _autoModelResolved = false;
     // Новый ход — новые запросы: первый из них снова покажет оценку, пока
     // провайдер не пришлёт точный usage.
     _exactUsageModels.clear();

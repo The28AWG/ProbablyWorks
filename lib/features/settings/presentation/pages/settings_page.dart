@@ -50,10 +50,12 @@ import 'package:pw_agent/agent/api/plugin_api.dart';
 import 'package:pw_agent/agent/api/push_api.dart';
 import 'package:pw_agent/agent/api/security_audit_api.dart';
 import 'package:pw_agent/agent/api/undo_api.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/steps_display.dart';
 import 'package:pw_agent/agent/policy/security_profile.dart';
 import 'package:pw_agent/core/config/app_limits.dart';
+import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/model_catalog.dart';
 
@@ -604,6 +606,143 @@ class _SettingsViewState extends State<_SettingsView> {
           ),
         ],
       ),
+      AppSection(
+        title: l10n.settingsAutoModel,
+        description: l10n.settingsAutoModelHint,
+        children: [
+          AppChoiceGroup<bool>(
+            options: [
+              AppChoiceOption(
+                value: true,
+                title: l10n.settingsAutoModelOn,
+                subtitle: l10n.settingsAutoModelOnHint,
+              ),
+              AppChoiceOption(
+                value: false,
+                title: l10n.settingsAutoModelOff,
+                subtitle: l10n.settingsAutoModelOffHint,
+              ),
+            ],
+            selected: state.autoModelSelection,
+            onChanged: cubit.saveAutoModelSelection,
+          ),
+        ],
+      ),
+      if (state.autoModelSelection) ...[
+        AppSection(
+          title: l10n.settingsAutoModelCheap,
+          description: l10n.settingsAutoModelCheapHint,
+          children: [
+            ModelSettingField(
+              modelId: state.autoModelCheap,
+              reasoning: ReasoningPreference.auto,
+              catalog: catalog,
+              source: source,
+              runtime: cubit.modelRuntime,
+              pinned: state.pinnedModels,
+              showReasoning: false,
+              onSelected: (selection) =>
+                  cubit.saveAutoModelCheap(selection.model.id),
+            ),
+          ],
+        ),
+        AppSection(
+          title: l10n.settingsAutoModelStrong,
+          description: l10n.settingsAutoModelStrongHint,
+          children: [
+            ModelSettingField(
+              modelId: state.autoModelStrong,
+              reasoning: ReasoningPreference.auto,
+              catalog: catalog,
+              source: source,
+              runtime: cubit.modelRuntime,
+              pinned: state.pinnedModels,
+              showReasoning: false,
+              onSelected: (selection) =>
+                  cubit.saveAutoModelStrong(selection.model.id),
+            ),
+          ],
+        ),
+        AppSection(
+          title: l10n.settingsAutoModelThreshold,
+          description: l10n.settingsAutoModelThresholdHint,
+          children: [
+            AppChoiceGroup<int>(
+              options: [
+                AppChoiceOption(
+                  value: SettingsRepository.autoModelMinThreshold,
+                  title: l10n.settingsAutoModelThresholdStrong,
+                  subtitle: l10n.settingsAutoModelThresholdStrongHint,
+                ),
+                AppChoiceOption(
+                  value: SettingsRepository.autoModelDefaultThreshold,
+                  title: l10n.settingsAutoModelThresholdBalanced,
+                  subtitle: l10n.settingsAutoModelThresholdBalancedHint,
+                ),
+                AppChoiceOption(
+                  value: SettingsRepository.autoModelMaxThreshold,
+                  title: l10n.settingsAutoModelThresholdCheap,
+                  subtitle: l10n.settingsAutoModelThresholdCheapHint,
+                ),
+              ],
+              selected: state.autoModelThreshold
+                  .clamp(
+                    SettingsRepository.autoModelMinThreshold,
+                    SettingsRepository.autoModelMaxThreshold,
+                  )
+                  .toInt(),
+              onChanged: cubit.saveAutoModelThreshold,
+            ),
+          ],
+        ),
+        AppSection(
+          title: l10n.settingsAutoModelDecideMode,
+          description: l10n.settingsAutoModelDecideModeHint,
+          children: [
+            AppChoiceGroup<AutoModelDecideMode>(
+              options: [
+                AppChoiceOption(
+                  value: AutoModelDecideMode.off,
+                  title: l10n.settingsAutoModelDecideOff,
+                  subtitle: l10n.settingsAutoModelDecideOffHint,
+                ),
+                AppChoiceOption(
+                  value: AutoModelDecideMode.balanced,
+                  title: l10n.settingsAutoModelDecideBalanced,
+                  subtitle: l10n.settingsAutoModelDecideBalancedHint,
+                ),
+                AppChoiceOption(
+                  value: AutoModelDecideMode.generous,
+                  title: l10n.settingsAutoModelDecideGenerous,
+                  subtitle: l10n.settingsAutoModelDecideGenerousHint,
+                ),
+              ],
+              selected: state.autoModelDecideMode,
+              onChanged: cubit.saveAutoModelDecideMode,
+            ),
+          ],
+        ),
+        if (state.autoModelDecideMode != AutoModelDecideMode.off)
+          AppSection(
+            title: l10n.settingsAutoModelDecide,
+            description: l10n.settingsAutoModelDecideHint,
+            children: [
+              ModelSettingField(
+                modelId: state.autoModelDecide,
+                reasoning: ReasoningPreference.auto,
+                catalog: catalog,
+                source: source,
+                runtime: cubit.modelRuntime,
+                pinned: state.pinnedModels,
+                requireTools: false,
+                requireDecisions: true,
+                showReasoning: false,
+                onSelected: (selection) =>
+                    cubit.saveAutoModelDecide(selection.model.id),
+              ),
+            ],
+          ),
+      ],
       AppSection(
         title: l10n.settingsFallbackModel,
         description: l10n.settingsFallbackModelHint,

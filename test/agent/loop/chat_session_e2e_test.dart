@@ -18,6 +18,7 @@ import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/devices/device_request_service.dart';
 import 'package:pw_agent/agent/domain/action_origin.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/project.dart';
@@ -81,7 +82,7 @@ import '../../test_support/fake_appearance.dart';
 import '../../test_support/fake_url_opener.dart';
 
 /// Скриптованный LLM: каждый вызов stream() отдаёт очередной сценарий ответа.
-class _FakeLlm implements LlmProvider {
+class _FakeLlm implements LlmProvider, LlmDecisionProvider {
   ProviderStepPolicy stepPolicy = ProviderStepPolicy.standard;
 
   final List<List<LlmEvent>> script = [];
@@ -110,6 +111,21 @@ class _FakeLlm implements LlmProvider {
 
   /// Если задано — следующий ход завершится этой ошибкой вместо ответа.
   LlmFailure? nextFailure;
+
+  /// Запросы к decide-модели и необязательный заданный ответ.
+  final List<LlmDecisionRequest> decisions = [];
+  Future<LlmDecision> Function(LlmDecisionRequest request)? onDecide;
+
+  @override
+  bool supportsDecisions(String modelId) => true;
+
+  @override
+  Future<LlmDecision> decide(LlmDecisionRequest request) async {
+    decisions.add(request);
+    final handler = onDecide;
+    if (handler != null) return handler(request);
+    return const LlmDecision(value: true);
+  }
 
   @override
   Stream<LlmEvent> stream(LlmRequest request) {
@@ -180,6 +196,9 @@ class _RecordingNotifier implements AppNotifier {
 
 LlmToolCall _call(String id, String name, String args) =>
     LlmToolCall(id: id, name: name, arguments: args);
+
+/// Длинный код для проверки автоматического выбора модели.
+final _longCode = List.filled(100, 'final x = 1;\n').join();
 
 /// Один шаг модели: вызов команды на локальном хосте.
 List<LlmEvent> _toolStep(String id, String command) => [
@@ -820,6 +839,313 @@ void main() {
       isTrue,
     );
     expect(llm.requests.last.model, 'fallback/model');
+  });
+
+  test('auto model picks cheap or strong by task complexity', () async {
+    llm.models = const [
+      LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+      LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+      LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    await hub.settings.write(SettingsRepository.keyAutoModelThreshold, '2');
+    final chatId = await createChatWithId('auto-chat');
+    final chat = (await hub.chats.chat(chatId))!;
+    await hub.chats.saveChat(chat.copyWith(model: autoModelId));
+    final session = hub.session(chatId);
+
+    llm.script.add([const LlmTextDelta('short'), const LlmCompleted()]);
+    await runTurn(session, 'переименуй переменную');
+    expect(llm.requests.last.model, 'cheap/model');
+
+    llm.script.add([const LlmTextDelta('long'), const LlmCompleted()]);
+    await runTurn(session, 'разберись с архитектурой\n```dart\n$_longCode```');
+    expect(llm.requests.last.model, 'strong/model');
+  });
+
+  test('a chat without its own model keeps the default', () async {
+    llm.models = const [
+      LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+      LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+      LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    final chatId = await createChatWithId('default-chat');
+    final session = hub.session(chatId);
+
+    llm.script.add([const LlmTextDelta('default'), const LlmCompleted()]);
+    await runTurn(session, 'разберись с архитектурой\n```dart\n$_longCode```');
+
+    expect(llm.requests.last.model, 'fake/model');
+  });
+
+  test(
+    'an explicit chat model is never replaced by automatic selection',
+    () async {
+      llm.models = const [
+        LlmModelInfo(id: 'fake/model', name: 'Explicit', supportsTools: true),
+        LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+        LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+      ];
+      await hub.models.refresh();
+      await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+      await hub.settings.write(
+        SettingsRepository.keyAutoModelCheap,
+        'cheap/model',
+      );
+      await hub.settings.write(
+        SettingsRepository.keyAutoModelStrong,
+        'strong/model',
+      );
+      final chatId = await createChat();
+      final session = hub.session(chatId);
+
+      llm.script.add([const LlmTextDelta('explicit'), const LlmCompleted()]);
+      await runTurn(
+        session,
+        'разберись с архитектурой\n```dart\n$_longCode```',
+      );
+
+      expect(llm.requests.last.model, 'fake/model');
+    },
+  );
+
+  test('fallback model wins over automatic selection', () async {
+    llm.models = const [
+      LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+      LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+      LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+      LlmModelInfo(id: 'fallback/model', name: 'Fallback', supportsTools: true),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyFallbackModel,
+      'fallback/model',
+    );
+    final chatId = await createChatWithId('auto-fallback-chat');
+    final chat = (await hub.chats.chat(chatId))!.copyWith(model: autoModelId);
+    await hub.chats.saveChat(chat);
+    final session = hub.session(chatId);
+    llm.nextFailure = const LlmFailure(
+      'model not found',
+      statusCode: 404,
+      modelNotFound: true,
+    );
+    llm.script.add([const LlmTextDelta('fallback'), const LlmCompleted()]);
+
+    await runTurn(session, 'разберись с архитектурой\n```dart\n$_longCode```');
+
+    expect(llm.requests.last.model, 'fallback/model');
+  });
+
+  test('subagent uses automatic selection when the parent is Auto', () async {
+    final parentId = await createChatWithId('auto-parent');
+    llm.models = const [
+      LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+      LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+      LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    final parent = (await hub.chats.chat(parentId))!
+        .copyWith(model: autoModelId);
+
+    Future<String> runModel(String task) async {
+      llm.script.add([const LlmTextDelta('ok'), const LlmCompleted()]);
+      final run = await hub.subagents.start(
+        parent: parent,
+        title: 'Task',
+        task: task,
+      );
+      await hub.subagents.wait(run.id, chatId: parentId);
+      return (await hub.chats.chat(run.id))!.model!;
+    }
+
+    expect(await runModel('переименуй переменную'), 'cheap/model');
+    expect(
+      await runModel('разберись с архитектурой\n```dart\n$_longCode```'),
+      'strong/model',
+    );
+  });
+
+  test('auto model picks a model that accepts the attachment', () async {
+    llm.models = const [
+      LlmModelInfo(
+        id: 'fake/model',
+        name: 'Default',
+        supportsTools: true,
+        inputModalities: ['text', 'file'],
+      ),
+      LlmModelInfo(
+        id: 'cheap/model',
+        name: 'Cheap',
+        supportsTools: true,
+        inputModalities: ['text'],
+      ),
+      LlmModelInfo(
+        id: 'strong/model',
+        name: 'Strong',
+        supportsTools: true,
+        inputModalities: ['text', 'file'],
+      ),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    final chatId = await createChat();
+    final chat = (await hub.chats.chat(chatId))!.copyWith(model: autoModelId);
+    await hub.chats.saveChat(chat);
+    final session = hub.session(chatId);
+    final pdf = AttachmentRef(
+      name: 'scan.pdf',
+      mode: AttachmentMode.file,
+      mimeType: 'application/pdf',
+      sizeBytes: 8,
+      bytes: Uint8List.fromList(utf8.encode('%PDF-1.4')),
+    );
+    llm.script.add([const LlmTextDelta('вижу PDF'), const LlmCompleted()]);
+
+    final finished = session.events.firstWhere((e) => e is AgentTurnFinished);
+    await session.submit('что в файле?', attachments: [pdf]);
+    await finished;
+
+    // Рутина выбрала бы дешёвую модель, но PDF она не принимает.
+    expect(llm.requests.single.model, 'strong/model');
+  });
+
+  test('a generous decide model overrides the heuristic route', () async {
+    llm
+      ..models = const [
+        LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+        LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+        LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+        LlmModelInfo(
+          id: 'decide/model',
+          name: 'Decide',
+          supportsDecisions: true,
+        ),
+      ]
+      ..onDecide = (request) async => const LlmDecision(value: true);
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelDecide,
+      'decide/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelDecideMode,
+      AutoModelDecideMode.generous.settingValue,
+    );
+    final chatId = await createChat();
+    final chat = (await hub.chats.chat(chatId))!.copyWith(model: autoModelId);
+    await hub.chats.saveChat(chat);
+    final session = hub.session(chatId);
+    llm.script.add([const LlmTextDelta('ok'), const LlmCompleted()]);
+
+    await runTurn(session, 'переименуй переменную');
+
+    expect(llm.decisions.single.model, 'decide/model');
+    expect(llm.requests.single.model, 'strong/model');
+  });
+
+  test('an exhausted daily budget does not ask the decide model', () async {
+    llm.models = const [
+      LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+      LlmModelInfo(id: 'cheap/model', name: 'Cheap', supportsTools: true),
+      LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+      LlmModelInfo(id: 'decide/model', name: 'Decide', supportsDecisions: true),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelCheap,
+      'cheap/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelDecide,
+      'decide/model',
+    );
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelDecideMode,
+      AutoModelDecideMode.generous.settingValue,
+    );
+    final chatId = await createChatWithId('auto-budget-chat');
+    final chat = (await hub.chats.chat(chatId))!.copyWith(model: autoModelId);
+    await hub.chats.saveChat(chat);
+    await hub.settings.saveDailyBudget(chatId, 0.5);
+    await hub.settings.addDailyUsage(
+      chatId,
+      promptTokens: 1,
+      completionTokens: 1,
+      costUsd: 1,
+    );
+    final session = hub.session(chatId);
+    final failures = <AppFailure>[];
+    final sub = session.events.listen((event) {
+      if (event is AgentFailureRaised) failures.add(event.failure);
+    });
+    addTearDown(sub.cancel);
+
+    await runTurn(session, 'переименуй переменную');
+
+    expect(failures.single.message, contains('daily spending limit'));
+    // Auto-решение платное: при исчерпанном бюджете оно не должно уходить
+    // провайдеру до проверки лимита.
+    expect(llm.decisions, isEmpty);
   });
 
   test('model without tools is rejected before the request', () async {
@@ -2458,6 +2784,85 @@ void main() {
     // Ни одного состояния с загрузкой: композер и шапка сразу готовы, без спиннера и скелета.
     expect(states.any((s) => s.loading), isFalse);
   });
+
+  test(
+    'a new chat opens in Auto when automatic selection is configured',
+    () async {
+      llm.models = const [
+        LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+        LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+      ];
+      await hub.models.refresh();
+      await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+      await hub.settings.write(
+        SettingsRepository.keyAutoModelStrong,
+        'strong/model',
+      );
+      final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);
+      addTearDown(bloc.close);
+
+      bloc.add(const ChatDraftOpened());
+      await bloc.stream.firstWhere((s) => s.unsaved);
+
+      expect(bloc.state.isAutoModel, isTrue);
+      expect(bloc.state.effectiveModelId, 'fake/model');
+      expect(bloc.autoModelAvailable, isTrue);
+    },
+  );
+
+  test('disabling Auto returns an auto chat to the default model', () async {
+    llm.models = const [
+      LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+      LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: true),
+    ];
+    await hub.models.refresh();
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+    await hub.settings.write(
+      SettingsRepository.keyAutoModelStrong,
+      'strong/model',
+    );
+    final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);
+    addTearDown(bloc.close);
+
+    bloc.add(const ChatDraftOpened());
+    await bloc.stream.firstWhere((s) => s.unsaved);
+    expect(bloc.state.isAutoModel, isTrue);
+
+    final changed = bloc.stream.firstWhere((s) => !s.isAutoModel);
+    await hub.settings.write(SettingsRepository.keyAutoModelSelection, null);
+    await changed;
+
+    // Сохранённый выбор не стирается: при включении режима чат снова станет
+    // Auto, но пока настройка выключена, он ведёт себя как обычный.
+    expect(bloc.state.chat?.model, autoModelId);
+    expect(bloc.state.isAutoModel, isFalse);
+    expect(bloc.state.effectiveModelId, 'fake/model');
+    expect(bloc.autoModelAvailable, isFalse);
+  });
+
+  test(
+    'a new chat stays on the default when the strong model has no tools',
+    () async {
+      llm.models = const [
+        LlmModelInfo(id: 'fake/model', name: 'Default', supportsTools: true),
+        LlmModelInfo(id: 'strong/model', name: 'Strong', supportsTools: false),
+      ];
+      await hub.models.refresh();
+      await hub.settings.write(SettingsRepository.keyAutoModelSelection, 'yes');
+      await hub.settings.write(
+        SettingsRepository.keyAutoModelStrong,
+        'strong/model',
+      );
+      final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);
+      addTearDown(bloc.close);
+
+      bloc.add(const ChatDraftOpened());
+      await bloc.stream.firstWhere((s) => s.unsaved);
+
+      expect(bloc.state.isAutoModel, isFalse);
+      expect(bloc.autoModelAvailable, isFalse);
+    },
+  );
 
   test('a new chat is ready in the very first state: no read is awaited before the body appears', () {
     final bloc = ChatBloc(LocalChatApi(hub), LiveOutputBus(), drafts);

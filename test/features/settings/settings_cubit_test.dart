@@ -5,6 +5,7 @@ import 'package:probably_works/app/theme/theme_controller.dart';
 import 'package:probably_works/core/settings/client_settings.dart';
 import 'package:probably_works/features/settings/presentation/bloc/settings_cubit.dart';
 import 'package:pw_agent/agent/api/local_agent_settings_api.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/core/data/saved_model_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/db/app_database.dart';
@@ -252,6 +253,39 @@ void main() {
     await settings.write(SettingsRepository.keyDefaultModel, 'openai/gpt-4o');
 
     expect(await updated, 'openai/gpt-4o');
+  });
+
+  test('automatic model selection is saved and loaded back', () async {
+    await cubit.load();
+
+    await cubit.saveAutoModelSelection(true);
+    await cubit.saveAutoModelCheap('openai/gpt-4o');
+    await cubit.saveAutoModelStrong('openai/gpt-4o');
+    await cubit.saveAutoModelThreshold(3);
+    await cubit.saveAutoModelDecide('typesafe/jev-1.13');
+    await cubit.saveAutoModelDecideMode(AutoModelDecideMode.generous);
+
+    expect(cubit.state.autoModelSelection, isTrue);
+    expect(cubit.state.autoModelCheap, 'openai/gpt-4o');
+    expect(cubit.state.autoModelStrong, 'openai/gpt-4o');
+    expect(cubit.state.autoModelThreshold, 3);
+    expect(cubit.state.autoModelDecide, 'typesafe/jev-1.13');
+    expect(cubit.state.autoModelDecideMode, AutoModelDecideMode.generous);
+
+    final reopened = SettingsCubit(
+      clientSettings,
+      settingsApi,
+      LocaleController(),
+      ThemeController(),
+    );
+    addTearDown(reopened.close);
+    await reopened.load();
+    expect(reopened.state.autoModelSelection, isTrue);
+    expect(reopened.state.autoModelCheap, 'openai/gpt-4o');
+    expect(reopened.state.autoModelStrong, 'openai/gpt-4o');
+    expect(reopened.state.autoModelThreshold, 3);
+    expect(reopened.state.autoModelDecide, 'typesafe/jev-1.13');
+    expect(reopened.state.autoModelDecideMode, AutoModelDecideMode.generous);
   });
 
   test('theme mode is saved, applied and loaded back', () async {

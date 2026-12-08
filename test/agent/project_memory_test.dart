@@ -235,6 +235,47 @@ void main() {
     expect((await projects.memory(project.id))?.summary, contains('pnpm'));
   });
 
+  test('automatic update in an Auto chat uses the default model', () async {
+    await chats.saveChat(
+      Chat(
+        id: 'c1',
+        hostId: HostRepository.localHostId,
+        title: 'chat',
+        projectId: project.id,
+        model: autoModelId,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    );
+    await chats.insertMessage(
+      ChatMessage(
+        id: 'm1',
+        chatId: 'c1',
+        seq: 1,
+        role: MessageRole.user,
+        text: 'We always use pnpm in this repo.',
+        createdAt: now,
+      ),
+    );
+    await chats.insertMessage(
+      ChatMessage(
+        id: 'm2',
+        chatId: 'c1',
+        seq: 2,
+        role: MessageRole.assistant,
+        text: 'Got it.',
+        createdAt: now,
+      ),
+    );
+    llm.script.add([const LlmCompleted()]);
+
+    await memory.updateAfterTurn('c1');
+
+    // «Auto» не является моделью провайдера: служебный проход берёт модель
+    // по умолчанию, а не литерал auto.
+    expect(llm.requests.single.model, 'fake/model');
+  });
+
   test('automatic update is rate limited per project', () async {
     await chats.saveChat(
       Chat(

@@ -4,6 +4,7 @@ import 'package:characters/characters.dart';
 import 'package:logging/logging.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/loop/agent_event.dart';
+import 'package:pw_agent/agent/loop/auto_model.dart';
 import 'package:pw_agent/agent/loop/chat_session.dart';
 import 'package:pw_agent/core/data/chat_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
@@ -149,7 +150,7 @@ final class SubagentManager {
     if (depth > _maxDepth) {
       throw StateError('subagent depth limit reached');
     }
-    final model = await _resolveModel(parent, modelStrategy);
+    final model = await _resolveModel(parent, modelStrategy, prompt);
     final reasoning = await _reasoningFor(parent, model);
     final id = _uuid.v4();
     final now = DateTime.now();
@@ -233,7 +234,17 @@ final class SubagentManager {
     return parent.reasoning;
   }
 
-  Future<String> _resolveModel(Chat parent, String? strategy) async {
+  /// Модель скрытого чата субагента.
+  ///
+  /// Явная модель субагентов важнее автоматики. Если её нет, а родительский
+  /// чат работает в режиме «Auto», сложность [prompt] решает, брать дешёвую
+  /// или сильную модель. Явно выбранная модель родителя наследуется:
+  /// пользователь уже решил, какой моделью работать с этой задачей.
+  Future<String> _resolveModel(
+    Chat parent,
+    String? strategy,
+    String prompt,
+  ) async {
     if (strategy != null &&
         strategy.isNotEmpty &&
         strategy != 'parent' &&
@@ -242,16 +253,41 @@ final class SubagentManager {
     }
     final defaultModel =
         await _host.settings.read(SettingsRepository.keyDefaultModel) ?? '';
-    final parentModel = parent.model?.isNotEmpty == true
+    final parentModel =
+        parent.model?.isNotEmpty == true && !isAutoModelId(parent.model)
         ? parent.model!
         : defaultModel;
     final configured =
         await _host.settings.read(SettingsRepository.keySubagentModel) ?? '';
-    final chosen = strategy == 'parent'
+    var chosen = strategy == 'parent'
         ? parentModel
         : configured.isNotEmpty
         ? configured
         : parentModel;
+    final parentAuto = isAutoModelId(parent.model);
+    if (strategy != 'parent' && configured.isEmpty && parentAuto) {
+      final assessment = assessTaskComplexity(
+        prompt: prompt,
+        threshold: await _host.settings.readAutoModelThreshold(),
+      );
+      final selection = await resolveAutoModel(
+        readSetting: _host.settings.read,
+        catalog: _host.models.state,
+        defaultModel: defaultModel,
+        assessment: assessment,
+        prompt: prompt,
+        log: _log,
+      );
+      if (selection != null) {
+        chosen = selection.model;
+        _log.info(
+          'subagent auto model: ${selection.model} '
+          '(${selection.strong ? 'strong' : 'cheap'}, '
+          'score ${assessment.score}/${assessment.threshold}: '
+          '${assessment.explanation})',
+        );
+      }
+    }
     if (chosen.isEmpty) throw StateError('subagent model is not set');
     final live = _host.models.state.modelOf(chosen);
     final saved = _host.models.state.saved[chosen];

@@ -51,13 +51,16 @@ class PushNotificationsCubit extends Cubit<PushNotificationsState> {
   StreamSubscription<SharedResource>? _stateSub;
 
   Future<void> load() async {
+    if (isClosed) return;
     try {
       final settings = await _api.pushSettings();
+      // Экран настроек мог закрыться, пока читались настройки профиля.
+      if (isClosed) return;
       emit(
         state.copyWith(settings: settings, loading: false, clearError: true),
       );
     } on Object catch (error) {
-      emit(state.copyWith(loading: false, error: '$error'));
+      if (!isClosed) emit(state.copyWith(loading: false, error: '$error'));
     }
   }
 
@@ -76,9 +79,10 @@ class PushNotificationsCubit extends Cubit<PushNotificationsState> {
         expectedRevision: state.settings.revision,
       );
       final settings = await _api.pushSettings();
+      if (isClosed) return;
       emit(state.copyWith(settings: settings, saving: false, clearError: true));
     } on Object catch (error) {
-      emit(state.copyWith(saving: false, error: '$error'));
+      if (!isClosed) emit(state.copyWith(saving: false, error: '$error'));
       rethrow;
     }
   }

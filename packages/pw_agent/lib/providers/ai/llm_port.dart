@@ -161,6 +161,8 @@ class LlmModelInfo {
     required this.name,
     this.contextLength,
     this.supportsTools = false,
+    this.supportsChat = true,
+    this.supportsDecisions = false,
     this.promptPrice,
     this.completionPrice,
     this.created,
@@ -172,6 +174,12 @@ class LlmModelInfo {
   final String name;
   final int? contextLength;
   final bool supportsTools;
+
+  /// Модель можно использовать как обычную чат-модель (output modality text).
+  final bool supportsChat;
+
+  /// Модель принимает Decisions-запросы (см. [LlmDecisionProvider]).
+  final bool supportsDecisions;
   final String? promptPrice;
   final String? completionPrice;
 
@@ -190,6 +198,8 @@ class LlmModelInfo {
     String? name,
     int? contextLength,
     bool? supportsTools,
+    bool? supportsChat,
+    bool? supportsDecisions,
     String? promptPrice,
     String? completionPrice,
     int? created,
@@ -200,6 +210,8 @@ class LlmModelInfo {
     name: name ?? this.name,
     contextLength: contextLength ?? this.contextLength,
     supportsTools: supportsTools ?? this.supportsTools,
+    supportsChat: supportsChat ?? this.supportsChat,
+    supportsDecisions: supportsDecisions ?? this.supportsDecisions,
     promptPrice: promptPrice ?? this.promptPrice,
     completionPrice: completionPrice ?? this.completionPrice,
     created: created ?? this.created,
@@ -280,6 +292,57 @@ abstract interface class LlmProvider {
   /// [LlmProviderStatus.error], метод не бросает: один недоступный провайдер
   /// не должен ломать статусы остальных.
   Future<List<LlmProviderStatus>> statuses();
+}
+
+/// Вопрос к decide-модели: бинарное решение по тексту [state].
+///
+/// Провайдер сам решает, как передать вопрос: OpenRouter использует
+/// Decisions API с вариантами `yes`/`no`. [question] и критерии должны быть
+/// короткими: это служебный запрос перед основным ходом.
+final class LlmDecisionRequest {
+  const LlmDecisionRequest({
+    required this.model,
+    required this.state,
+    required this.question,
+    required this.yesCriteria,
+    required this.noCriteria,
+  });
+
+  final String model;
+
+  /// Текст, по которому принимается решение. Уже очищен от секретов.
+  final String state;
+  final String question;
+  final String yesCriteria;
+  final String noCriteria;
+}
+
+/// Ответ decide-модели и его расход.
+final class LlmDecision {
+  const LlmDecision({
+    required this.value,
+    this.confidence,
+    this.usage,
+    this.costUsd,
+  });
+
+  /// true — выбран вариант [LlmDecisionRequest.yesCriteria].
+  final bool value;
+  final double? confidence;
+  final LlmUsage? usage;
+
+  /// Точная стоимость запроса, если провайдер её вернул.
+  final double? costUsd;
+}
+
+/// Необязательная возможность провайдера: отдельный Decisions API для
+/// маршрутизации моделей. Провайдеры без неё просто не участвуют в Auto-решении.
+abstract interface class LlmDecisionProvider {
+  /// Может ли [modelId] обслуживать Decisions-запросы.
+  bool supportsDecisions(String modelId);
+
+  /// Задаёт один вопрос decide-модели. Ошибки выбрасываются как [LlmFailure].
+  Future<LlmDecision> decide(LlmDecisionRequest request);
 }
 
 /// Удобная база для провайдеров без собственных настроек и проверки.

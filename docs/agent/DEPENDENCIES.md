@@ -65,6 +65,9 @@ dart run tool/ci/check_dependencies.dart
 
 # Подробный отчёт pub: current / upgradable / resolvable / latest.
 flutter pub outdated
+
+# Контракт OpenRouter: пути и версии chat/decisions в openapi.json.
+dart run tool/ci/check_openrouter_api.dart
 ```
 
 Скрипт помечает версии `[ok]`, если они совпадают с шаблоном, `[new]` — если
@@ -74,6 +77,14 @@ flutter pub outdated
 релизом, а не на каждом коммите: обновления выходят независимо от кода
 проекта. `[new]` не ошибка, но требует полной сборки целевых платформ и записи
 причины в этом документе.
+
+`check_openrouter_api.dart` скачивает `https://openrouter.ai/openapi.json` и
+сверяет используемые маршруты: `/chat/completions` на `/api/v1` и
+`/api/alpha/decisions` на корне хоста. Запускайте его вручную при обновлении
+пакета `openrouter`, перед релизом или при изменении интеграции. В CI и
+`check_local.sh` он не входит: внешний API не должен создавать сетевой долг на
+каждом коммите. Если скрипт нашёл расхождение, обновите провайдер, тест и
+[LLM_PROVIDERS.md](LLM_PROVIDERS.md), затем этот документ.
 
 Версии шаблона Flutter можно посмотреть и напрямую:
 

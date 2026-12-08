@@ -1200,8 +1200,13 @@ class _ChatBodyState extends State<ChatBody> {
   /// Бинарный файл (mime задан) принимает только модель с нужной модальностью; текст принимает любая.
   bool _modelAccepts(ChatBloc bloc, String? mime) {
     if (mime == null) return true;
-    final model = bloc.state.effectiveModelId;
-    return model != null && bloc.state.catalog.acceptsFile(model, mime);
+    final state = bloc.state;
+    // В режиме «Auto» фактическая модель ещё не выбрана: проверяем все
+    // настроенные кандидаты, иначе вложение блокировалось бы по модели
+    // по умолчанию, даже когда автоматика выбрала бы другую.
+    if (state.isAutoModel) return bloc.autoModelAcceptsFile(mime);
+    final model = state.effectiveModelId;
+    return model != null && state.catalog.acceptsFile(model, mime);
   }
 
   /// Перед отправкой: файлы без содержимого (после перезапуска) надо прикрепить заново,
@@ -1455,23 +1460,31 @@ class _ChatBodyState extends State<ChatBody> {
       catalog: bloc.modelCatalog,
       runtime: bloc.modelRuntime,
       pinned: state.pinnedModels,
-      currentId: state.effectiveModelId,
+      currentId: state.isAutoModel ? autoModelId : state.effectiveModelId,
+      allowAuto: state.isAutoModel || bloc.autoModelAvailable,
       onTogglePin: (id) => bloc.add(ChatModelPinToggled(id)),
     );
     if (picked == null || !mounted) return;
-    final capability =
-        picked.reasoning ?? bloc.modelCatalog.state.saved[picked.id]?.reasoning;
+    final auto = isAutoModelId(picked.id);
     ReasoningPreference? reasoning;
-    if (capability?.supported != false) {
-      reasoning = await showReasoningDialog(
-        context,
-        modelName: picked.name,
-        capability: capability,
-        initial: state.chatReasoning,
-        defaultPreference: state.defaultReasoning,
-        allowInherit: true,
-      );
-      if (!mounted) return;
+    // У «Auto» нет одной модели и одного набора уровней: спрашивать уровень
+    // при переключении бессмысленно. Он остаётся прежним, а агент подбирает
+    // допустимый уровень под фактически выбранную модель.
+    if (!auto) {
+      final capability =
+          picked.reasoning ??
+          bloc.modelCatalog.state.saved[picked.id]?.reasoning;
+      if (capability?.supported != false) {
+        reasoning = await showReasoningDialog(
+          context,
+          modelName: picked.name,
+          capability: capability,
+          initial: state.chatReasoning,
+          defaultPreference: state.defaultReasoning,
+          allowInherit: true,
+        );
+        if (!mounted) return;
+      }
     }
     final sameModel = picked.id == chat.model;
     final sameReasoning = reasoning == null || reasoning == state.chatReasoning;
@@ -1608,16 +1621,21 @@ class _ChatSettings extends StatelessWidget {
             unawaited(_changeHost(context, bloc, state, id)),
         workspace: chat.workspace,
         onPickWorkspace: onPickWorkspace,
-        modelLabel: _modelLabel(state.effectiveModelId, state.catalog),
+        modelLabel: state.isAutoModel
+            ? l10n.chatModelAuto
+            : _modelLabel(state.effectiveModelId, state.catalog),
         modelUnavailable: state.modelUnavailable,
         modelProviderUnavailable: state.modelProviderUnavailable,
         modelProviderDisabled: state.modelProviderDisabled,
         // Спиннер только пока название модели неизвестно: сохранённое показываем сразу.
         modelLoading:
+            !state.isAutoModel &&
             state.catalog.initialLoading &&
             !state.catalog.knowsName(state.effectiveModelId),
         modelPending: state.modelPending,
-        modelRuntime: runtime.modelOf(state.effectiveModelId),
+        modelRuntime: state.isAutoModel
+            ? null
+            : runtime.modelOf(state.effectiveModelId),
         reasoningLabel: reasoningLabelText,
         reasoningActive: reasoning != null && reasoning != ReasoningEffort.none,
         onPickModel: onPickModel,

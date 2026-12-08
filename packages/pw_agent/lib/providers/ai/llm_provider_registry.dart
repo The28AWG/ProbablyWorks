@@ -11,7 +11,7 @@ import 'package:pw_agent/providers/ai/llm_port.dart';
 import 'package:pw_agent/providers/ai/model_runtime.dart';
 
 /// Объединяет адаптеры провайдеров в один [LlmProvider].
-class LlmProviderRegistry implements LlmProvider {
+class LlmProviderRegistry implements LlmProvider, LlmDecisionProvider {
   LlmProviderRegistry(this._adapters);
 
   final List<LlmProvider> _adapters;
@@ -67,6 +67,26 @@ class LlmProviderRegistry implements LlmProvider {
       }
     }
     return null;
+  }
+
+  @override
+  bool supportsDecisions(String modelId) {
+    final Object? adapter = adapterForModel(modelId);
+    return switch (adapter) {
+      final LlmDecisionProvider provider => provider.supportsDecisions(modelId),
+      _ => false,
+    };
+  }
+
+  @override
+  Future<LlmDecision> decide(LlmDecisionRequest request) {
+    final Object? adapter = adapterForModel(request.model);
+    return switch (adapter) {
+      final LlmDecisionProvider provider => provider.decide(request),
+      _ => throw LlmFailure(
+        'No decision provider serves model ${request.model}',
+      ),
+    };
   }
 
   @override

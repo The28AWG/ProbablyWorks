@@ -40,6 +40,12 @@ void _registerSettingsApiTests() {
       expect(json['dictationModel'], 'openai/gpt-4o-mini');
       expect(json['dictationReasoning'], 'high');
       expect(json['pinnedModels'], ['openai/gpt-4o']);
+      expect(json['autoModelSelection'], isTrue);
+      expect(json['autoModelCheap'], 'openai/gpt-4o-mini');
+      expect(json['autoModelStrong'], 'openai/gpt-4o');
+      expect(json['autoModelThreshold'], 3);
+      expect(json['autoModelDecide'], 'typesafe/jev-1.13');
+      expect(json['autoModelDecideMode'], 'balanced');
       expect(json['steps'], containsPair('thoughts', 'all'));
       expect((json['catalog'] as Map)['models'], hasLength(1));
     });

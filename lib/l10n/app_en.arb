@@ -648,6 +648,10 @@
       }
     }
   },
+  "chatAutoModelUnavailableBanner": "The model chosen by Auto is no longer available. Sending may fail: check the automatic model selection settings or choose another model.",
+  "@chatAutoModelUnavailableBanner": {
+    "description": "Banner in the chat dock when the model chosen by automatic selection is no longer available. Sending is not blocked."
+  },
   "chatModelPick": "Choose model",
   "@chatModelPick": {
     "description": "Model chip value when neither the chat nor the default settings have a model. The chip is highlighted as a warning."
@@ -2063,6 +2067,118 @@
   "@settingsFallbackModelHint": {
     "description": "Hint under the fallback model setting."
   },
+  "settingsAutoModel": "Automatic model selection",
+  "@settingsAutoModel": {
+    "description": "Setting: choose a cheap or strong model by task complexity."
+  },
+  "settingsAutoModelHint": "Adds Auto to the chat model picker and opens new chats in it. A concrete chat model and the fallback model always win.",
+  "@settingsAutoModelHint": {
+    "description": "Hint under the automatic model selection setting."
+  },
+  "settingsAutoModelOn": "On",
+  "@settingsAutoModelOn": {
+    "description": "Automatic model selection is enabled."
+  },
+  "settingsAutoModelOnHint": "Routine requests use the cheap model; complex requests use the strong model.",
+  "@settingsAutoModelOnHint": {
+    "description": "Explanation of the enabled automatic model selection."
+  },
+  "settingsAutoModelOff": "Off",
+  "@settingsAutoModelOff": {
+    "description": "Automatic model selection is disabled."
+  },
+  "settingsAutoModelOffHint": "Each chat uses its own model or the default model.",
+  "@settingsAutoModelOffHint": {
+    "description": "Explanation of the disabled automatic model selection."
+  },
+  "settingsAutoModelCheap": "Cheap model",
+  "@settingsAutoModelCheap": {
+    "description": "Setting: model used for routine requests by automatic selection."
+  },
+  "settingsAutoModelCheapHint": "Used for routine requests. Empty means the default model.",
+  "@settingsAutoModelCheapHint": {
+    "description": "Hint under the cheap model setting."
+  },
+  "settingsAutoModelStrong": "Strong model",
+  "@settingsAutoModelStrong": {
+    "description": "Setting: model used for complex requests by automatic selection."
+  },
+  "settingsAutoModelStrongHint": "Used for complex requests. Empty disables automatic selection.",
+  "@settingsAutoModelStrongHint": {
+    "description": "Hint under the strong model setting."
+  },
+  "settingsAutoModelThreshold": "When to switch to the strong model",
+  "@settingsAutoModelThreshold": {
+    "description": "Setting: complexity threshold for choosing the strong model."
+  },
+  "settingsAutoModelThresholdHint": "A request is complex when its complexity score reaches this level.",
+  "@settingsAutoModelThresholdHint": {
+    "description": "Hint under the complexity threshold setting."
+  },
+  "settingsAutoModelThresholdStrong": "Lean towards strong",
+  "@settingsAutoModelThresholdStrong": {
+    "description": "Threshold option: use the strong model for almost any non-trivial request."
+  },
+  "settingsAutoModelThresholdStrongHint": "Switch for almost any non-trivial request.",
+  "@settingsAutoModelThresholdStrongHint": {
+    "description": "Explanation of the low complexity threshold."
+  },
+  "settingsAutoModelThresholdBalanced": "Balanced",
+  "@settingsAutoModelThresholdBalanced": {
+    "description": "Threshold option: use the strong model for clearly complex requests."
+  },
+  "settingsAutoModelThresholdBalancedHint": "Strong for long, code-heavy or investigation requests.",
+  "@settingsAutoModelThresholdBalancedHint": {
+    "description": "Explanation of the balanced complexity threshold."
+  },
+  "settingsAutoModelThresholdCheap": "Lean towards cheap",
+  "@settingsAutoModelThresholdCheap": {
+    "description": "Threshold option: use the strong model only for very complex requests."
+  },
+  "settingsAutoModelThresholdCheapHint": "Strong only for clearly complex requests.",
+  "@settingsAutoModelThresholdCheapHint": {
+    "description": "Explanation of the high complexity threshold."
+  },
+  "settingsAutoModelDecideMode": "Routing mode",
+  "@settingsAutoModelDecideMode": {
+    "description": "Setting: when to ask a decision model for the Auto route."
+  },
+  "settingsAutoModelDecideModeHint": "Choose how often to ask the decision model. The deterministic heuristic always remains the fallback.",
+  "@settingsAutoModelDecideModeHint": {
+    "description": "Hint under the Auto decision routing mode setting."
+  },
+  "settingsAutoModelDecideOff": "Off",
+  "@settingsAutoModelDecideOff": {
+    "description": "Decision model is not called."
+  },
+  "settingsAutoModelDecideOffHint": "Only deterministic signals; no decision model calls.",
+  "@settingsAutoModelDecideOffHint": {
+    "description": "Explanation of the disabled decision model."
+  },
+  "settingsAutoModelDecideBalanced": "Hybrid",
+  "@settingsAutoModelDecideBalanced": {
+    "description": "Decision model is called only for borderline requests."
+  },
+  "settingsAutoModelDecideBalancedHint": "Ask only for requests close to the complexity threshold.",
+  "@settingsAutoModelDecideBalancedHint": {
+    "description": "Explanation of the hybrid decision mode."
+  },
+  "settingsAutoModelDecideGenerous": "Generous",
+  "@settingsAutoModelDecideGenerous": {
+    "description": "Decision model is called on every Auto turn."
+  },
+  "settingsAutoModelDecideGenerousHint": "Ask on every Auto turn; more accurate, but slower and may cost more.",
+  "@settingsAutoModelDecideGenerousHint": {
+    "description": "Explanation of the generous decision mode."
+  },
+  "settingsAutoModelDecide": "Decision model",
+  "@settingsAutoModelDecide": {
+    "description": "Setting: an optional model with OpenRouter Decisions API."
+  },
+  "settingsAutoModelDecideHint": "An optional model with OpenRouter Decisions API. Empty or unavailable means the heuristic only.",
+  "@settingsAutoModelDecideHint": {
+    "description": "Hint under the decision model setting."
+  },
   "settingsModelsRefresh": "Refresh models",
   "@settingsModelsRefresh": {
     "description": "Button that reloads the model list from OpenRouter."
@@ -2593,6 +2709,14 @@
         "type": "String"
       }
     }
+  },
+  "modelAuto": "Auto",
+  "@modelAuto": {
+    "description": "Model picker entry that lets the agent choose a cheap or strong model by task complexity."
+  },
+  "modelAutoSection": "Automatic selection",
+  "@modelAutoSection": {
+    "description": "Section header in the model picker for the Auto entry."
   },
   "modelPinnedSection": "Pinned",
   "@modelPinnedSection": {
@@ -3284,6 +3408,10 @@
         "example": "prod-server"
       }
     }
+  },
+  "chatModelAuto": "Auto",
+  "@chatModelAuto": {
+    "description": "Model chip label when the chat uses automatic model selection."
   },
   "chatModelTooltip": "Model: {name}",
   "@chatModelTooltip": {

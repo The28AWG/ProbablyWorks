@@ -224,6 +224,8 @@ Map<String, Object?> modelJson(LlmModelInfo model) => {
   'name': model.name,
   'contextLength': model.contextLength,
   'supportsTools': model.supportsTools,
+  'supportsChat': model.supportsChat,
+  'supportsDecisions': model.supportsDecisions,
   'promptPrice': model.promptPrice,
   'completionPrice': model.completionPrice,
   'created': model.created,

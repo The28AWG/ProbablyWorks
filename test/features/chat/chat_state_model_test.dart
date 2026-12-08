@@ -38,6 +38,42 @@ void main() {
     expect(state.effectiveModelId, 'anthropic/claude');
   });
 
+  test('an auto chat keeps the default model for context and status', () {
+    final state = ChatState(
+      chat: _chat(model: autoModelId),
+      defaultModelId: 'openai/gpt-4o',
+      autoModelEnabled: true,
+      catalog: _loaded([_gpt]),
+    );
+
+    expect(state.isAutoModel, isTrue);
+    expect(state.effectiveModelId, 'openai/gpt-4o');
+    // «Auto» не модель провайдера: чип не должен показывать ложную ошибку.
+    expect(state.modelStatus, ModelStatus.unknown);
+    expect(state.modelUnavailable, isFalse);
+  });
+
+  test('a saved auto chat behaves as the default when Auto is disabled', () {
+    final state = ChatState(
+      chat: _chat(model: autoModelId),
+      defaultModelId: 'openai/gpt-4o',
+      catalog: _loaded([_gpt]),
+    );
+
+    expect(state.isAutoModel, isFalse);
+    expect(state.effectiveModelId, 'openai/gpt-4o');
+    expect(state.modelStatus, ModelStatus.available);
+  });
+
+  test('a concrete model is not an auto chat', () {
+    final state = ChatState(
+      chat: _chat(model: 'openai/gpt-4o'),
+      defaultModelId: 'anthropic/claude',
+    );
+
+    expect(state.isAutoModel, isFalse);
+  });
+
   test('a model missing from the loaded list is unavailable', () {
     final state = ChatState(
       chat: _chat(model: 'anthropic/claude'),

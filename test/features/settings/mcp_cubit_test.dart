@@ -26,9 +26,15 @@ final class _FakeMcp implements McpApi {
   var ready = 0;
   McpServerConfig? saved;
 
+  /// Если задано, снимок отдаётся только после завершения: так проверяется
+  /// закрытие кубита, пока чтение профиля ещё идёт.
+  Completer<void>? snapshotGate;
+
   @override
-  Future<McpSnapshot> mcpSnapshot() async =>
-      McpSnapshot(servers: servers, states: states);
+  Future<McpSnapshot> mcpSnapshot() async {
+    await snapshotGate?.future;
+    return McpSnapshot(servers: servers, states: states);
+  }
 
   @override
   Stream<McpServerState> watchStates() => changes.stream;
@@ -116,5 +122,16 @@ void main() {
     await cubit.save(server);
 
     expect(api.saved?.name, 'Docs');
+  });
+
+  test('closing during load does not emit after close', () async {
+    final gate = Completer<void>();
+    api.snapshotGate = gate;
+
+    final loading = cubit.load();
+    await cubit.close();
+    gate.complete();
+
+    await expectLater(loading, completes);
   });
 }

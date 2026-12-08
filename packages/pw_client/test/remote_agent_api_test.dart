@@ -31,6 +31,7 @@ import 'package:pw_agent/agent/domain/action_origin.dart';
 import 'package:pw_agent/agent/domain/action_undo.dart';
 import 'package:pw_agent/agent/domain/agent_overview.dart';
 import 'package:pw_agent/agent/domain/attention_digest.dart';
+import 'package:pw_agent/agent/domain/auto_model_routing.dart';
 import 'package:pw_agent/agent/domain/chat_attention.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/chat_snooze.dart';
@@ -665,7 +666,32 @@ void main() {
     expect(snapshot.dictationModel, 'openai/gpt-4o-mini');
     expect(snapshot.dictationReasoning, ReasoningPreference.high);
     expect(snapshot.pinnedModels, ['openai/gpt-4o']);
+    expect(snapshot.autoModelSelection, isTrue);
+    expect(snapshot.autoModelCheap, 'openai/gpt-4o-mini');
+    expect(snapshot.autoModelStrong, 'openai/gpt-4o');
+    expect(snapshot.autoModelThreshold, 3);
+    expect(snapshot.autoModelDecide, 'typesafe/jev-1.13');
+    expect(snapshot.autoModelDecideMode, AutoModelDecideMode.balanced);
     expect(snapshot.catalog.loaded, isTrue);
+    expect(
+      snapshot.catalog.models
+          .firstWhere((model) => model.id == 'typesafe/jev-1.13')
+          .supportsDecisions,
+      isTrue,
+    );
+
+    // Оптимистичная запись флага кладёт строку `yes`, а сервер присылает bool:
+    // кэш должен читать оба варианта одинаково.
+    await remote.writeSetting(SettingsRepository.keyAutoModelSelection, 'yes');
+    expect(
+      remote.settings.cached(SettingsRepository.keyAutoModelSelection),
+      'yes',
+    );
+    await remote.writeSetting(SettingsRepository.keyAutoModelSelection, null);
+    expect(
+      remote.settings.cached(SettingsRepository.keyAutoModelSelection),
+      isNull,
+    );
 
     await remote.writeSetting('titleModel', 'openai/gpt-4o-mini');
     await remote.writeSettings({
@@ -5268,6 +5294,12 @@ final class _FakeSettings implements AgentSettingsApi {
     dictationModel: 'openai/gpt-4o-mini',
     subagentModel: '',
     fallbackModel: '',
+    autoModelSelection: true,
+    autoModelCheap: 'openai/gpt-4o-mini',
+    autoModelStrong: 'openai/gpt-4o',
+    autoModelThreshold: 3,
+    autoModelDecide: 'typesafe/jev-1.13',
+    autoModelDecideMode: AutoModelDecideMode.balanced,
     defaultReasoning: ReasoningPreference.high,
     memoryReasoning: ReasoningPreference.auto,
     dictationReasoning: ReasoningPreference.high,
@@ -5282,6 +5314,12 @@ final class _FakeSettings implements AgentSettingsApi {
     catalog: ModelCatalogState(
       models: [
         LlmModelInfo(id: 'openai/gpt-4o', name: 'GPT-4o', supportsTools: true),
+        LlmModelInfo(
+          id: 'typesafe/jev-1.13',
+          name: 'Jev',
+          supportsChat: false,
+          supportsDecisions: true,
+        ),
       ],
       syncedAt: DateTime.utc(2026, 11, 11),
       providers: const [openRouterDescriptor, llamaCppDescriptor],
