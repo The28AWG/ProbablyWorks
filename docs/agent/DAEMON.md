@@ -48,6 +48,12 @@ lock остаётся общим. Поэтому на desktop GUI сначала
 
 ## API
 
+HTTP API разделён по доменам. `ApiServer` принимает соединение, проверяет
+токен, CORS, лимиты и пишет журнал; `ApiRouter` выбирает доменный модуль из
+`packages/pw_server/lib/src/api/routes/`, а общие сессии, SSE и ответы живут в `ApiKernel`.
+Доменные помощники (устройства, handoff, companion, терминал) вынесены в
+`packages/pw_server/lib/src/api/support/`, поэтому маршруты не зависят друг от друга.
+
 Все endpoint'ы, кроме `/api/v1/health`, `GET /companion`, `GET /handoff` и
 публичных маршрутов `/api/v1/companion/*` и `/api/v1/handoff/{claim,status,chat,approvals/*}`,
 требуют `Authorization: Bearer <token>`.

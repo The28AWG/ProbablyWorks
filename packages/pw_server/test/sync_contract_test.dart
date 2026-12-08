@@ -13,7 +13,7 @@ import 'support/sync_harness.dart';
 void main() {
   group('SSE contract', () {
     test('every event emitted by the server is declared', () {
-      final source = _read('packages/pw_server/lib/src/api/api_server.dart');
+      final source = _apiSources();
       final names = <String>{
         ..._eventLiterals(source),
         ..._dynamicEventNames(source),
@@ -49,7 +49,7 @@ void main() {
     });
 
     test('every client-handled event is dispatched by the remote client', () {
-      final source = _read('packages/pw_client/lib/src/remote_agent_api.dart');
+      final source = _remoteClientSources();
       final handled = _clientSwitchCases(source);
       final terminal = {'terminalOutput', 'terminalClosed'};
       for (final event in sseEvents) {
@@ -211,7 +211,7 @@ void main() {
     });
 
     test('every mutating handler in ApiServer is in the matrix', () {
-      final source = _read('packages/pw_server/lib/src/api/api_server.dart');
+      final source = _apiSources();
       final handlers = _mutatingHandlers(source);
       final declared = {for (final route in mutatingRoutes) route.handler};
       expect(
@@ -223,7 +223,7 @@ void main() {
     });
 
     test('every matrix handler is still declared in ApiServer', () {
-      final source = _read('packages/pw_server/lib/src/api/api_server.dart');
+      final source = _apiSources();
       for (final route in mutatingRoutes) {
         expect(
           _declaresMethod(source, route.handler),
@@ -235,8 +235,30 @@ void main() {
       }
     });
 
+    test('a call expression is not a handler declaration', () {
+      // Тело вызова не должно приниматься за объявление: иначе проверка матрицы
+      // проходила бы, пока в исходниках остался только вызов с тем же именем.
+      const call = '''
+Future<void> route() {
+  return send(request, chatId);
+}
+''';
+      expect(_declaresMethod(call, '_send'), isFalse);
+      expect(
+        _declaresMethod('Future<void> send(HttpRequest request) {', '_send'),
+        isTrue,
+      );
+      expect(
+        _declaresMethod(
+          '  void kRequireChatOwner(HttpRequest request, String chatId) {',
+          '_requireChatOwner',
+        ),
+        isTrue,
+      );
+    });
+
     test('every mutating branch of a dispatcher is accounted for', () {
-      final source = _read('packages/pw_server/lib/src/api/api_server.dart');
+      final source = _apiSources();
       final counts = _mutatingBranchCounts(source);
       for (final entry in mutatingBranchBudget.entries) {
         expect(
@@ -757,12 +779,81 @@ File _repoFile(String path) {
 
 String _read(String path) => _repoFile(path).readAsStringSync();
 
+/// Исходники HTTP API после разделения по доменам.
+///
+/// Контракт смотрит на все маршруты, а не только на [ApiServer]: обработчики
+/// переехали в `routes/`, события — в `api_events.dart`.
+///
+/// Файлы собираются из всех существующих корней, а не из первого найденного:
+/// тесты запускаются и из корня репозитория, и из каталога пакета. Если корней
+/// нет, это ошибка конфигурации, а не пустой контракт.
+String _apiSources() {
+  final roots = [
+    for (final relative in ['packages/pw_server/lib/src/api', 'lib/src/api'])
+      if (Directory(relative).existsSync()) Directory(relative),
+  ];
+  if (roots.isEmpty) throw StateError('API sources not found');
+  final buffer = StringBuffer();
+  for (final dir in roots) {
+    final files =
+        dir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((file) => file.path.endsWith('.dart'))
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path));
+    for (final file in files) {
+      buffer.writeln(file.readAsStringSync());
+    }
+  }
+  return buffer.toString();
+}
+
+/// Исходники удалённого клиента после разделения по доменам.
+///
+/// Фасад остаётся в `remote_agent_api.dart`, а обработчики событий и адаптеры
+/// живут в `remote/`. Контракт должен видеть весь клиент, а не только фасад.
+String _remoteClientSources() {
+  final main = _repoFile('packages/pw_client/lib/src/remote_agent_api.dart');
+  final buffer = StringBuffer()..writeln(main.readAsStringSync());
+  final dir = Directory('${main.parent.path}/remote');
+  if (!dir.existsSync()) return buffer.toString();
+  final files =
+      dir
+          .listSync()
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+  for (final file in files) {
+    buffer.writeln(file.readAsStringSync());
+  }
+  return buffer.toString();
+}
+
+/// Имя обработчика в матрице по-прежнему с подчёркиванием.
+String _legacyHandler(String name) {
+  if (name.startsWith('_')) return name;
+  if (name.startsWith('k') &&
+      name.length > 2 &&
+      name[1] == name[1].toUpperCase()) {
+    // ignore: avoid-substring, имена обработчиков состоят из ASCII
+    return '_${name[1].toLowerCase()}${name.substring(2)}';
+  }
+  final legacy = '_$name';
+  final known = {
+    for (final route in mutatingRoutes) route.handler,
+    ...mutatingBranchBudget.keys,
+  };
+  return known.contains(legacy) ? legacy : name;
+}
+
 /// Имена событий из литералов сериализатора `_event`.
 Set<String> _eventLiterals(String source) {
   final region = _between(
     source,
-    '(String, Map<String, Object?>) _event(',
-    'final class _ChatChanged',
+    '(String, Map<String, Object?>) sseEvent(',
+    'final class SseChatChanged',
   );
   final names = {
     for (final match in RegExp(
@@ -773,8 +864,8 @@ Set<String> _eventLiterals(String source) {
   // Черновики карточек собираются отдельной функцией.
   final drafts = _between(
     source,
-    '(String, Map<String, Object?>) _interactionDraftEvent(',
-    'Map<String, Object?> _approvalJson(',
+    '(String, Map<String, Object?>) interactionDraftEvent(',
+    'Map<String, Object?> approvalJson(',
   );
   names.addAll({
     for (final match in RegExp(
@@ -876,15 +967,31 @@ Set<String> _mutatingHandlers(String source) {
     }
     final inline = RegExp(
       r'return (_\w+)\(',
-    ).firstMatch(lines.sublist(i, (i + 9).clamp(0, lines.length)).join('\n'));
+    ).firstMatch(lines.sublist(i, (i + 20).clamp(0, lines.length)).join('\n'));
     if (inline != null) {
-      handlers.add(inline.group(1)!);
+      handlers.add(_legacyHandler(inline.group(1)!));
+      continue;
+    }
+    final routed = RegExp(
+      r'return \w+\.(\w+)\(',
+    ).firstMatch(lines.sublist(i, (i + 20).clamp(0, lines.length)).join('\n'));
+    if (routed != null) {
+      handlers.add(_legacyHandler(routed.group(1)!));
       continue;
     }
     final enclosing = _enclosingMethod(lines, i);
-    if (enclosing == null || _routeHelpers.contains(enclosing)) continue;
+    if (enclosing == null ||
+        _routeHelpers.contains(enclosing) ||
+        _dispatchers.contains(enclosing)) {
+      continue;
+    }
     handlers.add(enclosing);
   }
+  // Возврат в диспетчер (`return _routeClient`) не является обработчиком.
+  handlers
+    ..remove('_route')
+    ..remove('_routeClient')
+    ..remove('_routeDevicePush');
   return handlers;
 }
 
@@ -896,13 +1003,27 @@ const _routeHelpers = {
   '_monitorMayMutate',
 };
 
+/// Диспетчеры: их ветки учитываются в бюджете, но сами не являются обработчиками.
+const _dispatchers = {
+  '_route',
+  '_routeClient',
+  '_routeChats',
+  '_routeDevicePush',
+};
+
 /// Имя метода, внутри которого находится строка [index].
 String? _enclosingMethod(List<String> lines, int index) {
   for (var j = index; j >= 0; j--) {
     final match = RegExp(
       r'\s*(?:Future<[^;{]*>|void|bool|Duration|String\??)\s+(_\w+)\(',
     ).firstMatch(lines[j]);
-    if (match != null) return match.group(1);
+    if (match != null) return _legacyHandler(match.group(1)!);
+    final pub = RegExp(
+      r'\s*(?:Future<[^;{]*>|void|bool|Duration|String\??)\s+(\w+)\(',
+    ).firstMatch(lines[j]);
+    if (pub != null && !lines[j].trimLeft().startsWith('//')) {
+      return _legacyHandler(pub.group(1)!);
+    }
   }
   return null;
 }
@@ -926,24 +1047,47 @@ Map<String, int> _mutatingBranchCounts(String source) {
   }
   final companion = _between(
     source,
-    'Future<void> _routeCompanion(',
+    'Future<void> routeCompanion(',
     '/// Проверяет секрет из QR',
   );
   final companionBranches = RegExp(r"case '[a-zA-Z][a-zA-Z0-9]*':")
       .allMatches(companion)
       .length;
   if (companionBranches > 0) {
-    counts['_routeCompanion'] = companionBranches;
+    counts[_legacyHandler('_routeCompanion')] = companionBranches;
   }
   return counts;
 }
 
 /// Объявлен ли в исходнике метод с именем [name].
-bool _declaresMethod(String source, String name) => RegExp(
-  r'(?:static\s+)?(?:Future<[^;{]*>|void|bool|Duration|String\??)\s+'
-  '${RegExp.escape(name)}'
-  r'\(',
-).hasMatch(source);
+///
+/// Проверка привязана к началу строки и требует тип возвращаемого значения:
+/// иначе вызов `return send(...)` или `await send(...)` считался бы
+/// объявлением и тест матрицы пропускал бы исчезнувший обработчик.
+bool _declaresMethod(String source, String name) {
+  final names = {
+    name,
+    // ignore: avoid-substring, имена обработчиков состоят из ASCII
+    if (name.startsWith('_')) name.substring(1),
+    if (name.startsWith('_') && name.length > 1)
+      // ignore: avoid-substring, имена обработчиков состоят из ASCII
+      'k${name[1].toUpperCase()}${name.substring(2)}',
+  };
+  for (final candidate in names) {
+    final found = RegExp(
+      r'^[ \t]*(?:static[ \t]+)?'
+      r'(?:Future<[^\n{;]*>\??|void|bool|int|String\??|Duration|'
+      r'Map<[^\n{;]*>\??|List<[^\n{;]*>\??|Set<[^\n{;]*>\??|'
+      r'[A-Z][\w<>,? ]*)'
+      r'[ \t]+'
+      '${RegExp.escape(candidate)}'
+      r'[ \t]*\(',
+      multiLine: true,
+    ).hasMatch(source);
+    if (found) return true;
+  }
+  return false;
+}
 
 String _between(String source, String start, String end) {
   final parts = source.split(start);

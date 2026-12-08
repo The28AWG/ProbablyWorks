@@ -47,6 +47,10 @@ import 'package:uuid/uuid.dart';
 
 part 'chat_bloc_event.dart';
 part 'chat_bloc_state.dart';
+part 'chat_queue.dart';
+part 'chat_draft.dart';
+part 'chat_cards.dart';
+part 'chat_presence.dart';
 
 // ---- bloc -------------------------------------------------------------------
 
@@ -55,10 +59,10 @@ part 'chat_bloc_state.dart';
 EventTransformer<T> _sequential<T>() =>
     (events, mapper) => events.asyncExpand(mapper);
 
-class ChatBloc extends Bloc<ChatEvent, ChatState> {
+abstract class ChatBlocBase extends Bloc<ChatEvent, ChatState> {
   /// [seedChat] — чат из уже загруженного списка. Он попадает в начальное состояние сразу, до первого
   /// кадра: шапка, композер и модель видны без ожидания, а лента грузится в своей области.
-  ChatBloc(
+  ChatBlocBase(
     this._hub,
     this._bus,
     this._drafts, {
@@ -83,151 +87,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
        ) {
     _composerText = state.draft;
     _composerMentions = state.mentions;
-    on<ChatOpenEvent>(_onOpenEvent, transformer: _sequential());
-    on<ChatDraftEdited>(_onDraftEdited);
-    on<ChatAttachmentsAdded>(_onAttachmentsAdded);
-    on<ChatAttachmentRemoved>(_onAttachmentRemoved);
-    on<ChatSubmitted>(_onSubmitted);
-    on<ChatPendingActionCancelled>(_onPendingActionCancelled);
-    on<ChatStopped>((_, _) async {
-      // Наблюдатель не останавливает общий ход: это действие изменило бы чат,
-      // которым управляет другой экран.
-      if (state.readOnly) return;
-      _locallyStopped = state.isRunning;
-      await _session?.stop();
-    });
-    on<ChatPauseRequested>((_, emit) async {
-      // Наблюдатель не управляет общим ходом: пауза изменила бы чат, которым
-      // владеет другой экран, как и Stop.
-      if (state.readOnly || !state.isRunning) return;
-      emit(state.copyWith(pauseRequested: true));
-      await _session?.pause();
-    });
-    on<ChatDraftConflictKeepLocal>(_onConflictKeepLocal);
-    on<ChatDraftConflictAcceptRemote>(_onConflictAcceptRemote);
-    on<_ConflictChanged>(_onConflictChanged);
-    on<_SessionsChanged>(_onSessionsChanged);
-    on<_HandoffChanged>(_onHandoffChanged, transformer: _sequential());
-    on<_HandoffOwnerChanged>(
-      (event, emit) => _applyHandoffOwner(event.owner, emit),
-    );
-    on<ChatContinued>((_, _) async => _session?.continueAfterStepLimit());
-    on<ChatRecoveryDismissed>((_, emit) async {
-      await _session?.dismissRecovery();
-      if (isClosed) return;
-      emit(state.copyWith(clearRecovery: true, paused: false));
-      await _reload(emit);
-    });
-    on<ChatRegenerateRequested>((_, _) async {
-      await _session?.regenerateLast();
-    });
-    on<ChatForkRequested>(_onFork);
-    on<ChatSideChatRequested>(_onSideChat);
-    on<ChatApprovalAnswered>(_onApproval);
-    on<ChatQuestionAnswered>(_onQuestion);
-    on<ChatInteractionDraftEdited>(_onInteractionDraftEdited);
-    on<ChatInteractionDraftKeepLocal>(_onInteractionDraftKeepLocal);
-    on<ChatInteractionDraftAcceptRemote>(_onInteractionDraftAcceptRemote);
-    on<_InteractionDraftChanged>(_onInteractionDraftChanged);
-    on<_InteractionDraftSaved>(_onInteractionDraftSaved);
-    on<_InteractionDraftConflictFound>(_onInteractionDraftConflictFound);
-    on<ChatMessageEdited>(_onEdited);
-    on<ChatDeletedAfter>(_onDeletedAfter);
-    on<ChatModelChanged>(_onModelChanged);
-    on<ChatReasoningChanged>(_onReasoningChanged);
-    on<ChatModelPinToggled>(_onModelPinToggled);
-    on<ChatPolicyChanged>(_onPolicyChanged);
-    on<ChatHostChanged>(_onHostChanged);
-    on<ChatHostHandoffApplied>(_onHostHandoffApplied);
-    on<ChatWorkspaceChanged>(_onWorkspaceChanged);
-    on<ChatWorkspaceTrusted>(_onTrusted);
-    on<ChatRunStopRequested>(_onRunStop);
-    on<ChatRunControlTakeRequested>(_onRunControlTake);
-    on<ChatRunControlReleaseRequested>(_onRunControlRelease);
-    on<ChatEditFileChangesAnswered>(_onEditFileChanges);
-    on<ChatQueueSendNow>(_onQueueSendNow);
-    on<ChatQueueRemoved>(_onQueueRemoved);
-    on<ChatQueueEdited>(_onQueueEdited);
-    on<ChatCompactRequested>(_onCompactRequested);
-    on<ChatReadRequested>(_onReadRequested);
-    on<ChatDailyBudgetChanged>(_onDailyBudgetChanged);
-    on<_SessionEvent>(_onSessionEvent);
-    on<_OutboxChanged>(_onOutboxChanged);
-    on<_Reconnect>(_onReconnect);
-    on<_LiveChunk>(_onLiveChunk);
-    on<_LiveFlush>(_onLiveFlush);
-    on<_Refresh>(_onRefresh);
-    on<_ResolutionReceived>(_onResolutionReceived);
-    on<ChatActionNoticeDismissed>(
-      (event, emit) => emit(
-        state.copyWith(
-          actionNotices: [
-            for (final notice in state.actionNotices)
-              if (notice.id != event.noticeId) notice,
-          ],
-        ),
-      ),
-    );
-    on<_ActionNoticeExpired>((event, emit) {
-      _actionNoticeTimers.remove(event.noticeId)?.cancel();
-      emit(
-        state.copyWith(
-          actionNotices: [
-            for (final notice in state.actionNotices)
-              if (notice.id != event.noticeId) notice,
-          ],
-        ),
-      );
-    });
-    on<_StepsChanged>(_onStepsChanged);
-    on<_PinnedChanged>(_onPinnedChanged);
-    on<_DefaultModelChanged>(_onDefaultModelChanged);
-    on<_CatalogChanged>((event, emit) {
-      final limit = _contextLimitOf(
-        state.chat,
-        event.catalog,
-        state.defaultModelId,
-      );
-      emit(
-        state.copyWith(
-          catalog: event.catalog,
-          contextLimit: limit,
-          clearContextLimit: limit == null,
-          contextWindowKnown: limit != null,
-        ),
-      );
-    });
-    on<_HostsChanged>(
-      (event, emit) => emit(state.copyWith(hosts: event.hosts)),
-    );
-    on<_SideChatsChanged>((event, emit) {
-      if (state.chatId != event.chatId) return;
-      emit(state.copyWith(sideChats: event.chats));
-    });
-    // Переподключение важно и до открытия чата: снимок владельца читается по
-    // событию, а пропустить его из-за порядка подписок нельзя.
-    if (_hub case final ChatReconnectApi reconnect) {
-      _reconnectSub = reconnect.reconnects.listen(
-        (_) => add(const _Reconnect()),
-      );
-      _resumeSub = reconnect.resumes.listen((_) {
-        // Поток догнал журнал: загруженный чат обновят повторённые события.
-        // Снимок чата в журнал не попадает. Если же снимок не успел прийти до
-        // обрыва, без перечитывания экран остался бы пустым.
-        if (!_chatLoaded) {
-          add(const _Reconnect());
-          return;
-        }
-        // Полные CRDT-снимки не журналируются (они слишком тяжёлые и частые),
-        // поэтому открытый черновик перечитываем отдельно: иначе набранное
-        // другим устройством во время короткого обрыва не появилось бы.
-        final chatId = state.chatId;
-        if (chatId != null && !state.unsaved) {
-          unawaited(_refreshDraft(chatId));
-        }
-      });
-    }
-    _outboxSub = outbox?.changes.listen((_) => add(const _OutboxChanged()));
   }
 
   final ChatApi _hub;
@@ -654,39 +513,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _draftSub = _hub.chatStore.watchDraftChanges().listen(
       (chatId) => unawaited(_refreshDraft(chatId)),
     );
-    _draftTextSub = _drafts.textChanges.listen(_onRemoteDraftText);
-    _draftCursorSub = _drafts.cursorChanges.listen(_onDraftCursors);
-  }
-
-  /// Чужой текст уже слит хранилищем. Поле обновляется без `draftId`, чтобы
-  /// не переставить каретку в конец.
-  void _onRemoteDraftText(String chatId) {
-    if (isClosed || state.chatId != chatId) return;
-    final draft = _drafts.of(chatId);
-    if (draft.text == state.draft) return;
-    _composerText = draft.text;
-    _composerMentions = draft.mentions;
-    // ignore: invalid_use_of_visible_for_testing_member, состояние меняет внешний SSE-поток
-    emit(
-      state.copyWith(
-        draft: draft.text,
-        draftRemoteId: state.draftRemoteId + 1,
-        attachments: draft.attachments,
-        mentions: draft.mentions,
-      ),
-    );
-  }
-
-  void _onDraftCursors(List<DraftCursor> cursors) {
-    if (isClosed || state.chatId == null) return;
-    final chatId = state.chatId!;
-    final live = [
-      for (final cursor in cursors)
-        if (cursor.chatId == chatId && !cursor.own) cursor,
-    ];
-    if (listEquals(live, state.draftCursors)) return;
-    // ignore: invalid_use_of_visible_for_testing_member, состояние меняет внешний SSE-поток
-    emit(state.copyWith(draftCursors: live));
   }
 
   Future<void> _refreshDraft(String chatId) async {
@@ -1290,55 +1116,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  void _onDraftEdited(ChatDraftEdited event, Emitter<ChatState> emit) {
-    final chatId = state.chatId;
-    final offset = event.selectionOffset;
-    if (chatId != null && offset != null) {
-      _drafts.publishCursor(
-        chatId,
-        offset: offset,
-        selectionEnd: event.selectionEnd,
-      );
-    }
-    // Поле уведомляет и о смене выделения (например, при получении фокуса).
-    // Упоминания могут измениться и без текста: сменился полный путь при том
-    // же basename. Сравнение по обоим полям сохраняет это изменение.
-    if (event.text == _composerText &&
-        listEquals(event.mentions, _composerMentions)) {
-      return;
-    }
-    _composerText = event.text;
-    _composerMentions = event.mentions;
-    _saveDraft();
-  }
-
-  void _onAttachmentsAdded(
-    ChatAttachmentsAdded event,
-    Emitter<ChatState> emit,
-  ) {
-    final room = state.limits.attachmentsPerMessage - state.attachments.length;
-    if (room <= 0) return;
-    emit(
-      state.copyWith(
-        attachments: [...state.attachments, ...event.items.take(room)],
-      ),
-    );
-    _saveDraft();
-  }
-
-  void _onAttachmentRemoved(
-    ChatAttachmentRemoved event,
-    Emitter<ChatState> emit,
-  ) {
-    if (event.index < 0 || event.index >= state.attachments.length) return;
-    emit(
-      state.copyWith(
-        attachments: [...state.attachments]..removeAt(event.index),
-      ),
-    );
-    _saveDraft();
-  }
-
   /// Сколько отложенных задач попадёт в форк до [untilMessageId]. null —
   /// прочитать не удалось.
   ///
@@ -1563,86 +1340,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  Future<void> _onApproval(
-    ChatApprovalAnswered event,
-    Emitter<ChatState> emit,
-  ) async {
-    _interactionDraftTimers.remove(event.requestId)?.cancel();
-    _pendingInteractionDrafts.remove(event.requestId);
-    _interactionDraftRetries.remove(event.requestId);
-    final chatId = state.chatId;
-    _locallyResolvedCards.add(event.requestId);
-    try {
-      await _hub.broker.resolveApproval(event.requestId, event.decision);
-    } on Object catch (error) {
-      _locallyResolvedCards.remove(event.requestId);
-      final store = outbox;
-      if (store != null && chatId != null && isOutboxTransportFailure(error)) {
-        final request = state.approvals
-            .where((item) => item.id == event.requestId)
-            .firstOrNull;
-        // Опасное действие нельзя подтверждать «вслепую»: пока связи не было,
-        // карточка могла описывать уже другой шаг. Запись сразу помечается
-        // отменённой и объясняет, что нужно подключиться.
-        final needsNetwork = request?.risk == ApprovalRisk.destructive;
-        await store.enqueue(
-          PendingAction.approval(
-            id: const Uuid().v4(),
-            profileId: outboxProfile,
-            chatId: chatId,
-            createdAt: DateTime.now().toUtc(),
-            requestId: event.requestId,
-            decision: event.decision,
-            title: request?.toolName ?? event.requestId,
-            detail: request?.summary,
-            state: needsNetwork
-                ? PendingActionState.cancelled
-                : PendingActionState.pending,
-            cancelReason: needsNetwork
-                ? PendingCancelReason.requiresNetwork
-                : null,
-          ),
-        );
-        if (isClosed) return;
-        emit(state.copyWith(pendingActions: _outboxActions(chatId)));
-        return;
-      }
-      // Решение не принято: карточка остаётся, и пользователь должен узнать,
-      // почему. Иначе 403 на опасное действие с недоверенного устройства
-      // терялся бы в необработанном future.
-      AppLog.root.warning('cannot resolve approval ${event.requestId}', error);
-      if (isClosed) return;
-      emit(
-        state.copyWith(
-          failure: error is AgentApiException ? error.userMessage : '$error',
-          failureModelMissing: false,
-          approvals: chatId == null
-              ? null
-              : _hub.broker.pendingApprovals(chatId),
-        ),
-      );
-      return;
-    }
-    if (isClosed || chatId == null) return;
-    emit(
-      _cardsSnapshot(
-        state,
-        chatId,
-      ).copyWith(pendingActions: _outboxActions(chatId)),
-    );
-  }
-
-  void _onQuestion(ChatQuestionAnswered event, Emitter<ChatState> emit) {
-    final chatId = state.chatId;
-    if (chatId == null) return;
-    _interactionDraftTimers.remove(event.questionId)?.cancel();
-    _pendingInteractionDrafts.remove(event.questionId);
-    _interactionDraftRetries.remove(event.questionId);
-    _locallyResolvedCards.add(event.questionId);
-    _hub.broker.answer(event.questionId, event.text);
-    emit(_cardsSnapshot(state, chatId));
-  }
-
   /// Карточка закрыта на одном из экранов: обновляет снимок и, если решение
   /// пришло с другого устройства, оставляет короткую подпись в доке.
   ///
@@ -1753,230 +1450,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     _actionNoticeTimers.clear();
   }
 
-  /// Текст поля ответа изменился на этом экране.
-  ///
-  /// Состояние обновляется сразу: док может перестроиться, а текст должен
-  /// остаться. На сервер уходит отложенная запись, чтобы набор не превращался
-  /// в поток запросов.
-  void _onInteractionDraftEdited(
-    ChatInteractionDraftEdited event,
-    Emitter<ChatState> emit,
-  ) {
-    final chatId = state.chatId;
-    if (chatId == null || state.readOnly) return;
-    final current = _interactionDraftOf(state, event.kind, event.cardId);
-    if (current == null) return;
-    // Пользователь продолжил печатать поверх конфликта: его текст и есть
-    // выбор «оставить моё», но ревизию берём серверную, иначе следующая
-    // запись снова получит 409.
-    final conflict = state.interactionDraftConflicts[event.cardId];
-    final revision = conflict?.remote.revision ?? current.revision;
-    _interactionDraftRevisions[event.cardId] = revision;
-    final draft = current.copyWith(
-      text: event.text,
-      revision: revision,
-      own: true,
-      updatedAt: DateTime.now().toUtc(),
-    );
-    emit(
-      _withInteractionDraft(state, event.kind, event.cardId, draft).copyWith(
-        interactionDraftConflicts: _withoutInteractionDraftConflict(
-          state.interactionDraftConflicts,
-          event.cardId,
-        ),
-      ),
-    );
-    _scheduleInteractionDraftSave(
-      _PendingInteractionDraft(
-        kind: event.kind,
-        cardId: event.cardId,
-        chatId: chatId,
-        text: event.text,
-        revision: revision,
-      ),
-    );
-  }
-
-  /// Пользователь оставил свой текст после конфликта.
-  void _onInteractionDraftKeepLocal(
-    ChatInteractionDraftKeepLocal event,
-    Emitter<ChatState> emit,
-  ) {
-    final chatId = state.chatId;
-    final conflict = state.interactionDraftConflicts[event.cardId];
-    final current = _interactionDraftOf(state, event.kind, event.cardId);
-    // Переданный чат принимает решения только другой экран, а следящий экран
-    // вообще не участвует в решении: запись черновика сервер отклонит, и
-    // повторять её бессмысленно.
-    if (chatId == null || state.readOnly) return;
-    if (conflict == null || current == null) return;
-    // Текст берём из состояния, а не из снимка конфликта: пока пользователь
-    // читал баннер, он мог продолжить печатать.
-    final text = current.text;
-    final draft = current.copyWith(
-      revision: conflict.remote.revision,
-      own: true,
-      updatedAt: DateTime.now().toUtc(),
-    );
-    _interactionDraftRevisions[event.cardId] = conflict.remote.revision;
-    emit(
-      _withInteractionDraft(state, event.kind, event.cardId, draft).copyWith(
-        interactionDraftConflicts: _withoutInteractionDraftConflict(
-          state.interactionDraftConflicts,
-          event.cardId,
-        ),
-      ),
-    );
-    _scheduleInteractionDraftSave(
-      _PendingInteractionDraft(
-        kind: event.kind,
-        cardId: event.cardId,
-        chatId: chatId,
-        text: text,
-        revision: conflict.remote.revision,
-      ),
-    );
-  }
-
-  /// Пользователь принял текст с другого устройства.
-  void _onInteractionDraftAcceptRemote(
-    ChatInteractionDraftAcceptRemote event,
-    Emitter<ChatState> emit,
-  ) {
-    final conflict = state.interactionDraftConflicts[event.cardId];
-    if (conflict == null) return;
-    _interactionDraftTimers.remove(event.cardId)?.cancel();
-    _pendingInteractionDrafts.remove(event.cardId);
-    _interactionDraftRetries.remove(event.cardId);
-    _interactionDraftRevisions[event.cardId] = conflict.remote.revision;
-    emit(
-      _withInteractionDraft(
-        state,
-        event.kind,
-        event.cardId,
-        conflict.remote,
-      ).copyWith(
-        interactionDraftConflicts: _withoutInteractionDraftConflict(
-          state.interactionDraftConflicts,
-          event.cardId,
-        ),
-      ),
-    );
-  }
-
-  /// Черновик карточки изменился на другом экране.
-  void _onInteractionDraftChanged(
-    _InteractionDraftChanged event,
-    Emitter<ChatState> emit,
-  ) {
-    final change = event.change;
-    if (state.chatId != change.chatId) return;
-    final current = _interactionDraftOf(state, change.kind, change.cardId);
-    if (current == null) return;
-    if (change.draft.revision <= current.revision) return;
-    final conflict = state.interactionDraftConflicts[change.cardId];
-    if (conflict != null) {
-      // Пока пользователь выбирает, серверная версия может обновиться ещё
-      // раз. Баннер должен показывать последнюю, иначе «взять другое» вернёт
-      // устаревший текст.
-      if (change.draft.revision <= conflict.remote.revision) return;
-      _interactionDraftRevisions[change.cardId] = change.draft.revision;
-      emit(
-        state.copyWith(
-          interactionDraftConflicts: {
-            ...state.interactionDraftConflicts,
-            change.cardId: InteractionDraftConflict(
-              kind: change.kind,
-              cardId: change.cardId,
-              local: conflict.local,
-              remote: change.draft,
-            ),
-          },
-        ),
-      );
-      return;
-    }
-    // Локальный текст ещё не подтверждён сервером. Чужое событие в этот
-    // момент — конфликт, а не повод затереть набранное. Своё эхо лишь
-    // двигает ревизию.
-    final dirty =
-        _pendingInteractionDrafts.containsKey(change.cardId) ||
-        _savingInteractionDrafts.contains(change.cardId);
-    if (dirty) {
-      // Своё эхо приходит и тогда, когда отдельного признака автора нет:
-      // в локальном режиме все окна делят один процесс. Совпавший текст —
-      // не повод показывать конфликт, даже если его прислал другой экран.
-      if (change.draft.own || change.draft.text == current.text) {
-        final rebased = current.copyWith(revision: change.draft.revision);
-        _interactionDraftRevisions[change.cardId] = change.draft.revision;
-        _rebasePendingInteractionDraft(change.cardId, change.draft.revision);
-        emit(_withInteractionDraft(state, change.kind, change.cardId, rebased));
-        return;
-      }
-      _interactionDraftTimers.remove(change.cardId)?.cancel();
-      _pendingInteractionDrafts.remove(change.cardId);
-      _interactionDraftRetries.remove(change.cardId);
-      _interactionDraftRevisions[change.cardId] = change.draft.revision;
-      emit(
-        state.copyWith(
-          interactionDraftConflicts: {
-            ...state.interactionDraftConflicts,
-            change.cardId: InteractionDraftConflict(
-              kind: change.kind,
-              cardId: change.cardId,
-              local: current,
-              remote: change.draft,
-            ),
-          },
-        ),
-      );
-      return;
-    }
-    _interactionDraftRevisions[change.cardId] = change.draft.revision;
-    emit(
-      _withInteractionDraft(
-        state,
-        change.kind,
-        change.cardId,
-        change.draft,
-      ).copyWith(
-        interactionDraftConflicts: _withoutInteractionDraftConflict(
-          state.interactionDraftConflicts,
-          change.cardId,
-        ),
-      ),
-    );
-  }
-
-  /// Запись черновика принята сервером.
-  void _onInteractionDraftSaved(
-    _InteractionDraftSaved event,
-    Emitter<ChatState> emit,
-  ) {
-    if (state.chatId != event.chatId) return;
-    final current = _interactionDraftOf(
-      state,
-      event.pending.kind,
-      event.cardId,
-    );
-    if (current == null) return;
-    if (event.draft.revision <= current.revision) {
-      _interactionDraftRevisions[event.cardId] = current.revision;
-      _rebasePendingInteractionDraft(event.cardId, current.revision);
-      return;
-    }
-    // Пока запрос летел, пользователь мог напечатать больше. Текст не
-    // откатываем, но ревизию двигаем: следующая запись должна приниматься.
-    final merged = current.text == event.draft.text
-        ? event.draft
-        : current.copyWith(revision: event.draft.revision);
-    _interactionDraftRevisions[event.cardId] = merged.revision;
-    _rebasePendingInteractionDraft(event.cardId, merged.revision);
-    emit(
-      _withInteractionDraft(state, event.pending.kind, event.cardId, merged),
-    );
-  }
-
   /// Поднимает ревизию ещё не отправленного черновика до принятой сервером.
   ///
   /// Пока запись летела, пользователь мог продолжить печатать. Следующая
@@ -1988,37 +1461,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     final pending = _pendingInteractionDrafts[cardId];
     if (pending == null || pending.revision >= revision) return;
     _pendingInteractionDrafts[cardId] = pending.withRevision(revision);
-  }
-
-  /// Сервер отклонил запись по устаревшей ревизии.
-  void _onInteractionDraftConflictFound(
-    _InteractionDraftConflictFound event,
-    Emitter<ChatState> emit,
-  ) {
-    if (state.chatId != event.pending.chatId) return;
-    final current = _interactionDraftOf(
-      state,
-      event.pending.kind,
-      event.pending.cardId,
-    );
-    if (current == null) return;
-    _interactionDraftTimers.remove(event.pending.cardId)?.cancel();
-    _pendingInteractionDrafts.remove(event.pending.cardId);
-    _interactionDraftRetries.remove(event.pending.cardId);
-    _interactionDraftRevisions[event.pending.cardId] = event.remote.revision;
-    emit(
-      state.copyWith(
-        interactionDraftConflicts: {
-          ...state.interactionDraftConflicts,
-          event.pending.cardId: InteractionDraftConflict(
-            kind: event.pending.kind,
-            cardId: event.pending.cardId,
-            local: current,
-            remote: event.remote,
-          ),
-        },
-      ),
-    );
   }
 
   /// Планирует запись черновика после короткой паузы.
@@ -2354,17 +1796,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     await _reload(emit);
   }
 
-  void _onEditFileChanges(
-    ChatEditFileChangesAnswered event,
-    Emitter<ChatState> emit,
-  ) {
-    final chatId = state.chatId;
-    if (chatId == null) return;
-    _locallyResolvedCards.add(event.requestId);
-    _hub.broker.resolveEditFileChanges(event.requestId, event.choice);
-    emit(_cardsSnapshot(state, chatId));
-  }
-
   Future<void> _onModelChanged(
     ChatModelChanged event,
     Emitter<ChatState> emit,
@@ -2422,195 +1853,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
     await _hub.settings.savePinnedModels(pins);
     emit(state.copyWith(pinnedModels: pins));
-  }
-
-  Future<void> _onQueueSendNow(
-    ChatQueueSendNow event,
-    Emitter<ChatState> emit,
-  ) async {
-    final session = _session;
-    if (session == null) return;
-    try {
-      await _promoteQueued(session, event.id);
-    } on Object catch (error) {
-      if (isOutboxTransportFailure(error)) {
-        await _enqueueQueueAction(
-          PendingActionKind.queuePromote,
-          event.id,
-          emit,
-        );
-        return;
-      }
-      // Причина уже записана в журнал: очередь остаётся прежней.
-      return;
-    }
-    // И успех, и отказ могли изменить очередь (успех — перестановкой, отказ —
-    // другим окном). Показываем снимок из сессии, не дожидаясь SSE.
-    emit(
-      state.copyWith(
-        queue: _visibleQueueItems(),
-        pendingActions: _outboxActions(state.chatId),
-      ),
-    );
-  }
-
-  Future<void> _onQueueRemoved(
-    ChatQueueRemoved event,
-    Emitter<ChatState> emit,
-  ) async {
-    try {
-      await _takeQueued(event.id);
-    } on Object catch (error) {
-      if (!isOutboxTransportFailure(error)) {
-        emit(state.copyWith(queue: _visibleQueueItems()));
-        return;
-      }
-      // Удаление из очереди обратимо: сервер хранит элемент и позицию. Undo
-      // доступно с любого устройства, а не только с этого экрана.
-      await _enqueueQueueAction(PendingActionKind.queueRemove, event.id, emit);
-      return;
-    }
-    emit(
-      state.copyWith(
-        queue: _visibleQueueItems(),
-        pendingActions: _outboxActions(state.chatId),
-      ),
-    );
-  }
-
-  Future<void> _onQueueEdited(
-    ChatQueueEdited event,
-    Emitter<ChatState> emit,
-  ) async {
-    final original = state.queue
-        .where((item) => item.id == event.id)
-        .firstOrNull;
-    final QueuedPrompt? item;
-    try {
-      // Правка возвращает текст в поле ввода. Записывать это как удаление
-      // очереди нельзя: «Отменить» вернуло бы элемент вторым способом.
-      item = await _takeQueued(event.id, undoable: false);
-    } on Object catch (error) {
-      if (!isOutboxTransportFailure(error)) {
-        emit(state.copyWith(queue: _visibleQueueItems()));
-        return;
-      }
-      // Текст уже есть в снимке очереди: возвращаем его в поле сразу, а
-      // удаление на сервере уйдёт после восстановления связи. Правка не
-      // должна попасть в журнал undo: элемент вернулся в поле ввода.
-      await _enqueueQueueAction(
-        PendingActionKind.queueRemove,
-        event.id,
-        emit,
-        undoable: false,
-      );
-      final restored = original;
-      if (restored == null) return;
-      emit(
-        _pushDraft(
-          state.copyWith(pendingActions: _outboxActions(state.chatId)),
-          ChatDraft(
-            text: restored.text,
-            attachments: state.attachments,
-            mentions: restored.mentions,
-          ),
-        ),
-      );
-      return;
-    }
-    final fresh = state.copyWith(
-      queue: _visibleQueueItems(),
-      pendingActions: _outboxActions(state.chatId),
-    );
-    if (item == null) {
-      emit(fresh);
-      return;
-    }
-    emit(
-      _pushDraft(
-        fresh,
-        ChatDraft(
-          text: item.text,
-          attachments: state.attachments,
-          mentions: item.mentions,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _promoteQueued(ChatSessionApi session, String itemId) async {
-    final revision = session.queueRevision;
-    try {
-      await session.promoteQueued(itemId, expectedRevision: revision);
-    } on Object catch (error, stack) {
-      if (isOutboxTransportFailure(error)) rethrow;
-      AppLog.root.warning('cannot promote queued prompt', error, stack);
-    }
-  }
-
-  Future<QueuedPrompt?> _takeQueued(
-    String itemId, {
-    bool undoable = true,
-  }) async {
-    final session = _session;
-    if (session == null) return null;
-    final revision = session.queueRevision;
-    try {
-      return await session.takeQueued(
-        itemId,
-        expectedRevision: revision,
-        undoable: undoable,
-      );
-    } on Object catch (error, stack) {
-      if (isOutboxTransportFailure(error)) rethrow;
-      AppLog.root.warning('cannot take queued prompt', error, stack);
-      return null;
-    }
-  }
-
-  /// Сохраняет действие очереди на устройстве и показывает его в доке.
-  ///
-  /// «Убрать» и «изменить» должны сразу убрать элемент с экрана, даже если
-  /// DELETE уйдёт позже: скрытие выводится из самого действия (см.
-  /// [_visibleQueueItems]), а не запоминается в состоянии. Если элемент к тому
-  /// времени исчезнет на сервере, запись объяснит отмену.
-  Future<void> _enqueueQueueAction(
-    PendingActionKind kind,
-    String itemId,
-    Emitter<ChatState> emit, {
-    bool undoable = true,
-  }) async {
-    final store = outbox;
-    final chatId = state.chatId;
-    if (store == null || chatId == null || _session == null) return;
-    final item = state.queue.where((entry) => entry.id == itemId).firstOrNull;
-    final action = switch (kind) {
-      PendingActionKind.queuePromote => PendingAction.queuePromote(
-        id: const Uuid().v4(),
-        profileId: outboxProfile,
-        chatId: chatId,
-        createdAt: DateTime.now().toUtc(),
-        itemId: itemId,
-        text: item?.text ?? '',
-      ),
-      _ => PendingAction.queueRemove(
-        id: const Uuid().v4(),
-        profileId: outboxProfile,
-        chatId: chatId,
-        createdAt: DateTime.now().toUtc(),
-        itemId: itemId,
-        text: item?.text ?? '',
-        undoable: undoable,
-      ),
-    };
-    await store.enqueue(action);
-    if (isClosed) return;
-    emit(
-      state.copyWith(
-        queue: _visibleQueueItems(),
-        pendingActions: _outboxActions(chatId),
-      ),
-    );
   }
 
   Future<void> _onCompactRequested(
@@ -3086,46 +2328,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  Future<void> _onConflictKeepLocal(
-    ChatDraftConflictKeepLocal event,
-    Emitter<ChatState> emit,
-  ) async {
-    final chatId = state.chatId;
-    if (chatId == null) return;
-    await _drafts.keepLocal(chatId, kind: state.draftConflict?.kind);
-    final next = _drafts.conflictFor(chatId);
-    emit(state.copyWith(draftConflict: next, clearDraftConflict: next == null));
-  }
-
-  void _onConflictAcceptRemote(
-    ChatDraftConflictAcceptRemote event,
-    Emitter<ChatState> emit,
-  ) {
-    final chatId = state.chatId;
-    if (chatId == null) return;
-    final conflict = state.draftConflict;
-    _drafts.acceptRemote(chatId, kind: conflict?.kind);
-    final next = _drafts.conflictFor(chatId);
-    // Для черновика композера сразу показываем серверный текст. Для правок
-    // сообщений источник — хранилище; достаточно убрать баннер и перерисовать.
-    if (conflict?.kind == DraftConflictKind.draft) {
-      final base = state.copyWith(
-        draftConflict: next,
-        clearDraftConflict: next == null,
-      );
-      emit(_pushDraft(base, _drafts.of(chatId)));
-    } else {
-      emit(
-        state.copyWith(draftConflict: next, clearDraftConflict: next == null),
-      );
-    }
-  }
-
-  void _onConflictChanged(_ConflictChanged event, Emitter<ChatState> emit) {
-    final next = _drafts.conflictFor(event.conflict.chatId);
-    emit(state.copyWith(draftConflict: next, clearDraftConflict: next == null));
-  }
-
   ClientSessionApi? get _sessions {
     final Object hub = _hub;
     return hub is ClientSessionApi ? hub : null;
@@ -3472,66 +2674,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     }
   }
 
-  Future<void> _onHandoffChanged(
-    _HandoffChanged event,
-    Emitter<ChatState> emit,
-  ) async {
-    final change = event.event;
-    switch (change) {
-      case ClientHandoffAccepted():
-        // Точка продолжения записана в настройки до подтверждения (см.
-        // ChatListCubit.acceptHandoff). Читаем её до обновления владения:
-        // лента уже открытого чата должна перейти туда же, а не остаться на
-        // прежнем месте. Пиксельную позицию протокол не переносит.
-        final restore = change.byCurrentSession && state.chatId == change.chatId
-            ? await _readAnchor(change.chatId, _lastKnownSeq(state))
-            : null;
-        if (isClosed) return;
-        if (change.mode == ClientHandoffMode.mirror) {
-          // Зеркало не забирает управление, но позицию принимает так же.
-          if (restore != null && state.chatId == change.chatId) {
-            _emitRestoreAnchor(emit, restore);
-          }
-          return;
-        }
-        final releaseId = change.canRelease ? change.handoffId : null;
-        if (change.byCurrentSession) {
-          _handoffOwners.remove(change.chatId);
-        } else {
-          _handoffOwners[change.chatId] = (
-            deviceName: change.toDeviceName,
-            releaseId: releaseId,
-          );
-        }
-        if (state.chatId != change.chatId) return;
-        final next = change.byCurrentSession
-            ? state.copyWith(clearHandedOffTo: true)
-            : state.copyWith(
-                handedOffTo: change.toDeviceName,
-                handedOffHandoffId: releaseId,
-                clearHandedOffHandoffId: releaseId == null,
-              );
-        emit(
-          restore == null
-              ? next
-              : next.copyWith(
-                  restoreAnchorSeq: restore,
-                  restoreAnchorRevision: state.restoreAnchorRevision + 1,
-                ),
-        );
-      case ClientHandoffEnded():
-        _handoffOwners.remove(change.chatId);
-        if (state.chatId != change.chatId) return;
-        emit(state.copyWith(clearHandedOffTo: true));
-      case ClientHandoffRequested():
-      case ClientHandoffDeclined():
-      case ClientHandoffCancelled():
-        // Входящий запрос показывает оболочка, а отказ и отмена касаются
-        // исходящего запроса источника. Экран чата это не меняет.
-        break;
-    }
-  }
-
   /// Просит ленту открытого чата перейти к сохранённой позиции.
   ///
   /// Отдельный номер запроса нужен, чтобы переход сработал и тогда, когда
@@ -3546,37 +2688,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
     );
   }
 
-  /// Применяет владельца чата к состоянию экрана.
-  ///
-  /// Владелец приходит из снимка, который мог быть запрошен для другого чата:
-  /// чужую запись к открытому экрану не применяем.
-  void _applyHandoffOwner(
-    ClientHandoffOwnerView? owner,
-    Emitter<ChatState> emit,
-  ) {
-    if (owner != null && owner.chatId != state.chatId) return;
-    if (owner == null || owner.ownedByCurrent) {
-      _handoffOwners.remove(state.chatId);
-      if (state.handedOff) emit(state.copyWith(clearHandedOffTo: true));
-      return;
-    }
-    final releaseId = owner.canRelease ? owner.handoffId : null;
-    _handoffOwners[owner.chatId] = (
-      deviceName: owner.ownerDeviceName,
-      releaseId: releaseId,
-    );
-    if (state.handedOffTo != owner.ownerDeviceName ||
-        state.handedOffHandoffId != releaseId) {
-      emit(
-        state.copyWith(
-          handedOffTo: owner.ownerDeviceName,
-          handedOffHandoffId: releaseId,
-          clearHandedOffHandoffId: releaseId == null,
-        ),
-      );
-    }
-  }
-
   List<ClientSessionView> _otherSessions(String? chatId) {
     if (chatId == null) return const [];
     return [
@@ -3586,37 +2697,6 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
             session.online)
           session,
     ];
-  }
-
-  void _onSessionsChanged(_SessionsChanged event, Emitter<ChatState> emit) {
-    _sessionsList = event.sessions;
-    // Манифест принадлежит текущему экрану: сервер мог принять обновление
-    // возможностей без рукопожатия. Раньше карточка жила со статичным
-    // набором, поэтому выданная камера или потерянные действия не доходили
-    // до открытого чата. Снимок приходит вместе с присутствием.
-    final current = _currentSession();
-    final capabilities = current?.capabilities;
-    final revision = current?.capabilitiesRevision ?? 0;
-    final previousRevision = _capabilitiesRevision;
-    final capabilitiesChanged =
-        capabilities != null &&
-        (capabilities != state.capabilities ||
-            (previousRevision != null && revision != previousRevision));
-    if (current != null) _capabilitiesRevision = revision;
-    emit(
-      state.copyWith(
-        capabilities: capabilities ?? state.capabilities,
-        clientSessions: _sessionsList,
-        otherSessions: _otherSessions(state.chatId),
-      ),
-    );
-    // Перечитываем карточки без закрытия чата: уже показанная карточка должна
-    // получить diff после появления `diffView` и перестать предлагать
-    // действия после потери `approvalActions`.
-    final chatId = state.chatId;
-    if (capabilitiesChanged && chatId != null) {
-      unawaited(_refreshCardsForCapabilities(chatId));
-    }
   }
 
   /// Текущая клиентская сессия из последнего снимка присутствия.
@@ -3917,6 +2997,186 @@ class ChatBloc extends Bloc<ChatEvent, ChatState> {
       ),
     );
   }
+}
+
+/// Блок экрана чата. Очередь, черновик, карточки и присутствие — в контроллерах.
+class ChatBloc extends ChatBlocBase {
+  ChatBloc(
+    super._hub,
+    super._bus,
+    super._drafts, {
+    super.seedChat,
+    super.seedHosts = const [],
+    super.onChatCreated,
+    super.initialState,
+    super.modelRuntime,
+    super.settings,
+    super.outbox,
+    super.outboxProfile = ChatOutbox.defaultProfile,
+    super.capabilities = DeviceCapabilities.legacy,
+  }) {
+    _queue = _ChatQueueController(this);
+    _draft = _ChatDraftController(this);
+    _cards = _ChatCardController(this);
+    _presence = _ChatPresenceController(this);
+    _draftTextSub = _drafts.textChanges.listen(_presence._onRemoteDraftText);
+    _draftCursorSub = _drafts.cursorChanges.listen(_presence._onDraftCursors);
+    on<ChatOpenEvent>(_onOpenEvent, transformer: _sequential());
+    on<ChatDraftEdited>(_draft._onDraftEdited);
+    on<ChatAttachmentsAdded>(_draft._onAttachmentsAdded);
+    on<ChatAttachmentRemoved>(_draft._onAttachmentRemoved);
+    on<ChatSubmitted>(_onSubmitted);
+    on<ChatPendingActionCancelled>(_onPendingActionCancelled);
+    on<ChatStopped>((_, _) async {
+      // Наблюдатель не останавливает общий ход: это действие изменило бы чат,
+      // которым управляет другой экран.
+      if (state.readOnly) return;
+      _locallyStopped = state.isRunning;
+      await _session?.stop();
+    });
+    on<ChatPauseRequested>((_, emit) async {
+      // Наблюдатель не управляет общим ходом: пауза изменила бы чат, которым
+      // владеет другой экран, как и Stop.
+      if (state.readOnly || !state.isRunning) return;
+      emit(state.copyWith(pauseRequested: true));
+      await _session?.pause();
+    });
+    on<ChatDraftConflictKeepLocal>(_draft._onConflictKeepLocal);
+    on<ChatDraftConflictAcceptRemote>(_draft._onConflictAcceptRemote);
+    on<_ConflictChanged>(_draft._onConflictChanged);
+    on<_SessionsChanged>(_presence._onSessionsChanged);
+    on<_HandoffChanged>(
+      _presence._onHandoffChanged,
+      transformer: _sequential(),
+    );
+    on<_HandoffOwnerChanged>(
+      (event, emit) => _presence._applyHandoffOwner(event.owner, emit),
+    );
+    on<ChatContinued>((_, _) async => _session?.continueAfterStepLimit());
+    on<ChatRecoveryDismissed>((_, emit) async {
+      await _session?.dismissRecovery();
+      if (isClosed) return;
+      emit(state.copyWith(clearRecovery: true, paused: false));
+      await _reload(emit);
+    });
+    on<ChatRegenerateRequested>((_, _) async {
+      await _session?.regenerateLast();
+    });
+    on<ChatForkRequested>(_onFork);
+    on<ChatSideChatRequested>(_onSideChat);
+    on<ChatApprovalAnswered>(_cards._onApproval);
+    on<ChatQuestionAnswered>(_cards._onQuestion);
+    on<ChatInteractionDraftEdited>(_cards._onInteractionDraftEdited);
+    on<ChatInteractionDraftKeepLocal>(_cards._onInteractionDraftKeepLocal);
+    on<ChatInteractionDraftAcceptRemote>(
+      _cards._onInteractionDraftAcceptRemote,
+    );
+    on<_InteractionDraftChanged>(_cards._onInteractionDraftChanged);
+    on<_InteractionDraftSaved>(_cards._onInteractionDraftSaved);
+    on<_InteractionDraftConflictFound>(_cards._onInteractionDraftConflictFound);
+    on<ChatMessageEdited>(_onEdited);
+    on<ChatDeletedAfter>(_onDeletedAfter);
+    on<ChatModelChanged>(_onModelChanged);
+    on<ChatReasoningChanged>(_onReasoningChanged);
+    on<ChatModelPinToggled>(_onModelPinToggled);
+    on<ChatPolicyChanged>(_onPolicyChanged);
+    on<ChatHostChanged>(_onHostChanged);
+    on<ChatHostHandoffApplied>(_onHostHandoffApplied);
+    on<ChatWorkspaceChanged>(_onWorkspaceChanged);
+    on<ChatWorkspaceTrusted>(_onTrusted);
+    on<ChatRunStopRequested>(_onRunStop);
+    on<ChatRunControlTakeRequested>(_onRunControlTake);
+    on<ChatRunControlReleaseRequested>(_onRunControlRelease);
+    on<ChatEditFileChangesAnswered>(_cards._onEditFileChanges);
+    on<ChatQueueSendNow>(_queue._onQueueSendNow);
+    on<ChatQueueRemoved>(_queue._onQueueRemoved);
+    on<ChatQueueEdited>(_queue._onQueueEdited);
+    on<ChatCompactRequested>(_onCompactRequested);
+    on<ChatReadRequested>(_onReadRequested);
+    on<ChatDailyBudgetChanged>(_onDailyBudgetChanged);
+    on<_SessionEvent>(_onSessionEvent);
+    on<_OutboxChanged>(_onOutboxChanged);
+    on<_Reconnect>(_onReconnect);
+    on<_LiveChunk>(_onLiveChunk);
+    on<_LiveFlush>(_onLiveFlush);
+    on<_Refresh>(_onRefresh);
+    on<_ResolutionReceived>(_onResolutionReceived);
+    on<ChatActionNoticeDismissed>(
+      (event, emit) => emit(
+        state.copyWith(
+          actionNotices: [
+            for (final notice in state.actionNotices)
+              if (notice.id != event.noticeId) notice,
+          ],
+        ),
+      ),
+    );
+    on<_ActionNoticeExpired>((event, emit) {
+      _actionNoticeTimers.remove(event.noticeId)?.cancel();
+      emit(
+        state.copyWith(
+          actionNotices: [
+            for (final notice in state.actionNotices)
+              if (notice.id != event.noticeId) notice,
+          ],
+        ),
+      );
+    });
+    on<_StepsChanged>(_onStepsChanged);
+    on<_PinnedChanged>(_onPinnedChanged);
+    on<_DefaultModelChanged>(_onDefaultModelChanged);
+    on<_CatalogChanged>((event, emit) {
+      final limit = ChatBlocBase._contextLimitOf(
+        state.chat,
+        event.catalog,
+        state.defaultModelId,
+      );
+      emit(
+        state.copyWith(
+          catalog: event.catalog,
+          contextLimit: limit,
+          clearContextLimit: limit == null,
+          contextWindowKnown: limit != null,
+        ),
+      );
+    });
+    on<_HostsChanged>(
+      (event, emit) => emit(state.copyWith(hosts: event.hosts)),
+    );
+    on<_SideChatsChanged>((event, emit) {
+      if (state.chatId != event.chatId) return;
+      emit(state.copyWith(sideChats: event.chats));
+    });
+    // Переподключение важно и до открытия чата: снимок владельца читается по
+    // событию, а пропустить его из-за порядка подписок нельзя.
+    if (_hub case final ChatReconnectApi reconnect) {
+      _reconnectSub = reconnect.reconnects.listen(
+        (_) => add(const _Reconnect()),
+      );
+      _resumeSub = reconnect.resumes.listen((_) {
+        // Поток догнал журнал: загруженный чат обновят повторённые события.
+        // Снимок чата в журнал не попадает. Если же снимок не успел прийти до
+        // обрыва, без перечитывания экран остался бы пустым.
+        if (!_chatLoaded) {
+          add(const _Reconnect());
+          return;
+        }
+        // Полные CRDT-снимки не журналируются (они слишком тяжёлые и частые),
+        // поэтому открытый черновик перечитываем отдельно: иначе набранное
+        // другим устройством во время короткого обрыва не появилось бы.
+        final chatId = state.chatId;
+        if (chatId != null && !state.unsaved) {
+          unawaited(_refreshDraft(chatId));
+        }
+      });
+    }
+    _outboxSub = outbox?.changes.listen((_) => add(const _OutboxChanged()));
+  }
+
+  late final _ChatQueueController _queue;
+  late final _ChatDraftController _draft;
+  late final _ChatCardController _cards;
+  late final _ChatPresenceController _presence;
 }
 
 final class _ConflictChanged extends ChatEvent {

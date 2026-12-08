@@ -18,7 +18,6 @@
 | PW-025 | P2 | todo | Убрать dependency_overrides для equatable |
 | PW-026 | P2 | частично | Динамический манифест возможностей устройства |
 | PW-027 | P2 | todo | Разделение native/web приложения по пакетам |
-| PW-028 | P2 | todo | Разделение крупных файлов HTTP API, клиента и чата |
 
 ## P1
 
@@ -371,44 +370,3 @@ upload) и C9 (mirror mode). Полная политика подтвержде�
 
 **Ссылки:** [DICTATION.md](DICTATION.md), [DAEMON.md](DAEMON.md),
 [PACKAGING.md](PACKAGING.md), [DEPENDENCIES.md](DEPENDENCIES.md).
-
-### PW-028. Разделение крупных файлов HTTP API, клиента и чата
-
-**Статус:** todo. Это архитектурная задача, а не точечная правка.
-
-**Проблема.** Несколько файлов выросли настолько, что правка одного маршрута
-или состояния требует прокрутки тысяч строк и повышает риск конфликтов:
-
-- `packages/pw_server/lib/src/api/api_server.dart` — около 11,4 тыс. строк,
-  десятки маршрутов, SSE, речь, companion и guest handoff в одном классе;
-- `packages/pw_client/lib/src/remote_agent_api.dart` — около 7,8 тыс. строк;
-- `lib/features/chat/presentation/bloc/chat_bloc.dart` — около 4 тыс. строк;
-- `packages/pw_server/test/api_server_test.dart` — около 10,6 тыс. строк.
-
-Файлы компилируются и проходят анализатор; проблема в сопровождении и
-локальности изменений, а не в текущем поведении.
-
-**Что сделать.**
-- Вынести из `ApiServer` группы маршрутов в отдельные модули по доменам:
-  чаты, проекты, клиенты/устройства, речь, companion, guest handoff.
-  Общий слой оставить для авторизации, лимитов, CORS, аудита и SSE.
-- Разделить `RemoteAgentApi` по тем же доменам, сохранив один публичный
-  фасад и совместимость `AgentApi`/`ChatApi`.
-- Вынести независимые части `ChatBloc` (очередь, карточки, черновик,
-  присутствие) в отдельные классы-помощники с тестами.
-- Разбить `api_server_test.dart` по доменам, не теряя существующий набор
-  проверок.
-
-**Критерии приёмки.**
-- Каждый новый модуль отвечает за один домен и не импортирует остальные
-  маршруты.
-- Публичные интерфейсы не меняются без необходимости; клиенты и демон
-  продолжают собираться.
-- `flutter analyze`, DCM, тесты пакетов и `flutter test` проходят.
-- Поведение и набор тестов сохраняются: разделение не должно менять ответы
-  API.
-
-**Файлы:** `packages/pw_server/lib/src/api/api_server.dart`,
-`packages/pw_client/lib/src/remote_agent_api.dart`,
-`lib/features/chat/presentation/bloc/chat_bloc.dart`,
-`packages/pw_server/test/api_server_test.dart`.
