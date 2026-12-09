@@ -50,6 +50,19 @@ final class HostRoutes {
     kernel.kJson(request.response, HttpStatus.noContent, {});
   }
 
+  /// Один каталог Host для файлового менеджера. Путь передаётся в query,
+  /// чтобы имена с пробелами и `?` не нужно было кодировать в теле GET.
+  Future<void> browseDirectory(HttpRequest request, String id) async {
+    final path = request.uri.queryParameters['path'];
+    final directory = await kernel.kRequireHostsApi().browseDirectory(
+      id,
+      path: path,
+    );
+    kernel.kJson(request.response, HttpStatus.ok, {
+      'directory': directory.toJson(),
+    });
+  }
+
   Future<void> trustHost(HttpRequest request, String hostId) async {
     final body = await kernel.kBody(request);
     final workspace = kernel.kString(body, 'workspace');

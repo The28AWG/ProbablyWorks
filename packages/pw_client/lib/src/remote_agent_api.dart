@@ -43,6 +43,7 @@ import 'package:pw_agent/agent/domain/device_capabilities.dart';
 import 'package:pw_agent/agent/domain/device_push.dart';
 import 'package:pw_agent/agent/domain/dictation_edit.dart';
 import 'package:pw_agent/agent/domain/draft_crdt.dart';
+import 'package:pw_agent/agent/domain/host_directory.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
 import 'package:pw_agent/agent/domain/notification_pause.dart';
 import 'package:pw_agent/agent/domain/project.dart';

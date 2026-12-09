@@ -245,6 +245,24 @@ mixin RemoteChatMethods on RemoteAgentCore {
     ];
   }
 
+  Future<HostDirectory> browseDirectory(String hostId, {String? path}) async {
+    final query = Uri(
+      queryParameters: {if (path != null && path.isNotEmpty) 'path': path},
+    ).query;
+    final json = await _get(
+      '/hosts/$hostId/files${query.isEmpty ? '' : '?$query'}',
+    );
+    final directory = json['directory'];
+    if (directory is! Map) {
+      throw const AgentApiException(
+        502,
+        'browse_failed',
+        'host returned an invalid directory',
+      );
+    }
+    return HostDirectory.fromJson(Map<String, dynamic>.from(directory));
+  }
+
   Stream<List<Chat>> watchChats() =>
       _watchStateList(load: chats, relevant: (area) => area == 'chats');
 

@@ -4,8 +4,25 @@ import 'package:material_ui/material_ui.dart';
 import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/features/chat/presentation/widgets/host_handoff_dialog.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
+import 'package:pw_agent/core/domain/host.dart';
+
+/// Файловый менеджер в этих сценариях не открывается.
+final class _UnusedHostsApi implements HostsApi {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('HostsApi is not used in the handoff test');
+}
+
+final _targetHost = Host(
+  id: 'ssh1',
+  name: 'prod-server',
+  kind: HostKind.ssh,
+  createdAt: DateTime(2026),
+  updatedAt: DateTime(2026),
+);
 
 HostHandoffPreview _preview({
   HostHandoffIssue? issue,
@@ -45,7 +62,8 @@ void main() {
       _Host(
         HostHandoffDialog(
           sourceHostName: 'Local',
-          targetHostName: 'prod-server',
+          targetHost: _targetHost,
+          hostsApi: _UnusedHostsApi(),
           check: (_) async => _preview(issue: HostHandoffIssue.targetNotEmpty),
           transfer: (_) async => throw UnimplementedError(),
         ),
@@ -69,7 +87,8 @@ void main() {
         Builder(
           builder: (context) => HostHandoffDialog(
             sourceHostName: 'Local',
-            targetHostName: 'prod-server',
+            targetHost: _targetHost,
+            hostsApi: _UnusedHostsApi(),
             check: (_) async => _preview(),
             transfer: (path) async {
               requested = path;

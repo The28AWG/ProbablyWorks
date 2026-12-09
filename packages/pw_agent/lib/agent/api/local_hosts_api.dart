@@ -1,7 +1,9 @@
 import 'package:injectable/injectable.dart';
 import 'package:pw_agent/agent/api/hosts_api.dart';
+import 'package:pw_agent/agent/domain/host_directory.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_agent/agent/workspace/host_directory_service.dart';
 import 'package:pw_agent/core/data/host_repository.dart';
 import 'package:pw_agent/core/data/virtual_host_provisioner.dart';
 import 'package:pw_agent/core/domain/host.dart';
@@ -15,7 +17,8 @@ final class LocalHostsApi implements HostsApi {
     this._hosts,
     this._secrets,
     this._diagnostics,
-    this._virtual, [
+    this._virtual,
+    this._directories, [
     this._changes,
   ]);
 
@@ -23,6 +26,7 @@ final class LocalHostsApi implements HostsApi {
   final SecretStore _secrets;
   final HostDiagnostics _diagnostics;
   final VirtualHostProvisioner _virtual;
+  final HostDirectoryService _directories;
   final DomainChangeBus? _changes;
 
   @override
@@ -72,4 +76,8 @@ final class LocalHostsApi implements HostsApi {
     // показать новую задержку или ошибку, а не жить до ручного обновления.
     _changes?.publish(SharedResource.hosts);
   }
+
+  @override
+  Future<HostDirectory> browseDirectory(String hostId, {String? path}) =>
+      _directories.browse(hostId, path: path);
 }

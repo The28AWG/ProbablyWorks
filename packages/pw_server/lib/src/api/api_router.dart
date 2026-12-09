@@ -207,6 +207,9 @@ final class ApiRouter {
         if (rest.length == 2 && rest[1] == 'test' && request.method == 'POST') {
           return hostRoutes.testHost(request, rest.first);
         }
+        if (rest.length == 2 && rest[1] == 'files' && request.method == 'GET') {
+          return hostRoutes.browseDirectory(request, rest.first);
+        }
         if (rest.length == 2 && rest[1] == 'trust' && request.method == 'PUT') {
           return hostRoutes.trustHost(request, rest.first);
         }

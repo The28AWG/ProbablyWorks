@@ -56,6 +56,7 @@ final class VirtualOpExecutor {
       return await switch (op) {
         HostInfoOp() => _hostInfo(dir),
         ListDirOp(:final path) => _listDir(path, dir),
+        BrowseDirOp(:final path) => _browseDir(path, dir),
         ReadFileOp(
           :final path,
           :final offset,
@@ -203,6 +204,56 @@ final class VirtualOpExecutor {
         now: now,
         owner: vfsAccountName(node.uid, _profile.user),
       );
+
+  /// Список для файлового менеджера. Формат вывода описан у [BrowseDirOp].
+  ///
+  /// Проверки доступа совпадают с реальным Host: войти в каталог можно только
+  /// с правами чтения и обхода. Симлинк на каталог показывается каталогом, а
+  /// битая ссылка — отдельной записью без доступа.
+  Future<VirtualOpResult> _browseDir(String path, String dir) async {
+    final target = _expand(path);
+    final link = await _fs.stat(target, cwd: dir, followLast: false);
+    if (link == null) {
+      return VirtualOpResult.fail('PW_BROWSE:not_found', code: 10);
+    }
+    final node = link.kind == VfsNodeKind.symlink
+        ? await _fs.stat(target, cwd: dir)
+        : link;
+    if (node == null || node.kind != VfsNodeKind.dir) {
+      return VirtualOpResult.fail('PW_BROWSE:not_a_directory', code: 11);
+    }
+    if (!vfsAllows(node, VfsAccess.read) ||
+        !vfsAllows(node, VfsAccess.execute)) {
+      return VirtualOpResult.fail('PW_BROWSE:permission_denied', code: 12);
+    }
+    final canonical = await _fs.realpath(target, cwd: dir);
+    final children = await _fs.list(canonical);
+    final buffer = StringBuffer()..write('@@@\t$canonical\u0000');
+    for (final child in children) {
+      final childTarget = child.kind == VfsNodeKind.symlink
+          ? await _fs.stat(child.path)
+          : child;
+      final isDirectory = childTarget?.kind == VfsNodeKind.dir;
+      final kind = switch (child.kind) {
+        VfsNodeKind.symlink => isDirectory ? 'D' : 'L',
+        VfsNodeKind.file => 'F',
+        VfsNodeKind.dir => 'D',
+      };
+      // Симлинк читается как его цель, битая ссылка — как «нет доступа»:
+      // реальный скрипт проверяет `[ -r ]` по ссылке, а не по самому имени.
+      final readable = isDirectory
+          ? vfsAllows(childTarget!, VfsAccess.read) &&
+                vfsAllows(childTarget, VfsAccess.execute)
+          : childTarget != null && vfsAllows(childTarget, VfsAccess.read);
+      final hidden = child.name.startsWith('.');
+      final linkFlag = child.kind == VfsNodeKind.symlink;
+      buffer.write(
+        '$kind\t${readable ? 1 : 0}\t${linkFlag ? 1 : 0}\t'
+        '${hidden ? 1 : 0}\t${child.name}\u0000',
+      );
+    }
+    return VirtualOpResult.text(buffer.toString());
+  }
 
   /// `stat`-подобный вывод: `dir <mtime>` или `file <mtime>`. Пути нет — код 1 без вывода.
   Future<VirtualOpResult> _stat(String path, String dir) async {

@@ -121,6 +121,7 @@ GET    /api/v1/hosts
 PUT    /api/v1/hosts/{id}
 DELETE /api/v1/hosts/{id}
 POST   /api/v1/hosts/{id}/test
+GET    /api/v1/hosts/{id}/files?path=...  один каталог Host для выбора рабочей папки
 PUT    /api/v1/hosts/{id}/trust
 GET    /api/v1/chats
 POST   /api/v1/chats                 {"hostId": "local"}

@@ -19,6 +19,7 @@ class ShellAdapter {
   String compile(HostOp op) => switch (op) {
     HostInfoOp() => hostInfo(),
     ListDirOp(:final path) => listDir(path),
+    BrowseDirOp(:final path) => browseDir(path),
     ReadFileOp(
       :final path,
       :final offset,
@@ -410,6 +411,67 @@ while ($true) {
   static const _listDirPs = r'''
 Get-ChildItem -Force -LiteralPath __PATH__ -ErrorAction Stop |
   ForEach-Object { '{0} {1,12} {2}' -f $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), $(if ($_.PSIsContainer) { '<dir>' } else { $_.Length }), $_.Name }
+''';
+
+  /// Каталог для файлового менеджера. Формат вывода описан у [BrowseDirOp].
+  ///
+  /// На POSIX имена перебирает сама оболочка: глобы `./*`, `./.[!.]*` и
+  /// `./..?*` покрывают все записи, включая скрытые, не запуская процесс на
+  /// каждый файл. Ошибки кодируются маркером `PW_BROWSE:`, чтобы локализация
+  /// `cd` не влияла на разбор.
+  String browseDir(String path) => _windows
+      ? powershell(
+          '$_consoleUtf8${_browseDirPs.replaceAll('__PATH__', psQuote(path))}',
+        )
+      : _browseDirPosix.replaceAll('__PATH__', quotePath(path));
+
+  static const _browseDirPosix = r'''
+p=__PATH__
+if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo 'PW_BROWSE:not_found' >&2; exit 10; fi
+if [ ! -d "$p" ]; then echo 'PW_BROWSE:not_a_directory' >&2; exit 11; fi
+if [ ! -r "$p" ] || [ ! -x "$p" ]; then echo 'PW_BROWSE:permission_denied' >&2; exit 12; fi
+cd -- "$p" || { echo 'PW_BROWSE:permission_denied' >&2; exit 12; }
+printf '@@@\t%s\000' "$(pwd -P)" || exit 13
+for f in ./* ./.[!.]* ./..?*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  n=${f#./}
+  if [ -d "$f" ]; then k=D; elif [ -L "$f" ]; then k=L; elif [ -f "$f" ]; then k=F; else k=O; fi
+  if [ -L "$f" ]; then s=1; else s=0; fi
+  case "$n" in .*) h=1;; *) h=0;; esac
+  if [ -d "$f" ]; then
+    if [ -r "$f" ] && [ -x "$f" ]; then r=1; else r=0; fi
+  else
+    if [ -r "$f" ]; then r=1; else r=0; fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\000' "$k" "$r" "$s" "$h" "$n"
+done
+exit 0
+''';
+
+  static const _browseDirPs = r'''
+$ErrorActionPreference = 'Stop'
+$p = __PATH__
+if (-not (Test-Path -LiteralPath $p)) { [Console]::Error.WriteLine('PW_BROWSE:not_found'); exit 10 }
+if (-not (Test-Path -LiteralPath $p -PathType Container)) { [Console]::Error.WriteLine('PW_BROWSE:not_a_directory'); exit 11 }
+try { $items = @(Get-ChildItem -Force -LiteralPath $p -ErrorAction Stop) }
+catch { [Console]::Error.WriteLine('PW_BROWSE:permission_denied'); exit 12 }
+$resolved = (Resolve-Path -LiteralPath $p).ProviderPath -replace '\\', '/'
+[Console]::Out.Write("@@@`t$resolved`0")
+foreach ($item in $items) {
+  $isDir = [bool]$item.PSIsContainer
+  $isLink = $null -ne $item.LinkType
+  if ($isDir) { $kind = 'D' } elseif ($isLink) { $kind = 'L' } else { $kind = 'F' }
+  if ($isLink) { $link = '1' } else { $link = '0' }
+  if (($item.Attributes -band [IO.FileAttributes]::Hidden) -ne 0) { $hidden = '1' } else { $hidden = '0' }
+  $readable = '1'
+  if ($isDir) {
+    try {
+      $entries = [IO.Directory]::EnumerateFileSystemEntries($item.FullName).GetEnumerator()
+      try { [void]$entries.MoveNext() } finally { $entries.Dispose() }
+    } catch { $readable = '0' }
+  }
+  [Console]::Out.Write("$kind`t$readable`t$link`t$hidden`t$($item.Name)`0")
+}
 ''';
 
   /// Чтение текстового файла по строкам. Вывод: заголовок с числом строк и байтов, строки с номерами

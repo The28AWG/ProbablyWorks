@@ -45,6 +45,10 @@ abstract final class ClientSettingsKeys {
   /// включено; выключение хранится как `'false'`.
   static const showRecentChats = 'showRecentChats';
 
+  /// Скрывать записи, начинающиеся с точки, в файловом менеджере хоста.
+  /// Отсутствие значения — скрывать; показ хранится как `'false'`.
+  static const hideHiddenHostEntries = 'hideHiddenHostEntries';
+
   /// Одноразовый перенос секретов GUI в keyring локального демона.
   static const daemonSecretsMigrated = 'daemonSecretsMigrated';
 
@@ -95,6 +99,7 @@ abstract final class ClientSettingsKeys {
     modelSort,
     attentionDigestEnabled,
     showRecentChats,
+    hideHiddenHostEntries,
     dictationSmart,
     dictationDebug,
     dictationMicrophone,

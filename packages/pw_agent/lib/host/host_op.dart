@@ -29,6 +29,25 @@ final class ListDirOp extends HostOp {
   String get label => 'list $path';
 }
 
+/// Каталог для файлового менеджера: машинный список без разбора `ls`.
+///
+/// Вывод: записи через NUL. Первая — `@@@\t<канонический путь>`. Дальше
+/// `тип\tчтение\tсимлинк\tскрытый\tимя`, где тип `D` — каталог, `F` — файл,
+/// `L` — симлинк не на каталог, `O` — прочее. Имя стоит последним, поэтому
+/// табы и переводы строк в нём не ломают разбор.
+///
+/// Ошибки до записи помечаются в stderr как `PW_BROWSE:<код>`, чтобы сервис
+/// не зависел от локали сообщений `cd` и `Get-ChildItem`. Коды: `not_found`,
+/// `not_a_directory`, `permission_denied`, `failed`.
+final class BrowseDirOp extends HostOp {
+  const BrowseDirOp(this.path);
+
+  final String path;
+
+  @override
+  String get label => 'browse $path';
+}
+
 /// Чтение текстового файла по строкам с курсором. Формат вывода задаёт [ReadFileOutput] (см. `read_file_output.dart`).
 final class ReadFileOp extends HostOp {
   const ReadFileOp(

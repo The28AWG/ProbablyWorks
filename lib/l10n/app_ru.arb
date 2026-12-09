@@ -2678,6 +2678,115 @@
   "@hostPickFolder": {
     "description": "Tooltip of the button that opens a folder picker for the local host default workspace."
   },
+  "hostDirectoryTitle": "Папка на хосте «{host}»",
+  "@hostDirectoryTitle": {
+    "description": "Заголовок файлового менеджера хоста.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "hostDirectoryPathHint": "~/projects",
+  "@hostDirectoryPathHint": {
+    "description": "Подсказка в поле пути файлового менеджера."
+  },
+  "hostDirectoryGo": "Перейти",
+  "@hostDirectoryGo": {
+    "description": "Кнопка перехода по введённому пути."
+  },
+  "hostDirectoryUp": "На уровень выше",
+  "@hostDirectoryUp": {
+    "description": "Кнопка перехода в родительскую папку."
+  },
+  "hostDirectoryRefresh": "Обновить",
+  "@hostDirectoryRefresh": {
+    "description": "Кнопка повторного чтения текущей папки."
+  },
+  "hostDirectoryShowHidden": "Показать скрытые",
+  "@hostDirectoryShowHidden": {
+    "description": "Действие, которое показывает скрытые записи в файловом менеджере."
+  },
+  "hostDirectoryHideHidden": "Скрыть скрытые",
+  "@hostDirectoryHideHidden": {
+    "description": "Действие, которое скрывает записи с точкой в начале имени."
+  },
+  "hostDirectorySelect": "Выбрать эту папку",
+  "@hostDirectorySelect": {
+    "description": "Кнопка подтверждения выбранной папки."
+  },
+  "hostDirectoryClear": "Сбросить",
+  "@hostDirectoryClear": {
+    "description": "Кнопка очистки рабочей папки чата."
+  },
+  "hostDirectoryEmpty": "Папка пуста",
+  "@hostDirectoryEmpty": {
+    "description": "Пустое состояние файлового менеджера."
+  },
+  "hostDirectoryEmptyHint": "Выберите другую папку или введите путь.",
+  "@hostDirectoryEmptyHint": {
+    "description": "Пояснение к пустому каталогу."
+  },
+  "hostDirectoryNoVisible": "Нет видимых папок",
+  "@hostDirectoryNoVisible": {
+    "description": "Пустое состояние, когда все записи скрыты настройкой."
+  },
+  "hostDirectoryNoVisibleHint": "Здесь только скрытые записи. Покажите их или выберите другую папку.",
+  "@hostDirectoryNoVisibleHint": {
+    "description": "Пояснение к каталогу, где все записи скрыты."
+  },
+  "hostDirectoryNoAccess": "Нет доступа",
+  "@hostDirectoryNoAccess": {
+    "description": "Пометка папки, в которую нельзя войти из-за прав."
+  },
+  "hostDirectoryPermissionDenied": "Нет прав на чтение этой папки.",
+  "@hostDirectoryPermissionDenied": {
+    "description": "Ошибка файлового менеджера: хост запретил чтение каталога."
+  },
+  "hostDirectoryNotFound": "Папка не найдена. Проверьте путь.",
+  "@hostDirectoryNotFound": {
+    "description": "Ошибка файлового менеджера: путь не существует."
+  },
+  "hostDirectoryNotDirectory": "Этот путь не является папкой.",
+  "@hostDirectoryNotDirectory": {
+    "description": "Ошибка файлового менеджера: выбран файл, а не каталог."
+  },
+  "hostDirectoryHostUnavailable": "Хост недоступен. Проверьте подключение.",
+  "@hostDirectoryHostUnavailable": {
+    "description": "Ошибка файлового менеджера: хост не отвечает."
+  },
+  "hostDirectoryTimeout": "Хост не ответил вовремя.",
+  "@hostDirectoryTimeout": {
+    "description": "Ошибка файлового менеджера: чтение каталога превысило таймаут."
+  },
+  "hostDirectoryFailed": "Не удалось прочитать папку.",
+  "@hostDirectoryFailed": {
+    "description": "Общая ошибка чтения каталога в файловом менеджере."
+  },
+  "settingsHostBrowserTitle": "Файловый менеджер",
+  "@settingsHostBrowserTitle": {
+    "description": "Заголовок настройки файлового менеджера хоста."
+  },
+  "settingsHostBrowserHint": "Как показывать папки и файлы при выборе рабочей папки на хосте.",
+  "@settingsHostBrowserHint": {
+    "description": "Пояснение к настройкам файлового менеджера."
+  },
+  "settingsHostBrowserHideHidden": "Скрывать скрытые",
+  "@settingsHostBrowserHideHidden": {
+    "description": "Вариант настройки: скрытые записи не показываются."
+  },
+  "settingsHostBrowserHideHiddenHint": "Записи, начинающиеся с точки, не показываются.",
+  "@settingsHostBrowserHideHiddenHint": {
+    "description": "Пояснение к скрытию скрытых записей."
+  },
+  "settingsHostBrowserShowHidden": "Показывать скрытые",
+  "@settingsHostBrowserShowHidden": {
+    "description": "Вариант настройки: скрытые записи видны."
+  },
+  "settingsHostBrowserShowHiddenHint": "Скрытые папки и файлы видны в списке.",
+  "@settingsHostBrowserShowHiddenHint": {
+    "description": "Пояснение к показу скрытых записей."
+  },
   "hostLocalSettingsTitle": "Этот компьютер",
   "@hostLocalSettingsTitle": {
     "description": "Title of the dialog that edits the local host settings."
@@ -4398,9 +4507,13 @@
   "@policyYoloHint": {
     "description": "Подсказка под режимом «Авто-подтверждение» в меню политики чата."
   },
-  "chatWorkspaceHint": "Папка, в которой агент выполняет команды на выбранном хосте. Сохраняется по кнопке «Сохранить».",
+  "chatWorkspaceHint": "Папка, в которой агент выполняет команды на выбранном хосте.",
   "@chatWorkspaceHint": {
-    "description": "Пояснение в диалоге смены рабочей папки."
+    "description": "Подсказка чипа рабочей папки в строке настроек чата, пока папка не выбрана."
+  },
+  "chatWorkspaceHostMissing": "Хост чата не найден в списке хостов. Обновите список и повторите.",
+  "@chatWorkspaceHostMissing": {
+    "description": "Сообщение, когда выбор папки не открылся: хост чата неизвестен."
   },
   "contextNoData": "Данных пока нет. Они появятся после первого ответа модели.",
   "@contextNoData": {

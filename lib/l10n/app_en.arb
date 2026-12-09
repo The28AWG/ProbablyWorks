@@ -2678,6 +2678,115 @@
   "@hostPickFolder": {
     "description": "Tooltip of the button that opens a folder picker for the local host default workspace."
   },
+  "hostDirectoryTitle": "Folder on {host}",
+  "@hostDirectoryTitle": {
+    "description": "Title of the host file browser.",
+    "placeholders": {
+      "host": {
+        "type": "String"
+      }
+    }
+  },
+  "hostDirectoryPathHint": "~/projects",
+  "@hostDirectoryPathHint": {
+    "description": "Hint of the path field in the host file browser."
+  },
+  "hostDirectoryGo": "Go",
+  "@hostDirectoryGo": {
+    "description": "Button that opens the typed path."
+  },
+  "hostDirectoryUp": "Go to parent folder",
+  "@hostDirectoryUp": {
+    "description": "Button that opens the parent folder."
+  },
+  "hostDirectoryRefresh": "Refresh",
+  "@hostDirectoryRefresh": {
+    "description": "Button that re-reads the current folder."
+  },
+  "hostDirectoryShowHidden": "Show hidden",
+  "@hostDirectoryShowHidden": {
+    "description": "Action that shows hidden entries in the file browser."
+  },
+  "hostDirectoryHideHidden": "Hide hidden",
+  "@hostDirectoryHideHidden": {
+    "description": "Action that hides entries whose names start with a dot."
+  },
+  "hostDirectorySelect": "Choose this folder",
+  "@hostDirectorySelect": {
+    "description": "Button that confirms the selected folder."
+  },
+  "hostDirectoryClear": "Reset",
+  "@hostDirectoryClear": {
+    "description": "Button that clears the chat workspace."
+  },
+  "hostDirectoryEmpty": "Folder is empty",
+  "@hostDirectoryEmpty": {
+    "description": "Empty state of the host file browser."
+  },
+  "hostDirectoryEmptyHint": "Choose another folder or type a path.",
+  "@hostDirectoryEmptyHint": {
+    "description": "Explanation for an empty folder."
+  },
+  "hostDirectoryNoVisible": "No visible folders",
+  "@hostDirectoryNoVisible": {
+    "description": "Empty state when every entry is hidden by the setting."
+  },
+  "hostDirectoryNoVisibleHint": "Only hidden entries are here. Show them or choose another folder.",
+  "@hostDirectoryNoVisibleHint": {
+    "description": "Explanation for a folder with only hidden entries."
+  },
+  "hostDirectoryNoAccess": "No access",
+  "@hostDirectoryNoAccess": {
+    "description": "Mark of a folder that cannot be opened because of permissions."
+  },
+  "hostDirectoryPermissionDenied": "You don't have permission to read this folder.",
+  "@hostDirectoryPermissionDenied": {
+    "description": "Host file browser error: the host denied reading the folder."
+  },
+  "hostDirectoryNotFound": "Folder not found. Check the path.",
+  "@hostDirectoryNotFound": {
+    "description": "Host file browser error: the path does not exist."
+  },
+  "hostDirectoryNotDirectory": "This path is not a folder.",
+  "@hostDirectoryNotDirectory": {
+    "description": "Host file browser error: the path is a file, not a folder."
+  },
+  "hostDirectoryHostUnavailable": "The host is unavailable. Check the connection.",
+  "@hostDirectoryHostUnavailable": {
+    "description": "Host file browser error: the host does not respond."
+  },
+  "hostDirectoryTimeout": "The host did not answer in time.",
+  "@hostDirectoryTimeout": {
+    "description": "Host file browser error: reading the folder timed out."
+  },
+  "hostDirectoryFailed": "Could not read the folder.",
+  "@hostDirectoryFailed": {
+    "description": "Generic host file browser reading error."
+  },
+  "settingsHostBrowserTitle": "File browser",
+  "@settingsHostBrowserTitle": {
+    "description": "Title of the host file browser setting."
+  },
+  "settingsHostBrowserHint": "How folders and files are shown when choosing a host workspace.",
+  "@settingsHostBrowserHint": {
+    "description": "Explanation of the host file browser settings."
+  },
+  "settingsHostBrowserHideHidden": "Hide hidden",
+  "@settingsHostBrowserHideHidden": {
+    "description": "Setting option: hidden entries are not shown."
+  },
+  "settingsHostBrowserHideHiddenHint": "Entries whose names start with a dot are not shown.",
+  "@settingsHostBrowserHideHiddenHint": {
+    "description": "Explanation of hiding hidden entries."
+  },
+  "settingsHostBrowserShowHidden": "Show hidden",
+  "@settingsHostBrowserShowHidden": {
+    "description": "Setting option: hidden entries are shown."
+  },
+  "settingsHostBrowserShowHiddenHint": "Hidden folders and files are shown in the list.",
+  "@settingsHostBrowserShowHiddenHint": {
+    "description": "Explanation of showing hidden entries."
+  },
   "hostLocalSettingsTitle": "This computer",
   "@hostLocalSettingsTitle": {
     "description": "Title of the dialog that edits the local host settings."
@@ -4400,7 +4509,11 @@
   },
   "chatWorkspaceHint": "The folder where the agent runs commands on the selected host. Saved with the Save button.",
   "@chatWorkspaceHint": {
-    "description": "Hint in the workspace change dialog."
+    "description": "Tooltip of the workspace chip in the chat metadata bar when no folder is chosen."
+  },
+  "chatWorkspaceHostMissing": "The chat's host is not in the host list. Refresh the hosts and try again.",
+  "@chatWorkspaceHostMissing": {
+    "description": "Snack bar when the folder picker cannot open because the chat's host is unknown."
   },
   "contextNoData": "No data yet. It appears after the model's first reply.",
   "@contextNoData": {

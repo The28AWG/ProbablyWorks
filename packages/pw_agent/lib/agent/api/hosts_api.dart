@@ -1,3 +1,4 @@
+import 'package:pw_agent/agent/domain/host_directory.dart';
 import 'package:pw_agent/core/domain/host.dart';
 
 /// Управление хостами: список, сохранение с секретами, удаление и проверка.
@@ -23,4 +24,13 @@ abstract interface class HostsApi {
   });
   Future<void> deleteHost(String id);
   Future<void> testHost(Host host);
+
+  /// Читает один каталог Host для файлового менеджера.
+  ///
+  /// [path] null или пустой — папка хоста по умолчанию, затем домашний каталог.
+  /// Путь канонизируется на Host: клиент получает абсолютный [HostDirectory.path]
+  /// и готовый [HostDirectory.parent]. Ошибки приходят как `AgentApiException`
+  /// с кодами `permission_denied`, `path_not_found`, `not_a_directory`,
+  /// `host_unavailable`, `host_timeout` и `browse_failed`.
+  Future<HostDirectory> browseDirectory(String hostId, {String? path});
 }

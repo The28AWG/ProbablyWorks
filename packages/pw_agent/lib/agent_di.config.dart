@@ -63,6 +63,7 @@ import 'agent/tools/tool_executor.dart' as _i780;
 import 'agent/turn/turn_changeset_service.dart' as _i214;
 import 'agent/turn/turn_changeset_store.dart' as _i221;
 import 'agent/undo/action_undo_service.dart' as _i251;
+import 'agent/workspace/host_directory_service.dart' as _i1030;
 import 'agent/workspace/host_handoff_service.dart' as _i898;
 import 'agent/workspace/mention_search_service.dart' as _i92;
 import 'agent/workspace/workspace_context_loader.dart' as _i1055;
@@ -338,12 +339,19 @@ extension GetItInjectableX on _i174.GetIt {
         gh<_i611.HostRuntimeFactory>(),
       ),
     );
+    gh.lazySingleton<_i1030.HostDirectoryService>(
+      () => _i1030.HostDirectoryService(
+        gh<_i985.HostRepository>(),
+        gh<_i611.HostRuntimeFactory>(),
+      ),
+    );
     gh.lazySingleton<_i907.HostsApi>(
       () => _i915.LocalHostsApi(
         gh<_i985.HostRepository>(),
         gh<_i249.SecretStore>(),
         gh<_i1011.HostDiagnostics>(),
         gh<_i400.VirtualHostProvisioner>(),
+        gh<_i1030.HostDirectoryService>(),
         gh<_i206.DomainChangeBus>(),
       ),
     );

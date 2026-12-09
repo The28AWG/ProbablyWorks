@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pw_agent/agent/domain/host_directory.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/host/host_capture.dart';
 import 'package:pw_agent/host/host_op.dart';
@@ -205,6 +206,43 @@ void main() {
       );
       final missing = await virtual.execute(ListDirOp('$base/none'), cwd: base);
       expect(missing.exitCode, 2);
+    });
+
+    test('browse_dir: каталог, файл и скрытая папка совпадают', () async {
+      await file('bd/a.txt', [1]);
+      await dir('bd/sub');
+      await dir('bd/.git');
+      await file('bd/target.txt', [1]);
+      Link('$base/bd/link-file').createSync('$base/bd/target.txt');
+      await fs.symlink('$base/bd/target.txt', '$base/bd/link-file');
+      Link('$base/bd/link-dir').createSync('$base/bd/sub');
+      await fs.symlink('$base/bd/sub', '$base/bd/link-dir');
+      Link('$base/bd/dangling').createSync('$base/bd/missing');
+      await fs.symlink('$base/bd/missing', '$base/bd/dangling');
+      final actual = await captureOp(real, BrowseDirOp('$base/bd'), cwd: base);
+      final expected = await virtual.execute(
+        BrowseDirOp('$base/bd'),
+        cwd: base,
+      );
+      expect(expected.exitCode, actual.exitCode);
+      final actualDirectory = HostDirectory.fromWire(
+        actual.stdout,
+        windows: false,
+      );
+      final expectedDirectory = HostDirectory.fromWire(
+        utf8.decode(expected.stdout),
+        windows: false,
+      );
+      expect(
+        _browseSignature(expectedDirectory),
+        _browseSignature(actualDirectory),
+      );
+    });
+
+    test('browse_dir: отсутствующий путь и файл дают одинаковый код', () async {
+      await file('bd2/file.txt', [1]);
+      expect(await parityMismatch(BrowseDirOp('$base/none')), isNull);
+      expect(await parityMismatch(BrowseDirOp('$base/bd2/file.txt')), isNull);
     });
 
     group('read_file', () {
@@ -546,6 +584,16 @@ const _mtime = 1700000000;
 String _sorted(String text) {
   final lines = text.split('\n')..removeWhere((line) => line.isEmpty);
   return (lines..sort()).join('\n');
+}
+
+/// Сигнатура списка файлового менеджера: путь, тип и доступ без порядка, который
+/// у оболочки и виртуальной ФС может отличаться.
+List<String> _browseSignature(HostDirectory directory) {
+  final rows = [
+    for (final entry in directory.entries)
+      '${entry.path}|${entry.isDirectory}|${entry.isLink}|${entry.isHidden}|${entry.isReadable}',
+  ]..sort();
+  return [directory.path, 'parent=${directory.parent}', ...rows];
 }
 
 /// Сигнатура `ls -la`: тип записи и имя для каждой строки, без `total`, прав, дат и владельцев.

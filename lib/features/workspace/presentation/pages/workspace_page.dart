@@ -18,6 +18,7 @@ import 'package:probably_works/features/dictation/data/microphone_monitor.dart';
 import 'package:probably_works/features/dictation/data/microphone_recorder.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_cubit.dart';
 import 'package:probably_works/features/dictation/presentation/dictation_scope.dart';
+import 'package:probably_works/features/hosts/presentation/bloc/host_browser_cubit.dart';
 import 'package:probably_works/features/palette/presentation/command_palette_host.dart';
 import 'package:probably_works/features/projects/presentation/bloc/projects_cubit.dart';
 import 'package:probably_works/features/workspace/presentation/bloc/recent_chats_cubit.dart';
@@ -150,6 +151,9 @@ class _WorkspacePageState extends State<WorkspacePage> {
             BlocProvider(create: (_) => WorkspaceChatsCubit()),
             BlocProvider(
               create: (_) => RecentChatsCubit(getIt<ClientSettings>())..load(),
+            ),
+            BlocProvider(
+              create: (_) => HostBrowserCubit(getIt<ClientSettings>())..load(),
             ),
           ],
           child: BlocListener<ChatListCubit, ChatListState>(

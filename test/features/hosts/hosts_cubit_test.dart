@@ -7,6 +7,7 @@ import 'package:pw_agent/agent/api/agent_api.dart';
 import 'package:pw_agent/agent/api/local_hosts_api.dart';
 import 'package:pw_agent/agent/state/domain_change_bus.dart';
 import 'package:pw_agent/agent/state/shared_state.dart';
+import 'package:pw_agent/agent/workspace/host_directory_service.dart';
 import 'package:pw_agent/core/data/host_repository.dart';
 import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/data/virtual_host_provisioner.dart';
@@ -53,6 +54,7 @@ void main() {
       secrets,
       HostDiagnostics(hosts, secrets, settings, runtimes),
       provisioner,
+      HostDirectoryService(hosts, runtimes),
       changes,
     );
     cubit = HostsCubit(api);

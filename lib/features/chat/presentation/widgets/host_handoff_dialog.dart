@@ -1,10 +1,13 @@
 import 'dart:async';
 
-import 'package:app_ui/app_ui.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:probably_works/app/ui/ui.dart';
+import 'package:probably_works/features/hosts/presentation/widgets/host_directory_picker.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/domain/host_handoff.dart';
+import 'package:pw_agent/core/domain/host.dart';
 
 /// Диалог «Продолжить на другом хосте».
 ///
@@ -14,14 +17,23 @@ import 'package:pw_agent/agent/domain/host_handoff.dart';
 class HostHandoffDialog extends StatefulWidget {
   const HostHandoffDialog({
     required this.sourceHostName,
-    required this.targetHostName,
+    required this.targetHost,
+    required this.hostsApi,
     required this.check,
     required this.transfer,
     super.key,
   });
 
   final String sourceHostName;
-  final String targetHostName;
+
+  /// Куда переносится чат. Нужен не только для подписи, но и для файлового
+  /// менеджера: папку цели можно выбрать на самом целевом Host.
+  final Host targetHost;
+
+  /// API профиля для файлового менеджера. Передаётся вызывающим экраном,
+  /// потому что overlay диалога лежит выше ProfileScope: иначе для удалённого
+  /// профиля открылся бы файловый менеджер встроенного локального агента.
+  final HostsApi hostsApi;
 
   /// Проверка пути. `null` — попросить сервер выбрать путь по умолчанию.
   final Future<HostHandoffPreview> Function(String? targetWorkspace) check;
@@ -97,6 +109,19 @@ class _HostHandoffDialogState extends State<HostHandoffDialog> {
     }
   }
 
+  Future<void> _browseTarget() async {
+    final picked = await showHostDirectoryPicker(
+      context,
+      host: widget.targetHost,
+      hostsApi: widget.hostsApi,
+      initialPath: _workspace.text.trim().isEmpty ? null : _workspace.text,
+    );
+    if (!mounted || picked == null) return;
+    final path = picked.path ?? '';
+    setState(() => _workspace.text = path);
+    _onWorkspaceChanged(path);
+  }
+
   Future<void> _transfer() async {
     final preview = _preview;
     if (preview == null || !preview.canTransfer || _busy) return;
@@ -138,9 +163,10 @@ class _HostHandoffDialogState extends State<HostHandoffDialog> {
         preview != null &&
         preview.workspaceTransfer &&
         preview.canTransfer;
+    final targetName = hostDisplayName(widget.targetHost, l10n);
     return AlertDialog(
       title: Text(
-        l10n.hostHandoffTitle(widget.targetHostName),
+        l10n.hostHandoffTitle(targetName),
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
       ),
@@ -152,10 +178,7 @@ class _HostHandoffDialogState extends State<HostHandoffDialog> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                l10n.hostHandoffBody(
-                  widget.sourceHostName,
-                  widget.targetHostName,
-                ),
+                l10n.hostHandoffBody(widget.sourceHostName, targetName),
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -169,6 +192,11 @@ class _HostHandoffDialogState extends State<HostHandoffDialog> {
                 mono: true,
                 enabled: !_busy,
                 onChanged: _onWorkspaceChanged,
+                suffix: IconButton(
+                  tooltip: l10n.hostPickFolder,
+                  icon: const Icon(Icons.folder_open),
+                  onPressed: _busy ? null : _browseTarget,
+                ),
               ),
               const SizedBox(height: AppSpacing.md),
               if (_checking || _busy) ...[

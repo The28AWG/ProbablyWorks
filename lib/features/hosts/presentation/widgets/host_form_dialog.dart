@@ -1,12 +1,16 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:probably_works/app/di/injection.dart';
+import 'package:probably_works/app/profiles/profile_scope.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/core/platform/app_platform.dart';
 import 'package:probably_works/features/hosts/presentation/bloc/hosts_cubit.dart';
+import 'package:probably_works/features/hosts/presentation/widgets/host_directory_picker.dart';
 import 'package:probably_works/features/settings/presentation/widgets/settings_form_row.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/agent_api.dart';
+import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/core/domain/host.dart';
 import 'package:pw_agent/host/process_control.dart';
 import 'package:uuid/uuid.dart';
@@ -29,10 +33,14 @@ const _windowsIconAsset = 'assets/icons/os_windows.svg';
 Future<void> showHostFormDialog(BuildContext context, {Host? existing}) {
   final cubit = context.read<HostsCubit>();
   final id = existing?.id;
+  // API запоминаем до открытия диалога: overlay выше ProfileScope, и внутри
+  // builder уже не видно, к какому профилю относится хост.
+  final hostsApi = ProfileScope.maybeOf(context)?.hostsApi ?? getIt<HostsApi>();
   return showDialog<void>(
     context: context,
     builder: (_) => HostFormDialog(
       existing: existing,
+      hostsApi: hostsApi,
       onSave: cubit.save,
       // Свежий снимок открытой формы: после конфликта ревизия обновляется,
       // иначе повторное сохранение снова получит 409.
@@ -53,6 +61,7 @@ Future<void> showHostFormDialog(BuildContext context, {Host? existing}) {
 class HostFormDialog extends StatefulWidget {
   const HostFormDialog({
     required this.onSave,
+    required this.hostsApi,
     this.existing,
     this.latest,
     super.key,
@@ -60,6 +69,11 @@ class HostFormDialog extends StatefulWidget {
 
   /// Редактируемый хост. Null — новый хост; его тип (SSH или виртуальный) выбирается в форме.
   final Host? existing;
+
+  /// API профиля для файлового менеджера. Обязателен: поле хоста редактируется
+  /// и в уже сохранённом виде, а API берётся у экрана, открывшего форму, — сам
+  /// диалог лежит выше ProfileScope.
+  final HostsApi hostsApi;
 
   /// Сохраняет хост и секреты (пароль, passphrase, PEM).
   final HostSave onSave;
@@ -163,6 +177,20 @@ class _HostFormDialogState extends State<HostFormDialog> {
     final path = await getDirectoryPath();
     if (!mounted) return;
     if (path != null) setState(() => _workspace.text = path);
+  }
+
+  /// Файловый менеджер самого Host. Он работает для уже сохранённого хоста:
+  /// серверу нужен id, чтобы взять сохранённые ключи и настройки соединения.
+  /// Новый хост пока вводит путь вручную или через системный выбор папки.
+  Future<void> _browseHostFolder(Host host) async {
+    final picked = await showHostDirectoryPicker(
+      context,
+      host: host,
+      hostsApi: widget.hostsApi,
+      initialPath: _workspace.text,
+    );
+    if (!mounted || picked == null) return;
+    setState(() => _workspace.text = picked.path ?? '');
   }
 
   /// Читает PEM из выбранного файла в поле. Путь сохраняется только как подпись: PEM уходит в secure storage.
@@ -315,6 +343,7 @@ class _HostFormDialogState extends State<HostFormDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final existing = widget.existing;
     final width = MediaQuery.sizeOf(context).width - _dialogChrome;
     return AlertDialog(
       title: Text(
@@ -515,8 +544,14 @@ class _HostFormDialogState extends State<HostFormDialog> {
                       controller: _workspace,
                       mono: true,
                       hint: '~/projects',
-                      suffix:
-                          _local && AppPlatform.current.supportsDirectoryPicker
+                      suffix: existing != null
+                          ? IconButton(
+                              tooltip: l10n.hostPickFolder,
+                              icon: const Icon(Icons.folder_open),
+                              onPressed: () => _browseHostFolder(existing),
+                            )
+                          : _local &&
+                                AppPlatform.current.supportsDirectoryPicker
                           ? IconButton(
                               tooltip: l10n.hostPickFolder,
                               icon: const Icon(Icons.folder_open),

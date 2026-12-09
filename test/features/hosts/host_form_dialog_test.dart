@@ -5,7 +5,15 @@ import 'package:probably_works/app/locale/app_localization_delegates.dart';
 import 'package:probably_works/app/ui/ui.dart';
 import 'package:probably_works/features/hosts/presentation/widgets/host_form_dialog.dart';
 import 'package:probably_works/l10n/generated/app_localizations.dart';
+import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/core/domain/host.dart';
+
+/// Форма хоста не ходит в API в этих сценариях: файловый менеджер не открывается.
+final class _UnusedHostsApi implements HostsApi {
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('HostsApi is not used in the host form test');
+}
 
 /// Кнопка открывает [HostFormDialog]; сохранённые хосты уходят в [saved].
 class _Host extends StatelessWidget {
@@ -28,6 +36,7 @@ class _Host extends StatelessWidget {
               context: context,
               builder: (_) => HostFormDialog(
                 existing: existing,
+                hostsApi: _UnusedHostsApi(),
                 onSave: (host, {secret, privateKeyPem}) async =>
                     saved.add(host),
               ),

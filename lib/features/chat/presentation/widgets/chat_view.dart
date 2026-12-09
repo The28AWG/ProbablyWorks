@@ -31,6 +31,7 @@ import 'package:probably_works/features/chat/presentation/widgets/mention_text_c
 import 'package:probably_works/features/chat/presentation/widgets/side_chats_menu.dart';
 import 'package:probably_works/features/chats/presentation/bloc/chat_list_cubit.dart';
 import 'package:probably_works/features/chats/presentation/fork_tasks_prompt.dart';
+import 'package:probably_works/features/hosts/presentation/widgets/host_directory_picker.dart';
 import 'package:probably_works/features/models/presentation/reasoning_labels.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_picker_dialog.dart';
 import 'package:probably_works/features/models/presentation/widgets/model_runtime_builder.dart';
@@ -41,6 +42,7 @@ import 'package:probably_works/features/workspace/presentation/widgets/client_pr
 import 'package:probably_works/l10n/generated/app_localizations.dart';
 import 'package:pw_agent/agent/api/chat_api.dart';
 import 'package:pw_agent/agent/api/companion_upload_api.dart';
+import 'package:pw_agent/agent/api/hosts_api.dart';
 import 'package:pw_agent/agent/attachments/attachment_loader.dart';
 import 'package:pw_agent/agent/context/context_compactor.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -1416,18 +1418,32 @@ class _ChatBodyState extends State<ChatBody> {
   }
 
   Future<void> _pickWorkspace(ChatBloc bloc, Chat chat) async {
-    final l10n = AppLocalizations.of(context);
-    final picked = await ConfirmDialog.prompt(
+    final host = bloc.state.hosts
+        .where((item) => item.id == chat.hostId)
+        .firstOrNull;
+    if (host == null) {
+      // Без объекта Host нельзя ни назвать диалог, ни выбрать ОС: сообщаем,
+      // что список хостов устарел, вместо молчаливого нажатия без эффекта.
+      AppSnackBar.show(
+        context,
+        AppLocalizations.of(context).chatWorkspaceHostMissing,
+      );
+      return;
+    }
+    final hostsApi =
+        ProfileScope.maybeOf(context)?.hostsApi ?? getIt<HostsApi>();
+    final picked = await showHostDirectoryPicker(
       context,
-      title: l10n.chatWorkspaceLabel,
-      hint: l10n.chatWorkspaceHint,
-      initialText: chat.workspace ?? '',
-      cancelLabel: l10n.commonCancel,
-      confirmLabel: l10n.commonSave,
+      host: host,
+      hostsApi: hostsApi,
+      initialPath: chat.workspace,
+      allowClear: chat.workspace != null,
     );
     if (picked == null || !mounted) return;
-    final trimmed = picked.trim();
-    bloc.add(ChatWorkspaceChanged(trimmed.isEmpty ? null : trimmed));
+    final trimmed = picked.path?.trim();
+    final next = trimmed == null || trimmed.isEmpty ? null : trimmed;
+    if (next == chat.workspace) return;
+    bloc.add(ChatWorkspaceChanged(next));
   }
 
   Future<void> _openContext(ChatBloc bloc) => showDialog<void>(
@@ -1583,13 +1599,16 @@ class _ChatSettings extends StatelessWidget {
         .where((host) => host.id == chat.hostId)
         .firstOrNull;
     final targetName = hostDisplayName(target, l10n);
+    final hostsApi =
+        ProfileScope.maybeOf(context)?.hostsApi ?? getIt<HostsApi>();
     final result = await showDialog<HostHandoffResult>(
       context: context,
       builder: (_) => HostHandoffDialog(
         sourceHostName: source == null
             ? chat.hostId
             : hostDisplayName(source, l10n),
-        targetHostName: targetName,
+        targetHost: target,
+        hostsApi: hostsApi,
         check: (path) => bloc.previewHostHandoff(hostId, targetWorkspace: path),
         transfer: (path) => bloc.handoffHost(hostId, targetWorkspace: path),
       ),
