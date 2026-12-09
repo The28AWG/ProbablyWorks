@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:characters/characters.dart';
+
 /// Ручная проверка контракта OpenRouter.
 ///
 /// Скрипт скачивает `openapi.json` и проверяет маршруты, которые использует
@@ -139,12 +141,16 @@ List<String>? _servers(Object? raw) {
 }
 
 bool _isV1Server(String url) {
-  final normalized = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+  final normalized = url.endsWith('/')
+      ? url.characters.getRange(0, url.length - 1).string
+      : url;
   return normalized.endsWith('/api/v1');
 }
 
 bool _isOpenRouterRoot(String url) {
-  final normalized = url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+  final normalized = url.endsWith('/')
+      ? url.characters.getRange(0, url.length - 1).string
+      : url;
   return normalized == 'https://openrouter.ai';
 }
 
