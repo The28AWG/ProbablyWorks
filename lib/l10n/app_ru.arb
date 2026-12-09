@@ -4646,7 +4646,7 @@
   "@compactionHideSummary": {
     "description": "Скрывает текст сводки под меткой сжатия."
   },
-  "stepsGroupDone": "{count, plural, one{1 шаг} few{{count} шага} many{{count} шагов} other{{count} шага}}",
+  "stepsGroupDone": "{count, plural, one{{count} шаг} few{{count} шага} many{{count} шагов} other{{count} шага}}",
   "@stepsGroupDone": {
     "description": "Заголовок завершённой группы шагов инструментов.",
     "placeholders": {
