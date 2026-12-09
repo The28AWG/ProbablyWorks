@@ -50,6 +50,7 @@ import 'package:pw_agent/host/host_capture.dart';
 import 'package:pw_agent/host/host_op.dart';
 import 'package:pw_agent/host/host_runtime.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
+import 'package:pw_agent/providers/ai/llm_retry.dart';
 import 'package:pw_agent/src/agent/loop/agent_hub.dart';
 import 'package:uuid/uuid.dart';
 
@@ -148,7 +149,6 @@ class ChatSession {
   String? _hostStubText;
 
   static const _uuid = Uuid();
-  static const _maxRetries = 3;
 
   /// Сколько раз можно автоматически попросить модель продолжить ответ,
   /// обрезанный по лимиту вывода. Дальше показываем предупреждение и завершаем ход.

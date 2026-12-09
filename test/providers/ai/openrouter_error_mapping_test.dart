@@ -35,6 +35,17 @@ void main() {
     );
   });
 
+  test('Retry-After from a rate limit is kept in the failure', () {
+    final failure = llmFailureOf(
+      const OpenRouterException(
+        message: 'slow down',
+        statusCode: 429,
+        headers: {'Retry-After': '12'},
+      ),
+    );
+    expect(failure.retryAfter, const Duration(seconds: 12));
+  });
+
   test('context overflow is recognised from the message', () {
     expect(
       llmFailureOf(

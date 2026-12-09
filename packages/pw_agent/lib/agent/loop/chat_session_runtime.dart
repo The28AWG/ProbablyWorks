@@ -149,7 +149,13 @@ extension _ChatSessionRuntime on ChatSession {
         reasoning: resolveUtilityReasoning(_reasoningCapabilityOf(model)),
       );
       final buffer = StringBuffer();
-      await for (final event in _hub.llm.stream(request)) {
+      final runner = LlmRetryRunner(LlmRetryPolicy.utility, log: _log);
+      await for (final event in runner.stream(
+        () => _hub.llm.stream(request),
+        label: 'title generation',
+        // Повтор начинает заголовок заново: куски прошлой попытки не клеим.
+        onRestart: buffer.clear,
+      )) {
         if (event is LlmTextDelta) buffer.write(event.text);
       }
       final title = ChatTitle.sanitize(buffer.toString());

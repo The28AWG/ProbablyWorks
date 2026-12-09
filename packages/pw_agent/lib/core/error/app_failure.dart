@@ -21,11 +21,16 @@ final class LlmFailure extends AppFailure {
     this.retryable = false,
     this.contextLengthExceeded = false,
     this.modelNotFound = false,
+    this.retryAfter,
   });
 
   final int? statusCode;
   final bool retryable;
   final bool contextLengthExceeded;
+
+  /// `Retry-After` сервера: минимальная пауза перед повтором. Null — сервер
+  /// срок не сообщил, работает экспоненциальная пауза политики ретраев.
+  final Duration? retryAfter;
 
   /// Провайдер не знает модель: её убрали из OpenRouter, хотя в кеше она ещё есть.
   final bool modelNotFound;

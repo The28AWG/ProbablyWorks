@@ -11,6 +11,7 @@ import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/llm_provider_meta.dart';
+import 'package:pw_agent/providers/ai/llm_retry.dart';
 
 /// Стабильный id провайдера в настройках и API.
 const String llamaCppProviderId = 'llamacpp';
@@ -44,25 +45,27 @@ const llamaCppDescriptor = LlmProviderDescriptor(
 /// вырезаются, потому что тело может содержать ключ в заголовке.
 LlmFailure llamaCppFailureOf(Object error) {
   if (error is LlmFailure) return error;
-  if (error is LlamaCppException) {
-    final status = error.statusCode;
-    final detail = _serverDetail(error.body);
-    final message = detail == null
-        ? 'llama.cpp server error (HTTP $status)'
-        : 'llama.cpp server error (HTTP $status): ${Redactor.redact(detail)}';
-    final lower = message.toLowerCase();
-    final contextExceeded =
-        lower.contains('context') &&
-        (lower.contains('length') || lower.contains('maximum'));
-    return LlmFailure(
-      message,
-      statusCode: status,
-      retryable: status == 429 || status >= 500,
-      contextLengthExceeded: contextExceeded,
-      modelNotFound: status == 404,
-    );
+  if (error is! LlamaCppException) {
+    // Обрыв сокета, TLS, таймаут и прочий транспорт: у llama.cpp нет
+    // собственного кода для них, но повторять их нужно так же, как HTTP-ошибки.
+    return llmFailureOfTransport(error);
   }
-  return LlmFailure('$error');
+  final status = error.statusCode;
+  final detail = _serverDetail(error.body);
+  final message = detail == null
+      ? 'llama.cpp server error (HTTP $status)'
+      : 'llama.cpp server error (HTTP $status): ${Redactor.redact(detail)}';
+  final lower = message.toLowerCase();
+  final contextExceeded =
+      lower.contains('context') &&
+      (lower.contains('length') || lower.contains('maximum'));
+  return LlmFailure(
+    message,
+    statusCode: status,
+    retryable: status == 429 || status >= 500,
+    contextLengthExceeded: contextExceeded,
+    modelNotFound: status == 404,
+  );
 }
 
 /// Текст причины из JSON-тела ошибки. Если тело не JSON — берём его начало.

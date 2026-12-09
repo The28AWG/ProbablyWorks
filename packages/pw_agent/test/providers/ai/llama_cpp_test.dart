@@ -296,6 +296,42 @@ void main() {
       expect(completed.finishReason, 'stop');
     });
 
+    test('a stream without finish_reason is a retryable failure', () async {
+      server.handlers['/v1/chat/completions'] = (request) async {
+        request.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          );
+        request.response.write(
+          'data: {"choices":[{"delta":{"content":"cut"},"finish_reason":null}]}\n\n',
+        );
+        await request.response.close();
+      };
+
+      await expectLater(
+        provider
+            .stream(
+              const LlmRequest(
+                model: 'llamacpp:qwen3',
+                messages: [LlmMessage.user('Привет')],
+              ),
+            )
+            .toList(),
+        throwsA(
+          isA<LlmFailure>()
+              .having((failure) => failure.retryable, 'retryable', isTrue)
+              .having(
+                (failure) => failure.message,
+                'message',
+                contains('before completion'),
+              ),
+        ),
+      );
+    });
+
     test('sends text, audio and video attachments as content parts', () async {
       server.handlers['/v1/chat/completions'] = (request) async {
         final body = await utf8.decoder.bind(request).join();

@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:llama_cpp/llama_cpp.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/providers/ai/llama_cpp/llama_cpp_connection.dart';
@@ -124,11 +125,13 @@ class LlamaCppLlmProvider implements LlmProvider, LlmModelRuntimeProvider {
       if (models.isNotEmpty) return models;
     } on LlamaCppException {
       // Router cache не всегда доступен (single-model режим).
-    } on SocketException {
+    } on IOException {
       // Сервер недоступен — пусть ошибка всплывёт из OpenAI-клиента.
+    } on http.ClientException {
+      // `package:http` не наследует IOException.
+    } on OSError {
+      // Транспорт может вернуть голый OSError без SocketException.
     } on TimeoutException {
-      // См. выше.
-    } on HttpException {
       // См. выше.
     }
 
@@ -146,23 +149,8 @@ class LlamaCppLlmProvider implements LlmProvider, LlmModelRuntimeProvider {
               created: model.created,
             ),
       ];
-    } on LlamaCppException catch (error, stack) {
+    } on Exception catch (error, stack) {
       Error.throwWithStackTrace(llamaCppFailureOf(error), stack);
-    } on SocketException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('Network error: ${error.message}', retryable: true),
-        stack,
-      );
-    } on TimeoutException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('llama.cpp timeout: ${error.message}', retryable: true),
-        stack,
-      );
-    } on HttpException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('HTTP error: ${error.message}', retryable: true),
-        stack,
-      );
     }
   }
 
@@ -180,6 +168,10 @@ class LlamaCppLlmProvider implements LlmProvider, LlmModelRuntimeProvider {
         : TextToolCallParser(request.tools);
     String? finishReason;
     LlmUsage? usage;
+    // Без finish_reason поток с текстом считается оборванным: llama.cpp
+    // закрывает SSE только после финального чанка, а обрыв соединения
+    // выглядит как обычный конец потока.
+    var receivedContent = false;
 
     List<LlmEvent> show(LlmEvent event) {
       final parser = textCalls;
@@ -202,10 +194,12 @@ class LlamaCppLlmProvider implements LlmProvider, LlmModelRuntimeProvider {
           if (delta == null) continue;
           final reasoning = delta.reasoningContent;
           if (reasoning != null && reasoning.isNotEmpty) {
+            receivedContent = true;
             yield LlmReasoningDelta(reasoning);
           }
           final text = delta.content;
           if (text != null && text.isNotEmpty) {
+            receivedContent = true;
             for (final event in thinkTags.add(text)) {
               for (final piece in show(event)) {
                 yield piece;
@@ -214,6 +208,7 @@ class LlamaCppLlmProvider implements LlmProvider, LlmModelRuntimeProvider {
           }
           for (final call
               in delta.toolCalls ?? const <LlamaCppOpenAiToolCall>[]) {
+            receivedContent = true;
             final index = call.index ?? 0;
             accumulated.putIfAbsent(index, _PartialToolCall.new)
               ..id ??= call.id
@@ -225,22 +220,18 @@ class LlamaCppLlmProvider implements LlmProvider, LlmModelRuntimeProvider {
           }
         }
       }
-    } on LlamaCppException catch (error, stack) {
+    } on Exception catch (error, stack) {
+      // Сюда попадают и заявленные LlamaCppException, и транспорт, который
+      // провайдер не перечислил: обрыв сокета, TLS, таймаут, битый SSE.
+      // Программные ошибки (Error) не ловим: они должны всплывать как падение,
+      // а не превращаться в отказ провайдера.
       Error.throwWithStackTrace(llamaCppFailureOf(error), stack);
-    } on SocketException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('Network error: ${error.message}', retryable: true),
-        stack,
-      );
-    } on TimeoutException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('llama.cpp timeout: ${error.message}', retryable: true),
-        stack,
-      );
-    } on HttpException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('HTTP error: ${error.message}', retryable: true),
-        stack,
+    }
+
+    if (finishReason == null && receivedContent) {
+      throw const LlmFailure(
+        'llama.cpp stream ended before completion',
+        retryable: true,
       );
     }
 

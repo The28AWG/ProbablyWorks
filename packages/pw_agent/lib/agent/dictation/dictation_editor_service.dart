@@ -18,6 +18,7 @@ import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
+import 'package:pw_agent/providers/ai/llm_retry.dart';
 import 'package:uuid/uuid.dart';
 
 /// Нормализует новую диктовку и применяет её к черновику.
@@ -94,7 +95,16 @@ class DictationEditorService {
         );
         final calls = <LlmToolCall>[];
         final textBuffer = StringBuffer();
-        await for (final event in _llm.stream(request)) {
+        final runner = LlmRetryRunner(LlmRetryPolicy.utility, log: _log);
+        await for (final event in runner.stream(
+          () => _llm.stream(request),
+          label: 'dictation edit',
+          // Оборванный раунд переигрывается целиком, без склейки патчей.
+          onRestart: () {
+            calls.clear();
+            textBuffer.clear();
+          },
+        )) {
           if (event is LlmTextDelta) textBuffer.write(event.text);
           if (event is LlmCompleted) calls.addAll(event.toolCalls);
         }

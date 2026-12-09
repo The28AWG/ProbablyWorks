@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:injectable/injectable.dart';
+import 'package:logging/logging.dart';
 import 'package:pw_agent/agent/context/context_builder.dart';
 import 'package:pw_agent/agent/context/untrusted.dart';
 import 'package:pw_agent/agent/domain/chat_models.dart';
@@ -11,6 +12,7 @@ import 'package:pw_agent/core/util/char_substring.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
+import 'package:pw_agent/providers/ai/llm_retry.dart';
 
 /// Почему история была сжата. Значение хранится в `ChatCompactionInfo` и
 /// показывается в интерфейсе, поэтому имена стабильны и не переводятся.
@@ -64,6 +66,7 @@ class ContextCompactor {
   final ChatRepository _chats;
   final LlmProvider _llm;
   final ContextBuilder _builder;
+  final _log = Logger('ContextCompactor');
 
   /// Окно, которое подставляется, когда ни каталог, ни чат не знают размер
   /// окна модели. Значение консервативное: лучше сжать историю раньше, чем
@@ -309,7 +312,17 @@ class ContextCompactor {
     LlmUsage? usage;
     try {
       final text = StringBuffer();
-      await for (final event in _llm.stream(request)) {
+      final runner = LlmRetryRunner(LlmRetryPolicy.utility, log: _log);
+      await for (final event in runner.stream(
+        () => _llm.stream(request),
+        label: 'history compaction',
+        // Повтор пересобирает сводку с нуля: обрывок прошлой попытки не должен
+        // попасть в историю.
+        onRestart: () {
+          text.clear();
+          usage = null;
+        },
+      )) {
         if (event is LlmTextDelta) text.write(event.text);
         if (event is LlmCompleted) usage = event.usage;
       }

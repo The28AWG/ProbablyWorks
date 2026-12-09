@@ -13,6 +13,7 @@ import 'package:pw_agent/core/data/settings_repository.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart';
+import 'package:pw_agent/providers/ai/llm_retry.dart';
 
 /// Долговременная память проекта: одно саммари, которое обновляет отдельный
 /// memory-цикл агента.
@@ -185,7 +186,16 @@ class ProjectMemoryService {
       );
       final calls = <LlmToolCall>[];
       final text = StringBuffer();
-      await for (final event in _llm.stream(request)) {
+      final runner = LlmRetryRunner(LlmRetryPolicy.utility, log: _log);
+      await for (final event in runner.stream(
+        () => _llm.stream(request),
+        label: 'project memory',
+        // Раунд переигрывается целиком: патчи оборванной попытки не применяем.
+        onRestart: () {
+          calls.clear();
+          text.clear();
+        },
+      )) {
         if (event is LlmTextDelta) text.write(event.text);
         if (event is LlmCompleted) calls.addAll(event.toolCalls);
       }

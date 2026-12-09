@@ -319,8 +319,11 @@ extension _ChatSessionContext on ChatSession {
     if (llm is! LlmDecisionProvider || !llm.supportsDecisions(request.model)) {
       return null;
     }
-    final decision = await llm
-        .decide(request)
+    // Без повторов: маршрутизация не должна задерживать первый токен. Общий
+    // runner всё равно приводит транспортную ошибку к LlmFailure.
+    final runner = LlmRetryRunner(LlmRetryPolicy.disabled, log: _log);
+    final decision = await runner
+        .run(() => llm.decide(request), label: 'decide model')
         .timeout(const Duration(seconds: 3));
     final usage = decision.usage;
     if (usage != null) {
@@ -426,23 +429,41 @@ extension _ChatSessionContext on ChatSession {
     }
   }
 
+  /// Политика повторов хода. Таймаут молчания живёт в [_streamOnce]: он
+  /// сбрасывается на каждом событии и превращается в повторяемую ошибку,
+  /// которую подхватывает общий [LlmRetryRunner].
+  static const _retryPolicy = LlmRetryPolicy();
+
   Future<StepResult> _streamWithRetry(
     LlmRequest initial,
     CancelToken turn,
     AppLimits limits,
   ) async {
     var request = initial;
-    var attempt = 0;
     var fallbackUsed = false;
+    final runner = LlmRetryRunner(_retryPolicy, log: _log);
     while (true) {
       try {
-        return await _streamOnce(request, turn, limits);
+        return await runner.run(
+          () => _streamOnce(request, turn, limits),
+          cancel: turn,
+          label: 'model ${request.model}',
+          onRetry: (_, _) {
+            _liveText.clear();
+            _liveReasoning.clear();
+            _emit(AgentTextDelta(chatId, '', reset: true));
+            _emit(AgentReasoningDelta(chatId, '', reset: true));
+          },
+        );
       } on LlmFailure catch (failure) {
         if (turn.isCancelled) return const StepResult(text: '', stopped: true);
-        final canFallback = failure.modelNotFound || failure.statusCode == 404;
-        final retriesExhausted =
-            failure.retryable && attempt >= ChatSession._maxRetries;
-        if (!fallbackUsed && (canFallback || retriesExhausted)) {
+        // До сюда доходят только исчерпанные повторы или ошибки без повтора.
+        // Запасная модель отвечает и на 404, и на 429/5xx после пауз.
+        final canFallback =
+            failure.modelNotFound ||
+            failure.statusCode == 404 ||
+            failure.retryable;
+        if (!fallbackUsed && canFallback) {
           final fallback = await _fallbackModel(request.model);
           if (fallback != null) {
             _log.warning(
@@ -455,24 +476,10 @@ extension _ChatSessionContext on ChatSession {
             _modelOverride = fallback;
             request = _withModel(request, fallback);
             fallbackUsed = true;
-            attempt = 0;
             continue;
           }
         }
-        if (!failure.retryable || attempt >= ChatSession._maxRetries) rethrow;
-        attempt++;
-        _log.warning(
-          'retrying model request (attempt $attempt): ${failure.message}',
-        );
-        _liveText.clear();
-        _liveReasoning.clear();
-        _emit(AgentTextDelta(chatId, '', reset: true));
-        _emit(AgentReasoningDelta(chatId, '', reset: true));
-        await Future.any<void>([
-          Future<void>.delayed(Duration(seconds: 1 << (attempt - 1))),
-          turn.whenCancelled,
-        ]);
-        if (turn.isCancelled) return const StepResult(text: '', stopped: true);
+        rethrow;
       }
     }
   }
@@ -525,6 +532,9 @@ extension _ChatSessionContext on ChatSession {
     var toolCalls = <LlmToolCall>[];
     LlmUsage? usage;
     String? finishReason;
+    // Провайдер завершает ответ событием LlmCompleted. Тихий конец потока
+    // после текста означает обрыв соединения, а не готовый ответ.
+    var completed = false;
     final done = Completer<void>();
     late StreamSubscription<LlmEvent> sub;
     Timer? watchdog;
@@ -556,13 +566,22 @@ extension _ChatSessionContext on ChatSession {
                 _liveText.write(e.text);
                 _emit(AgentTextDelta(chatId, e.text));
               case LlmCompleted e:
+                completed = true;
                 toolCalls = e.toolCalls;
                 usage = e.usage;
                 finishReason = e.finishReason;
             }
           },
           onError: (Object error) {
-            if (!done.isCompleted) done.completeError(error);
+            if (done.isCompleted) return;
+            // LlmCompleted — терминальное событие. Ошибка после него не
+            // отменяет уже полученный ответ и не должна запускать повтор:
+            // иначе готовый текст будет отброшен и запрошен заново.
+            if (completed) {
+              done.complete();
+              return;
+            }
+            done.completeError(error);
           },
           onDone: () {
             if (!done.isCompleted) done.complete();
@@ -580,13 +599,23 @@ extension _ChatSessionContext on ChatSession {
       watchdog?.cancel();
       _stepCancel = null;
     }
+    final interruptedBySendNow = step.isCancelled && !turn.isCancelled;
+    if (!completed &&
+        !turn.isCancelled &&
+        !interruptedBySendNow &&
+        (text.isNotEmpty || reasoning.isNotEmpty)) {
+      throw const LlmFailure(
+        'LLM stream ended before completion',
+        retryable: true,
+      );
+    }
     return StepResult(
       text: text.toString(),
       reasoning: reasoning.toString(),
       toolCalls: toolCalls,
       usage: usage,
       finishReason: finishReason,
-      interruptedBySendNow: step.isCancelled && !turn.isCancelled,
+      interruptedBySendNow: interruptedBySendNow,
       stopped: turn.isCancelled,
       model: request.model,
     );

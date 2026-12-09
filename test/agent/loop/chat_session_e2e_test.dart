@@ -112,6 +112,10 @@ class _FakeLlm implements LlmProvider, LlmDecisionProvider {
   /// Если задано — следующий ход завершится этой ошибкой вместо ответа.
   LlmFailure? nextFailure;
 
+  /// Если задано — очередной сценарий отдаётся целиком, после чего поток
+  /// падает. Нужно для проверки ошибки уже после `LlmCompleted`.
+  Object? streamErrorAfterScript;
+
   /// Запросы к decide-модели и необязательный заданный ответ.
   final List<LlmDecisionRequest> decisions = [];
   Future<LlmDecision> Function(LlmDecisionRequest request)? onDecide;
@@ -148,7 +152,14 @@ class _FakeLlm implements LlmProvider, LlmDecisionProvider {
       nextFailure = null;
       return Stream.error(failure);
     }
-    return Stream.fromIterable(script.removeAt(0));
+    final events = script.removeAt(0);
+    final trailingError = streamErrorAfterScript;
+    if (trailingError == null) return Stream.fromIterable(events);
+    streamErrorAfterScript = null;
+    return (() async* {
+      yield* Stream.fromIterable(events);
+      throw trailingError;
+    })();
   }
 
   @override
@@ -839,6 +850,56 @@ void main() {
       isTrue,
     );
     expect(llm.requests.last.model, 'fallback/model');
+  });
+
+  test(
+    'a retryable provider failure is retried before the turn fails',
+    () async {
+      final chatId = await createChat();
+      final session = hub.session(chatId);
+      llm.nextFailure = const LlmFailure(
+        'rate limited',
+        statusCode: 429,
+        retryable: true,
+      );
+      llm.script.add([const LlmTextDelta('recovered'), const LlmCompleted()]);
+
+      await runTurn(session, 'hello');
+
+      expect(llm.requests, hasLength(2));
+      final assistant = (await hub.chats.messages(chatId)).last;
+      expect(assistant.role, MessageRole.assistant);
+      expect(assistant.text, 'recovered');
+    },
+  );
+
+  test('a stream that ends without completion is retried', () async {
+    final chatId = await createChat();
+    final session = hub.session(chatId);
+    llm.script
+      ..add([const LlmTextDelta('partial')])
+      ..add([const LlmTextDelta('answer'), const LlmCompleted()]);
+
+    await runTurn(session, 'hello');
+
+    expect(llm.requests, hasLength(2));
+    final assistant = (await hub.chats.messages(chatId)).last;
+    expect(assistant.role, MessageRole.assistant);
+    expect(assistant.text, 'answer');
+  });
+
+  test('an error after completion does not repeat the answer', () async {
+    final chatId = await createChat();
+    final session = hub.session(chatId);
+    llm.script.add([const LlmTextDelta('answer'), const LlmCompleted()]);
+    llm.streamErrorAfterScript = StateError('connection closed after done');
+
+    await runTurn(session, 'hello');
+
+    expect(llm.requests, hasLength(1));
+    final assistant = (await hub.chats.messages(chatId)).last;
+    expect(assistant.role, MessageRole.assistant);
+    expect(assistant.text, 'answer');
   });
 
   test('auto model picks cheap or strong by task complexity', () async {

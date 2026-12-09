@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:openrouter/openrouter.dart';
 import 'package:pw_agent/core/error/app_failure.dart';
 import 'package:pw_agent/core/util/redactor.dart';
 import 'package:pw_agent/core/util/text_clip.dart';
 import 'package:pw_agent/providers/ai/llm_port.dart' hide ReasoningEffort;
+import 'package:pw_agent/providers/ai/llm_retry.dart';
 import 'package:pw_agent/providers/ai/reasoning.dart' as reasoning;
 import 'package:pw_agent/providers/ai/text_tool_call_parser.dart';
 import 'package:pw_agent/providers/ai/think_tag_parser.dart';
@@ -140,6 +140,10 @@ class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
         : TextToolCallParser(request.tools);
     String? finishReason;
     LlmUsage? usage;
+    // Провайдер обязан прислать finish_reason. Если поток закончился после
+    // текста, но без него, соединение оборвалось между чанками: это транспортная
+    // ошибка, а не пустой ответ.
+    var receivedContent = false;
 
     List<LlmEvent> show(LlmEvent event) {
       final parser = textCalls;
@@ -167,10 +171,12 @@ class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
           final delta = choice.delta;
           final reasoning = delta.reasoning;
           if (reasoning != null && reasoning.isNotEmpty) {
+            receivedContent = true;
             yield LlmReasoningDelta(reasoning);
           }
           final text = delta.content;
           if (text != null && text.isNotEmpty) {
+            receivedContent = true;
             for (final event in thinkTags.add(text)) {
               for (final piece in show(event)) {
                 yield piece;
@@ -178,6 +184,7 @@ class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
             }
           }
           for (final call in delta.toolCalls ?? const <ChatStreamToolCall>[]) {
+            receivedContent = true;
             accumulated.putIfAbsent(call.indexValue, _PartialToolCall.new)
               ..id ??= call.id
               ..name ??= call.function?.nameValue
@@ -190,18 +197,21 @@ class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
       }
     } on OpenRouterException catch (error, stack) {
       Error.throwWithStackTrace(llmFailureOf(error), stack);
-    } on SocketException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('Network error: ${error.message}', retryable: true),
-        stack,
-      );
-    } on HttpException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('HTTP error: ${error.message}', retryable: true),
-        stack,
-      );
+    } on Exception catch (error, stack) {
+      // Включая обрыв сокета, TLS-рукопожатие, таймаут и битый SSE-кадр:
+      // провайдер не обязан перечислять все способы, которыми сеть может
+      // оборвать ответ. Ловим именно Exception: программные ошибки (Error)
+      // должны всплывать как есть, а не выглядеть отказом провайдера.
+      Error.throwWithStackTrace(llmFailureOfTransport(error), stack);
     } finally {
       client.close();
+    }
+
+    if (finishReason == null && receivedContent) {
+      throw const LlmFailure(
+        'OpenRouter stream ended before completion',
+        retryable: true,
+      );
     }
 
     for (final event in thinkTags.flush()) {
@@ -300,16 +310,8 @@ class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
       );
     } on OpenRouterException catch (error, stack) {
       Error.throwWithStackTrace(llmFailureOf(error), stack);
-    } on SocketException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('Network error: ${error.message}', retryable: true),
-        stack,
-      );
-    } on HttpException catch (error, stack) {
-      Error.throwWithStackTrace(
-        LlmFailure('HTTP error: ${error.message}', retryable: true),
-        stack,
-      );
+    } on Exception catch (error, stack) {
+      Error.throwWithStackTrace(llmFailureOfTransport(error), stack);
     } finally {
       client.close();
     }
@@ -348,6 +350,8 @@ class OpenRouterLlmProvider implements LlmProvider, LlmDecisionProvider {
       ];
     } on OpenRouterException catch (error, stack) {
       Error.throwWithStackTrace(llmFailureOf(error), stack);
+    } on Exception catch (error, stack) {
+      Error.throwWithStackTrace(llmFailureOfTransport(error), stack);
     } finally {
       client.close();
     }
@@ -581,6 +585,8 @@ LlmFailure llmFailureOf(OpenRouterException error) {
     retryable: retryable,
     contextLengthExceeded: contextExceeded,
     modelNotFound: status == 404,
+    // 429 обычно несёт срок, раньше которого повтор бессмысленен.
+    retryAfter: retryAfterFromHeaders(error.headers),
   );
 }
 
@@ -603,11 +609,11 @@ String? _serverDetail(String? body) {
 }
 
 /// Текст ошибки для статуса: типизированная причина без секретов.
-String _messageOf(Object error) => error is LlmFailure
-    ? error.message
-    : error is OpenRouterException
-    ? llmFailureOf(error).message
-    : '$error';
+String _messageOf(Object error) => switch (error) {
+  final LlmFailure failure => failure.message,
+  final OpenRouterException exception => llmFailureOf(exception).message,
+  _ => llmFailureOfTransport(error).message,
+};
 
 class _PartialToolCall {
   String? id;

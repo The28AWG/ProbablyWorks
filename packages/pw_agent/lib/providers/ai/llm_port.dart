@@ -279,6 +279,12 @@ abstract interface class LlmProvider {
   List<LlmProviderDescriptor> get providers;
 
   /// Стрим ответа. Ошибки выбрасываются как [LlmFailure] (см. core/error).
+  ///
+  /// Провайдер не повторяет запрос сам: он только помечает ошибку
+  /// [LlmFailure.retryable] и, если сервер прислал срок, заполняет
+  /// [LlmFailure.retryAfter]. Паузы, лимит попыток и транспортную
+  /// классификацию выполняет общий `LlmRetryRunner`
+  /// (`providers/ai/llm_retry.dart`).
   Stream<LlmEvent> stream(LlmRequest request);
 
   /// Список моделей провайдера в его локальных id (без префикса).
@@ -342,6 +348,9 @@ abstract interface class LlmDecisionProvider {
   bool supportsDecisions(String modelId);
 
   /// Задаёт один вопрос decide-модели. Ошибки выбрасываются как [LlmFailure].
+  ///
+  /// Повторяемость и `Retry-After` размечаются так же, как в [LlmProvider];
+  /// решение о повторе принимает вызывающий слой через общий runner.
   Future<LlmDecision> decide(LlmDecisionRequest request);
 }
 

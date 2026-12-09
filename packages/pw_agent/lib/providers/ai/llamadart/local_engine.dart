@@ -334,7 +334,9 @@ final class LlamadartLocalEngine implements LocalEngine {
       return LlmFailure(message);
     }
     if (error is LlamaStateException) {
-      return LlmFailure(message, retryable: message.contains('cancel'));
+      // Отмена и неверное состояние не лечатся повтором: новая попытка начнёт
+      // ту же работу заново, а не устранит причину.
+      return LlmFailure(message);
     }
     if (error is LlamaModelException) {
       return LlmFailure(message);
